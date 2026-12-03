@@ -25,7 +25,7 @@ def test_search_with_product_filter():
 
 def test_get_symbol_detail():
     # 查詢 Analysis 類別
-    detail = get("Analysis")
+    detail = get("Analysis", product="mechanical")
     assert detail is not None
     assert detail["name"] == "Analysis"
     assert len(detail["members"]) > 0
@@ -34,7 +34,7 @@ def test_get_symbol_detail():
 
 def test_path_navigation():
     # 尋找 Analysis 到 EquivalentStress 的路徑
-    paths = path("Analysis", "EquivalentStress")
+    paths = path("Analysis", "EquivalentStress", product="mechanical")
     assert len(paths) > 0
     best_path = paths[0]
     assert "Analysis" in best_path["nodes"]

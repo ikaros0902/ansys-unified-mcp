@@ -57,14 +57,26 @@ def _build_ram_block(design, ram_body, socket_body, mb_top_y, result_name, ns_na
     if convex:
         # 兩段凸字形：各自建塊再聯集
         base = _make_box_from_bbox(design, result_name, base_lo, base_hi, target=target)
-        top = _make_box_from_bbox(design, f"{result_name}_tmp_top", top_lo, top_hi, target=target)
+        try:
+            top = _make_box_from_bbox(design, f"{result_name}_tmp_top", top_lo, top_hi, target=target)
+        except Exception as exc:
+            destination = target if target is not None else design
+            target_id = getattr(destination, "id", "<unknown>")
+            target_name = getattr(destination, "name", "<unknown>")
+            base_clean = _safe_delete(base)
+            message = (f"第二個方塊建立結果未知: {result_name}_tmp_top；"
+                       f"component {target_name} (ID: {target_id})；{exc}")
+            if not base_clean:
+                message += f"；base 清理結果未知: {base.id}"
+            raise RuntimeError(message) from exc
         try:
             base.unite([top], keep_other=False)
             block = base
         except Exception as e:
             logger.warning(f"凸字形聯集失敗，退回合併包圍盒方塊: {e}")
-            _safe_delete(top)
-            _safe_delete(base)
+            uncertain = [str(body.id) for body in (top, base) if not _safe_delete(body)]
+            if uncertain:
+                raise RuntimeError(f"聯集失敗且暫存 body 清理結果未知: {', '.join(uncertain)}") from e
             convex = False
 
     if not convex:
@@ -133,15 +145,11 @@ def _geom_simplify_ram(ram: str, socket: str, motherboard: str = "",
     info = _build_ram_block(design, ram_b, sock_b, mb_top_y, result_name, named_selection, target=target)
 
     hidden = 0
-    hide_detail = ""
-    if hide_source:
-        src_names = [n for n in (_source_body_name(ram_b), _source_body_name(sock_b)) if n]
-        ok, hide_detail = _suppress_hide_sources(src_names)
-        if ok:
-            hidden = len(src_names)
+    hide_detail = ("無法依 component 與 body 身分安全定位來源；原始 body 已保留，請手動抑制及隱藏。"
+                   if hide_source else "")
 
     comp_note = f"（已移入新 component '{component_name}'）" if move_to_component else ""
-    hide_note = f"，已抑制+隱藏 {hidden} 個原始實體" if hide_source else ""
+    hide_note = ""
     shape_note = "凸字形（socket 寬基座 + RAM 窄凸柱）" if info.get("shape") == "convex" else "單一方塊（退化）"
     tier_line = (
         f"  下段基座 (mm): {info['base_size_mm']}  上段凸柱 (mm): {info['top_size_mm']}\n"
@@ -156,7 +164,7 @@ def _geom_simplify_ram(ram: str, socket: str, motherboard: str = "",
     else:
         mb_info_line = f"  Socket 底面 Y={_mm(mb_top_y)}mm，RAM 頂 Y={info['block_max_mm'][1]}mm\n"
 
-    return (
+    output = (
         f"✓ RAM 簡化完成：'{result_name}' {mb_desc}，形狀={shape_note}{comp_note}{hide_note}。\n"
         f"  合併來源: {ram} + {socket}\n"
         f"  整體尺寸 (mm): {info['block_size_mm']}  min={info['block_min_mm']} max={info['block_max_mm']}\n"
@@ -165,6 +173,11 @@ def _geom_simplify_ram(ram: str, socket: str, motherboard: str = "",
         f"  底面 named selection: {info['named_selection']} (created={info['named_selection_created']})"
         f"{warn_line}"
     )
+    if hide_source:
+        import json
+        return json.dumps({"ok": False, "error": hide_detail, "output": output,
+                           "source_disposition": "not_suppressed"}, ensure_ascii=False)
+    return output
 
 def _pair_by_x(rams, sockets, tol_m=0.002):
     """以 X 中心就近配對每個 RAM 與 socket；回傳依 X 排序的 (x_center, ram, socket)。
@@ -205,7 +218,7 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
     """批次簡化所有同名 RAM+socket 配對（依 X 位置自動配對），各自成塊並建底面 NS。
 
     move_to_component=True 時所有簡化方塊建於同一新 component；
-    hide_source=True 時配對成功的原始 RAM 與 socket body 會被抑制 (suppress)，於下游排除。
+    hide_source=True 時若無法安全定位來源，保留原始 body 並回報未抑制。
     """
     from . import call_dispatch as _cd
     design = _cd._geom_get_design()
@@ -229,7 +242,6 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
     target = design.add_component(component_name) if move_to_component else None
 
     results, errors = [], []
-    src_names = []
     for idx, (_x, ram_b, sock_b) in enumerate(pairs, start=1):
         rn = f"{result_prefix}_{idx:02d}"
         ns = f"{ns_prefix}_{idx:02d}"
@@ -237,20 +249,12 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
             sock_lo, _ = _bbox_m(sock_b)
             base_y = mb_top_y if mb_top_y is not None else sock_lo[1]
             results.append(_build_ram_block(design, ram_b, sock_b, base_y, rn, ns, target=target))
-            if hide_source:
-                for b in (ram_b, sock_b):
-                    nm = _source_body_name(b)
-                    if nm:
-                        src_names.append(nm)
         except Exception as e:
             errors.append({"index": idx, "result_body": rn, "error": str(e)})
 
     hidden = 0
-    hide_detail = ""
-    if hide_source and src_names:
-        ok, hide_detail = _suppress_hide_sources(src_names)
-        if ok:
-            hidden = len(src_names)
+    hide_detail = ("無法依 component 與 body 身分安全定位來源；原始 body 已保留，請手動抑制及隱藏。"
+                   if hide_source and results else "")
 
     ns_count = sum(1 for r in results if r["named_selection_created"])
     comp_note = f"，簡化方塊置於新 component '{component_name}'" if move_to_component else ""
@@ -259,7 +263,7 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
         f"✓ RAM 批次簡化完成（{mb_desc}{comp_note}）",
         f"  RAM 數={len(rams)}, socket 數={len(sockets)}, 配對={len(pairs)}, "
         f"建塊={len(results)}, 建立 NS={ns_count}"
-        + (f", 抑制+隱藏原始實體={hidden}" if hide_source else ""),
+        + (", 原始實體未抑制" if hide_source and results else ""),
     ]
     for r in results:
         lines.append(f"  - {r['result_body']}: shape={r.get('shape', 'box')} size(mm)={r['block_size_mm']} NS={r['named_selection']}")
@@ -269,5 +273,12 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
         lines.append(f"  ⚠ {len(errors)} 個配對失敗:")
         for e in errors:
             lines.append(f"    - {e['result_body']}: {e['error']}")
-    return "\n".join(lines)
+    output = "\n".join(lines)
+    if errors or hide_detail:
+        import json
+        return json.dumps({"ok": False, "error": hide_detail or "部分配對失敗",
+                           "completed": len(results), "failed": len(errors),
+                           "source_disposition": "not_suppressed" if hide_detail else "unchanged",
+                           "output": output}, ensure_ascii=False)
+    return output
 

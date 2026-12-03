@@ -219,7 +219,7 @@ async def geometry_create_enclosure(target_body_name: str, enclosure_name: str =
 async def geometry_simplify_ram(ram: str, socket: str, motherboard: str = "", result_name: str = 'RAM_simplified', named_selection: str = 'ram_bottom', move_to_component: bool = True, component_name: str = 'RAM_simplified', hide_source: bool = True) -> dict:
     """將單一 RAM 卡 + 其 socket 簡化為一座落於主機板頂面（或 socket 底面）的「凸字形」兩段體，並於底面（板接合面）建立 named selection。
 
-    規則（高度軸為 Y，凸字形＝下寬上窄）：下段寬基座＝socket 的 X-Z footprint，Y 從基準面（主機板頂面或 socket 自身底面）→ socket 頂；上段窄凸柱＝RAM 的 X-Z footprint，Y 從 socket 頂 → RAM 頂（RAM max Y）；兩段聯集為單一 body。socket 頂落在無效區間時退回單一合併包圍盒方塊。預設將結果移入新 component，並抑制原始 RAM/socket 實體（下游網格/求解排除）。單位內算為公尺、回報為毫米。
+    規則（高度軸為 Y，凸字形＝下寬上窄）：下段寬基座＝socket 的 X-Z footprint，Y 從基準面（主機板頂面或 socket 自身底面）→ socket 頂；上段窄凸柱＝RAM 的 X-Z footprint，Y 從 socket 頂 → RAM 頂（RAM max Y）；兩段聯集為單一 body。socket 頂落在無效區間時退回單一合併包圍盒方塊。預設將結果移入新 component；原始 RAM/socket 無法安全定位時保留並回報未抑制。單位內算為公尺、回報為毫米。
     :param ram: RAM 卡 body 名稱，例如 'DIMM_DDR5_EGS'
     :param socket: RAM socket body 名稱，例如 'J33'
     :param motherboard: 主機板 body 名稱（其頂面即方塊底面），例如 'JVPCB1074973E'；若無主機板可留空，自動以 socket 自身底面為基準
@@ -227,7 +227,7 @@ async def geometry_simplify_ram(ram: str, socket: str, motherboard: str = "", re
     :param named_selection: 方塊底面接合面的 named selection 名稱
     :param move_to_component: 是否將簡化方塊移入新 component（預設 True）
     :param component_name: move_to_component 時新建的 component 名稱
-    :param hide_source: 是否抑制 (suppress) 原始 RAM 與 socket body，使其在下游被排除（預設 True）
+    :param hide_source: 要求抑制來源（預設 True）；目前無法安全定位時保留來源並回報失敗。
     """
     args = {}
     for key, val in (('motherboard', motherboard), ('ram', ram), ('socket', socket),
@@ -243,7 +243,7 @@ async def geometry_simplify_ram(ram: str, socket: str, motherboard: str = "", re
 async def geometry_simplify_ram_batch(ram: str, socket: str, motherboard: str = "", result_prefix: str = 'RAM_simplified', ns_prefix: str = 'ram_bottom', tol_mm: float = 2.0, move_to_component: bool = True, component_name: str = 'RAM_simplified', hide_source: bool = True) -> dict:
     """批次簡化所有同名 RAM+socket 配對（依 X 中心位置自動就近配對）。
 
-    每一對成為一座落於主機板頂面（或各 socket 底面）的「凸字形」兩段體（下段寬基座＝socket footprint；上段窄凸柱＝RAM footprint），各自建立底面 named selection，依 X 順序編號（<result_prefix>_01、<ns_prefix>_01…）。適用於同一板上多條相同的 DIMM/socket 陣列（例如 32× DIMM + 32× socket）。預設將所有結果移入同一新 component，並抑制配對成功的原始 RAM/socket 實體（下游網格/求解排除）。
+    每一對成為一座落於主機板頂面（或各 socket 底面）的「凸字形」兩段體（下段寬基座＝socket footprint；上段窄凸柱＝RAM footprint），各自建立底面 named selection，依 X 順序編號（<result_prefix>_01、<ns_prefix>_01…）。適用於同一板上多條相同的 DIMM/socket 陣列（例如 32× DIMM + 32× socket）。預設將所有結果移入同一新 component；原始 RAM/socket 無法安全定位時保留並回報未抑制。
     :param ram: RAM 卡 body 名稱（陣列中重複出現）
     :param socket: socket body 名稱（陣列中重複出現）
     :param motherboard: 主機板 body 名稱（頂面=各方塊底面）；若無主機板可留空，自動以各 socket 自身底面為基準
@@ -252,7 +252,7 @@ async def geometry_simplify_ram_batch(ram: str, socket: str, motherboard: str = 
     :param tol_mm: 將 RAM 與 socket 視為一對的最大 X 中心距離（單位：毫米 mm）
     :param move_to_component: 是否將所有簡化方塊移入同一新 component（預設 True）
     :param component_name: move_to_component 時新建的 component 名稱
-    :param hide_source: 是否抑制 (suppress) 配對成功的原始 RAM 與 socket body，使其在下游被排除（預設 True）
+    :param hide_source: 要求抑制來源（預設 True）；目前無法安全定位時保留來源並回報失敗。
     """
     args = {}
     for key, val in (('motherboard', motherboard), ('ram', ram), ('socket', socket),
@@ -276,6 +276,7 @@ async def geometry_simplify_heatsink(source: str, result_name: str = None, densi
       4. 鎖孔以 Y 向直圓柱貫穿。
       5. 主接合底面建立 named selection；ρ_equiv = m / V_sim 附加於新 body 名稱後綴（_rho<整數 kg/m³>）。
     結果建於原始 body 所屬 component；原始 body 預設保留。單位內算為公尺、回報為毫米。
+    刪除前後檢查體積及底面無法證明孔、位置或形狀一致；同步和刪除亦非跨客戶端原子操作。
     :param source: 散熱片主 body 名稱，例如 'ENDURANCE-POWER-BRICK-HS-241018'
     :param result_name: 簡化體 body 名稱（不填則為 <source>_sim）
     :param density: 散熱片材料密度 (kg/m³)，不填則依 material 預設

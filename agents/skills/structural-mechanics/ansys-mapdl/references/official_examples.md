@@ -1,45 +1,27 @@
-# 官方 Mapdl 範例指南 (Official Verified Examples)
+# PyMAPDL 支架靜態分析
 
-> [!NOTE]
-> 本參考手冊彙整官方 PyAnsys 與 ANSYS 權威驗證範例。
-> 提供標準化輸入檔案下載、核心腳本步驟、預期收斂驗收標準與版本資訊。
+官方範例：[Static analysis of a corner bracket](https://mapdl.docs.pyansys.com/version/stable/examples/gallery_examples/00-mapdl-examples/bracket_static.html)。下列是依該範例的操作流程；完整幾何、選取及載荷依官方原始程式，勿套用固定節點或線 ID。未在本機啟動或求解驗證。
 
-## 範例 1：Cantilever beam with end load
+前置條件：相容的 `ansys-mapdl-core`、MAPDL 與有效授權。模型修改與求解依各自授權進行，使用新的獨立工作目錄並保留原始模型。官方範例使用 PLANE183 平面應力含厚度模型；單位需自行一致。
 
-- **官方文檔來源**：[Cantilever beam with end load](https://mapdl.docs.pyansys.com/version/stable/examples/technology_showcase/example_01_cantilever.html)
-- **開源倉庫與授權**：`https://github.com/ansys/pymapdl`（授權：`MIT`）
-- **幾何與輸入資源**：`None (Parametric APDL)`
+1. 使用 `launch_mapdl()` 啟動；`prep7()` 建立支架與兩個孔，布林差集使用 `asba()`。確認幾何及線選取後，以 `mp("EX", 1, 30e6)`、`mp("PRXY", 1, 0.27)` 設材料，`et(1, "PLANE183", kop3=3)` 和 `r(1, 0.5)` 指定元素、平面應力與厚度。原例厚度 0.5，尺寸與材料採相容單位。
+2. `esize(0.5)`、`amesh(bracket)` 對布林操作所得的支架面建網格；依官方例的幾何位置選取孔邊，施加約束與沿另一孔邊變化的壓力。施加前檢查實際選取的線與節點，再 `allsel()`；不可假設 ID 跨版本固定。
+3. 確認載荷方向、支承、網格及求解許可後：
 
-### 核心實施步驟
+```python
+import numpy as np
 
-1. 使用 launch_mapdl() 初始化 MAPDL gRPC 連線
-2. 使用 /PREP7 定義 BEAM188 元素與斷面特性
-3. 施加根部全拘束 D, 1, ALL 與自由端集中力 F, 2, FY, -1000
-4. 呼叫 /SOLU 與 SOLVE 求解
-5. 透過 /POST1 與 mapdl.post_processing 提取樑端撓度
+mapdl.allsel()
+mapdl.slashsolu()
+print(mapdl.solve())
+mapdl.post1()
+mapdl.set(1, 1)
+displacements = mapdl.post_processing.nodal_displacement("all")
+node_ids, stress = mapdl.result.principal_nodal_stress(0)
+assert len(node_ids) == len(stress) and len(node_ids) > 0
+assert np.isfinite(displacements).all() and np.isfinite(stress).all()
+print("最大 von Mises:", np.max(stress[:, -1]))
+print(mapdl.prrsol(lab="FY"))
+```
 
-### 客觀驗收條件 (Verification Condition)
-
-- **收斂與指標驗證**：樑端撓度與材料力學解析解 PL^3/(3EI) 相符（相對誤差 < 0.5%）。
-
-## 範例 2：Shaft vibration modal extraction
-
-- **官方文檔來源**：[Shaft vibration modal extraction](https://mapdl.docs.pyansys.com/version/stable/examples/modal_analysis.html)
-- **開源倉庫與授權**：`https://github.com/ansys/pymapdl`（授權：`MIT`）
-- **幾何與輸入資源**：`None`
-
-### 核心實施步驟
-
-1. 設定 MODOPT, LANB, 10 進行 Block Lanczos 特徵值求解
-2. 定義兩端簡支拘束並執行求解
-3. 透過 mapdl.modal_analysis 讀取固有頻率列表
-
-### 客觀驗收條件 (Verification Condition)
-
-- **收斂與指標驗證**：前三階固有頻率與理論解析解吻合。
-
-## 取得紀錄與版本控管說明
-
-1. **官方下載原則**：輸入檔案一律優先透過官方 `download_file()` API 或快取取得，嚴禁將二進位二進制檔案硬編碼塞入技能庫。
-2. **雜湊校驗**：下載之資源檔案必須以 `SHA-256` 進行完整性驗證。
-3. **授權分離**：程式碼依 MIT / Apache-2.0 授權使用，ANSYS 求解器執行需遵循本機合法商業授權；無授權環境自動降級至雙軌數值/解析基準測試。
+檢查求解紀錄有無錯誤與完成的 load step、結果檔與預期結果集；檢核約束反力與施加載荷的平衡、位移方向、應力單位，並做網格收斂比較。範例明言網格不同可能使結果略有差異，不能據此固定單一最大應力門檻。上述程式假設已完成該範例模型且 `mapdl` 指向所屬 session；僅關閉自己啟動的 session。非線性或其他元素須另查求解設定與驗證基準。

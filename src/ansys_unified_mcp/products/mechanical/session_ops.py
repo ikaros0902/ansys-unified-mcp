@@ -46,34 +46,34 @@ def disconnect_from_mechanical() -> dict:
     return controller.disconnect()
 
 def check_mechanical_connection() -> dict:
-    """Check connection status (lists all bound Mechanical sessions)."""
-    status = controller.status()
-    if not status.get("connected"):
-        return {"ok": False, "connected": False}
+    """Check the selected Mechanical session with one bounded RPC."""
+    from ansys_unified_mcp.core.sessions import registry
+    from ansys_unified_mcp.products.mechanical.facade import PRODUCT
+
+    with registry._lock:
+        current = registry.current_key(PRODUCT)
+        sessions = registry.keys(PRODUCT)
+        record, reason = registry.acquire_live(PRODUCT, current)
+    if record is None:
+        return {"ok": False, "connected": None if reason == "busy" else False, "current": current,
+                "sessions": sessions, "error": f"Mechanical session {reason}."}
     info = controller.run_script(
-        "model = ExtAPI.DataModel.Project.Model\n"
-        "for i, a in enumerate(model.Analyses):\n"
-        '    print("[" + str(i) + "] " + str(a.Name) + " (" + str(a.AnalysisType) + ")")\n'
+        'print("\\n".join("[" + str(i) + "] " + str(a.Name) + " (" + str(a.AnalysisType) + ")" '
+        'for i, a in enumerate(ExtAPI.DataModel.Project.Model.Analyses)))',
+        _record=record,
     )
-    return {"ok": True, "connected": True, **status, "info": info}
+    status = getattr(info, "status", "unknown")
+    if status != "success":
+        return {"ok": False, "connected": None, "current": current,
+                "sessions": sessions, "status": status, "error": str(info)}
+    return {"ok": True, "connected": True, "current": current,
+            "sessions": sessions, "status": status, "info": str(info)}
 
 def run_mechanical_script(script: str, timeout_seconds: Optional[float] = None) -> dict:
     """Run custom Python script inside Mechanical ACT API."""
-    err = _check_conn()
-    if err:
-        return err
-    result = controller.run_script(script, timeout=timeout_seconds)
-    if not result or not result.strip():
-        return {"ok": False, "error": "Script execution returned empty output", "output": result}
-
-    lower = result.lower()
-    fatal_keywords = [
-        "exception:", "traceback", "syntaxerror:", "nameerror:", "attributeerror:",
-        "typeerror:", "indexerror:", "keyerror:", "system.exception",
-        "ansys.mechanical.core.errors", "script error:", "system.nullreferenceexception",
-        "system.invalidoperationexception", "502 bad gateway", "500 internal server error", "<html"
-    ]
-    if any(kw in lower for kw in fatal_keywords):
-        return {"ok": False, "error": f"Script execution failed: {result[:200]}", "output": result}
-
-    return {"ok": True, "output": result}
+    result = (controller.run_script(script) if timeout_seconds is None
+              else controller.run_script(script, timeout=timeout_seconds))
+    status = getattr(result, "status", "unknown")
+    if status != "success":
+        return {"ok": False, "status": status, "error": str(result), "output": str(result)}
+    return {"ok": True, "status": status, "output": str(result)}

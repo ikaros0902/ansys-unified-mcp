@@ -146,10 +146,12 @@ def _suppress_hide_sources(names, extra_exclude=None):
     走已驗證可靠的 SpaceClaim 伺服器端腳本（_geom_suppress_hide），取代先前
     靜默失效的 PyAnsys 端 body.set_suppressed(True)。
 
-    names: 原始 body 名稱清單（可重複，會自動去重並當作 glob 樣式）。
+    names: 原始 body 名稱清單（可重複，會自動去重並按字面名稱匹配）。
     回傳 (ok: bool, detail: str)；names 為空時回傳 (False, "")。
     """
-    pats = sorted({str(n) for n in (names or []) if n})
+    from glob import escape
+
+    pats = sorted({escape(str(n)) for n in (names or []) if n})
     if not pats:
         return False, ""
     exclude = list(_SIMPLIFIED_PROTECT) + list(extra_exclude or [])
@@ -160,14 +162,19 @@ def _suppress_hide_sources(names, extra_exclude=None):
 
 
 def _safe_delete(body):
-    """刪除 body（已不存在則略過），回傳是否成功。"""
+    """僅在 SDK 狀態確認刪除時回傳 True。"""
     try:
-        if body is not None and body.is_alive:
-            body.parent_component.delete_body(body)
-            return True
+        if body is None or not body.is_alive:
+            return False
+        component = body.parent_component
+        found = component.search_body(body.id)
+        if found is None or not found.is_alive:
+            return False
+        component.delete_body(body)
+        return not found.is_alive and component.search_body(body.id) is None
     except Exception as e:
-        logger.warning(f"刪除暫存 body 失敗: {e}")
-    return False
+        logger.warning(f"刪除暫存 body 失敗或無法確認: {e}")
+        return False
 
 
 # ===================================================================

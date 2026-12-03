@@ -130,25 +130,13 @@ class TestM1SingletonAndRegistrySync:
             registry.drop(PRODUCT, test_key)
 
     def test_probe_cache_ttl_and_failure_eviction(self):
-        """驗證 _PROBE_CACHE 在 TTL (10s) 內的快取命中行為，以及過期或手動清除後的例外移除。"""
+        """每次探活均實際呼叫 RPC，避免快取掩蓋失效。"""
         ctrl = MechanicalController()
         mock_session = MagicMock()
-        mock_session.run_python_script.return_value = None
-
-        # 1. 首次 probe 成功寫入快取
         assert ctrl._probe_session(mock_session) is True
-        key = str(id(mock_session))
-        assert key in ctrl._PROBE_CACHE
-
-        # 2. 驗證在 TTL 內即使 session 拋出例外，快取仍維持 True (證明 TTL 盲區行為)
         mock_session.run_python_script.side_effect = RuntimeError("Broken pipe")
-        assert ctrl._probe_session(mock_session) is True, "In TTL window, cache must hit"
-
-        # 3. 實證淘汰：將快取時間倒退超過 TTL (11秒前)
-        ctrl._PROBE_CACHE[key] = time.monotonic() - 11.0
-        # 此時過期重新 probe，觸發 side_effect 例外，快取被移除並回傳 False
         assert ctrl._probe_session(mock_session) is False
-        assert key not in ctrl._PROBE_CACHE
+        assert mock_session.run_python_script.call_count == 2
 
 
 class TestM1FacadeBoundaryAndExtremeOracles:

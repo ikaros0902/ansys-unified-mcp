@@ -15,73 +15,39 @@ from ansys_unified_mcp.products.mechanical.facade import MechanicalController, P
 
 
 def test_concurrent_run_script_file_collision():
-    """Empirically test whether concurrent run_script calls collide on the same temporary files."""
+    """並發呼叫須保持輸出隔離，無法取得租約者回報 busy。"""
+    import ast
+
     controller = MechanicalController()
     mock_session = MagicMock()
+    namespace = {}
 
-    # Simulate realistic execution where session reads script_file and writes out_file
     def fake_run_python_script(wrapper):
-        # Extract script_file path from wrapper
-        # The wrapper reads from script_file and writes to out_file
-        # We simulate gRPC / IronPython execution delay of 20ms
-        import re
-        import os
-        m_in = re.search(r'with _io\.open\(r"([^"]+)"', wrapper)
-        m_out = re.search(r'with open\(r"([^"]+)", \'w\'\)', wrapper)
-        if m_in and m_out:
-            in_path = m_in.group(1)
-            out_path = m_out.group(1)
-            with open(in_path, "r", encoding="utf-8") as f:
-                code = f.read()
-            time.sleep(0.02)
-            with open(out_path, "w", encoding="utf-8") as f:
-                # If script was "print('ID_X')", write "ID_X"
-                f.write(code.strip())
+        if wrapper == 'pass':
+            return ''
+        time.sleep(0.02)
+        tree = ast.parse(wrapper)
+        return eval(compile(ast.Expression(tree.body[-1].value), '<remote>', 'eval'), namespace)
 
     mock_session.run_python_script.side_effect = fake_run_python_script
+    registry.put(PRODUCT, '59999', mock_session)
+    num_workers = 5
 
-    # run_script 內部已改用 registry.acquire_live()，不再呼叫 get_live()，
-    # 因此下方 patch.object(registry, "get_live", ...) 本身已不影響執行路徑
-    # （保留是為了避免真的連線到任何意外殘留的 session）；acquire_live 需要
-    # 一個真實寫入 registry 的 record 才能搶鎖，因此 registry.put() 才是
-    # 讓並發搶鎖邏輯真正生效的必要步驟。acquire_live 會在鎖保護下真正呼叫
-    # _probe_session 探活（送 "pass"），但 fake_run_python_script 對任何不符
-    # 期望格式的輸入都會安靜地直接返回（不拋例外），探活天然會成功，不需要
-    # 額外 patch _probe_session。
-    registry.put(PRODUCT, "59999", mock_session)
-    with patch.object(registry, "get_live", return_value=mock_session):
-        num_workers = 5
-        results = {}
+    def worker_task(task_id):
+        expected = f'OUTPUT_FROM_TASK_{task_id}\n'
+        return expected, controller.run_script(f'print("OUTPUT_FROM_TASK_{task_id}")')
 
-        def worker_task(task_id):
-            expected = f"OUTPUT_FROM_TASK_{task_id}"
-            script = expected
-            res = controller.run_script(script)
-            return task_id, expected, res
+    with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as executor:
+        results = list(executor.map(worker_task, range(num_workers)))
 
-        with concurrent.futures.ThreadPoolExecutor(max_workers=num_workers) as executor:
-            futures = [executor.submit(worker_task, i) for i in range(num_workers)]
-            for fut in concurrent.futures.as_completed(futures):
-                t_id, expected, res = fut.result()
-                results[t_id] = (expected, res)
-
-        print("\nConcurrent run_script results:")
-        # record.lock.acquire(blocking=False) 將同一 session 序列化為單一執行緒
-        # 存取（真實 gRPC channel 本身非執行緒安全），搶不到鎖的任務會在建立
-        # 暫存檔前就被優雅拒絕為 "Error: Mechanical session is busy."，因此
-        # 不構成資料碰撞；只需驗證「真正執行成功」的任務彼此輸出零串接錯誤。
-        mismatches = []
-        busy_count = 0
-        for t_id, (expected, res) in results.items():
-            print(f"Task {t_id}: expected={expected!r}, actual={res!r}")
-            if res == "Error: Mechanical session is busy.":
-                busy_count += 1
-                continue
-            if expected != res:
-                mismatches.append((t_id, expected, res))
-
-        assert len(mismatches) == 0, f"Concurrent run_script suffered from cross-talk/file collision! Mismatches: {mismatches}"
-        assert busy_count < num_workers, "All concurrent tasks were rejected as busy; the lock never released."
+    busy_count = 0
+    for expected, result in results:
+        if result == 'Error: Mechanical session is busy.':
+            busy_count += 1
+        else:
+            assert result.status == 'success'
+            assert result == expected
+    assert busy_count < num_workers, 'All concurrent tasks were rejected as busy.'
 
 
 def test_reconnect_when_session_dead():
@@ -162,10 +128,9 @@ def test_session_dies_during_run_script_not_evicted_due_to_ttl_cache():
     print(f"\nFirst run_script result: {res}")
     assert "Error:" in res
 
-    # 驗證死 Session 是否已正確自 registry 驅逐
-    cached_session = registry.get(PRODUCT, key)
-    print(f"Session still in registry: {cached_session}")
-    assert cached_session is None, f"Dead session was NOT evicted from registry: {cached_session}"
+    # 單次腳本失敗不足以證明連線死亡；明確探測失敗後再驅逐 borrowed session。
+    assert registry.get(PRODUCT, key) is mock_session
+    mock_session.run_python_script.side_effect = RuntimeError("connection unavailable")
 
     # 驗證 is_connected() 立即回傳 False，不再因 TTL 快取而產生假陽性
     is_conn = controller.is_connected(key=key)

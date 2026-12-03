@@ -1,6 +1,6 @@
 ---
 name: ansys-mechanical
-description: ANSYS Mechanical 結構剛強度、模態與熱-結構耦合分析主控手冊。涵蓋 ACT 腳本、非線性接觸、網格前檢與奇異點判定。當需要進行靜態結構強度剛度校核、固有頻率模態分析或熱應力序列耦合、需透過 ACT / PyMechanical 腳本配置非線性接觸、網格控制與大變形求解、或需排查求解器主元錯誤 (Pivot Error)、殘差發散或聖維南應力奇異點時使用；需在 Mechanical ACT 環境或透過 PyMechanical 連線執行。觸發關鍵字 (繁中/En): Mechanical分析, 靜態結構, 模態分析, 熱應力分析, PyMechanical, ACT腳本。
+description: Automate Mechanical structural and thermal analyses with ACT or PyMechanical. Use for model setup, result review, and solver diagnostics.
 ---
 
 # ANSYS Mechanical 結構與熱分析主控手冊
@@ -107,3 +107,7 @@ flowchart LR
 ## 內嵌腳本來源
 
 執行 material_assignment_engine、rm_joint_creator、defeature、imprint_contacts、midsurface 或 rm_group 前，讀取 [宿主腳本唯一來源](../../geometry-meshing/ansys-spaceclaim/references/geometry_modeling/embedded_scripts.md)。products 為唯一來源，技能內歷史副本不作執行入口；由 CPython／MCP 讀原文送宿主。
+
+## PyAnsys 實作案例
+
+依任務閱讀 [官方範例操作與程式模式](references/pyansys_workflows.md)，核對服務模式、版本與驗證範圍。

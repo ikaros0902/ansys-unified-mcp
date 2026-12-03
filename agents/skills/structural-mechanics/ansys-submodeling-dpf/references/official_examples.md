@@ -18,3 +18,28 @@ LS-DYNA 使用 `examples.download_d3plot_beam()` 取得 d3plot、所有分段檔
 
 目標產品 v251／v252／v261；本次均未啟動產品、未完成跨版行為驗證。SDK 能載入與官方頁面結果不代表本機產品已驗收；先記錄可用 API／後端版本，缺少能力時明確停止。例子下載授權與 ANSYS 產品執行授權分開：啟動、模型修改、求解／DOE 各按使用者既有授權執行，閱讀本文件不授權執行它們。
 
+
+## 可執行：讀取 simple bar 位移
+
+依 [Basic DPF-Core usage](https://dpf.docs.pyansys.com/version/stable/examples/00-basic/00-basic_example.html) 與 [DPF model](https://dpf.docs.pyansys.com/version/stable/user_guide/model.html)；需安裝相容 `ansys-dpf-core` 與可用 DPF Server。結果路徑須可由 server 存取；讀取不需要重新求解。本機尚未實測該程式。
+
+```python
+import numpy as np
+from ansys.dpf import core as dpf
+from ansys.dpf.core import examples
+
+model = dpf.Model(examples.find_simple_bar())
+print(model.metadata.result_info)
+print(model.metadata.time_freq_support)
+print(model.metadata.meshed_region)
+fields = model.results.displacement.on_all_time_freqs.eval()
+assert len(fields) > 0
+for field in fields:
+    values = field.data
+    ids = field.scoping.ids
+    assert len(ids) == len(values) and len(ids) > 0
+    assert np.isfinite(values).all()
+    print(field, "shape:", values.shape, "unit:", field.unit)
+```
+
+確認 field 的節點 location、3 個分量、單位、時間標籤及節點 ID；以 field 的 scoping 與資料對應，不假設與輸入節點順序一致。官方 simple bar 範例顯示 3751 節點、3000 元素和 1 組結果；這是範例資料參考，不是其他模型的通用驗收門檻。多時間或複數結果須按 fields container 標籤辨識，不把第一個 field 當成最後時間。能讀取位移不代表插值覆蓋率或子模型已驗證。

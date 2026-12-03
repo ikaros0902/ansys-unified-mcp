@@ -277,7 +277,11 @@ def source_snapshots() -> list[tuple[str, Path]]:
 
 def source_metadata(product: str, path: Path) -> dict:
     """由 API JSON 建立 snapshot 與可選 artifact 來源紀錄。"""
-    raw = path.read_bytes()
+    return _source_metadata_from_bytes(product, path, path.read_bytes())
+
+
+def _source_metadata_from_bytes(product: str, path: Path, raw: bytes) -> dict:
+    """使用同一份來源內容建立中繼資料。"""
     try:
         data = json.loads(raw)
     except (UnicodeDecodeError, json.JSONDecodeError):

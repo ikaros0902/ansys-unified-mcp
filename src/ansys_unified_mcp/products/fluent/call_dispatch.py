@@ -12,6 +12,7 @@ import json
 import logging
 import os
 import sys
+import threading
 from pathlib import Path
 from typing import Any, Callable
 
@@ -28,12 +29,11 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("ansys-mcp")
 
 from ansys_unified_mcp.core.sessions import registry
+from ansys_unified_mcp.products.fluent.facade import controller
 
 # ---------------------------------------------------------------------------
 # Global sessions (backed by SessionRegistry)
 # ---------------------------------------------------------------------------
-_fluent_session = None
-
 # ===================================================================
 # TOOLS
 # ===================================================================
@@ -46,6 +46,8 @@ FLUENT_TOOLS = [
              "port": {"type": "integer", "description": "連線現有 Fluent 例項的埠號，不填則啟動新例項"},
              "ip": {"type": "string", "default": "127.0.0.1", "description": "連線現有例項的 IP 地址"},
              "password": {"type": "string", "description": "gRPC連線密碼（連線遠端/非localhost時提供）"},
+             "insecure_mode": {"type": "boolean", "default": False, "description": "停用 TLS"},
+             "certificates_folder": {"type": "string", "description": "TLS 憑證目錄"},
              "connect_timeout": {"type": "integer", "default": 30, "description": "連線超時時間（秒），預設30秒，超時自動中斷"}}}),
     Tool(name="fluent_read_case", description="載入 .cas 算例檔案",
          inputSchema={"type": "object", "properties": {"file_path": {"type": "string"}}, "required": ["file_path"]}),
@@ -111,53 +113,35 @@ async def call_tool(name: str, arguments: dict[str, Any],
 
     progress: 保留與 geometry 版本一致的簽名，但 Fluent 分支目前不使用階段進度回呼。
     """
-    global _fluent_session
     result = ""
+    record = None
+    reason = None
+    _fluent_session = None
+    session_key = registry.current_key("fluent")
+    if name.startswith("fluent_") and name not in {
+        "fluent_launch", "fluent_get_script", "fluent_get_mapping_report", "fluent_reset_mapper"
+    }:
+        if session_key is not None:
+            record, reason = registry.acquire_live("fluent", session_key)
+        else:
+            reason = "not_connected"
+        if record is not None:
+            _fluent_session = record.instance
 
     try:
         # ==================== FLUENT ====================
         if name == "fluent_launch":
-            import ansys.fluent.core as pyfluent
-            port = arguments.get("port")
-            loop = asyncio.get_event_loop()
-            if port:
-                connect_timeout = arguments.get("connect_timeout", 30)
-
-                def _connect():
-                    return pyfluent.connect_to_fluent(
-                        ip=arguments.get("ip", "127.0.0.1"),
-                        port=int(port),
-                        cleanup_on_exit=False,
-                        start_transcript=False,
-                        allow_remote_host=True,
-                        insecure_mode=True,
-                        password=arguments.get("password"),
-                    )
-
-                try:
-                    _fluent_session = await asyncio.wait_for(
-                        loop.run_in_executor(None, _connect),
-                        timeout=connect_timeout,
-                    )
-                except asyncio.TimeoutError:
-                    raise TimeoutError(
-                        f"連線 Fluent ({arguments.get('ip', '127.0.0.1')}:{port}) 超時 "
-                        f"({connect_timeout}s)，請檢查 Fluent 例項是否在執行、"
-                        f"網路是否可達、防火牆是否放行埠 {port}"
-                    )
-                ver = _fluent_session.get_fluent_version()
-                registry.put("fluent", str(port), _fluent_session)
-                result = f"已連線 Fluent (埠 {port}, 版本: {ver})"
+            cancel = threading.Event()
+            try:
+                outcome = await asyncio.to_thread(controller.launch, **arguments, _cancel=cancel)
+            except asyncio.CancelledError:
+                with controller._pending_lock:
+                    cancel.set()
+                raise
+            if outcome["ok"]:
+                result = f"Fluent 已連線 ({outcome['key']})"
             else:
-                _fluent_session = await loop.run_in_executor(
-                    None,
-                    lambda: pyfluent.launch_fluent(
-                        precision="double", processor_count=arguments.get("processors", 4),
-                        dimension=3, cwd=arguments.get("cwd")
-                    )
-                )
-                registry.put("fluent", "default", _fluent_session)
-                result = f"Fluent 已啟動 (版本: {_fluent_session.get_fluent_version()})"
+                result = f"錯誤 [fluent_launch]: {outcome['error']}"
 
         elif name.startswith("fluent_"):
             # --- MCP-TUI 對映器查詢工具（無需 Fluent 會話） ---
@@ -178,13 +162,17 @@ async def call_tool(name: str, arguments: dict[str, Any],
                 else:
                     result = "⚠ MCP-TUI 對映器未載入（Skill 指令碼目錄不存在）"
 
+            elif reason == "busy":
+                result = "錯誤: Fluent session is busy."
             elif name == "fluent_screenshot" and _fluent_session is None:
                 result = json.dumps(
                     {"ok": False, "error": "Fluent 未連線，請先執行 fluent_launch"},
                     ensure_ascii=False,
                 )
             elif _fluent_session is None:
-                result = "Fluent 未連線，請先執行 fluent_launch"
+                result = "錯誤: Fluent 未連線，請先執行 fluent_launch"
+            elif name not in {"fluent_status", "fluent_exit", "fluent_tui", "fluent_screenshot"} and not hasattr(_fluent_session, "setup"):
+                result = "錯誤: 此 Fluent session 不支援 solver 操作。"
             else:
                 s = _fluent_session
                 if name == "fluent_read_case":
@@ -345,7 +333,10 @@ async def call_tool(name: str, arguments: dict[str, Any],
                         ensure_ascii=False,
                     )
                 elif name == "fluent_exit":
-                    s.exit(); _fluent_session = None; registry.drop("fluent"); result = "Fluent 已關閉"
+                    if record.owned:
+                        s.exit()
+                    registry.drop_if_record("fluent", session_key, record)
+                    result = "Fluent 已關閉" if record.owned else "Fluent 已解除綁定"
 
                 # --- MCP-TUI 自動對映（Skill 聯動） ---
                 if map_mcp_call:
@@ -357,5 +348,9 @@ async def call_tool(name: str, arguments: dict[str, Any],
     except Exception as exc:
         logger.exception(f"Tool [{name}] failed")
         result = f"錯誤 [{name}]: {exc}"
+
+    finally:
+        if record is not None:
+            record.lock.release()
 
     return [TextContent(type="text", text=result)]

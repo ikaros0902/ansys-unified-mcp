@@ -1,0 +1,27 @@
+# PyAnsys 官方功能分工與專案技能對照
+
+調查日期為 2026-11-29。依 PyAnsys 穩定版文件與 Ansys 產品說明對照專案技能。官方文件描述 Python 套件、宿主、工作階段與產品間介面。下列技能主責和轉介方式是依這些證據提出的專案設計建議。驗證範圍為文件與技能內容比對。
+
+## 官方如何劃分功能
+
+| 官方介面 | 主責與具體證據 |
+| --- | --- |
+| PyAnsys Geometry | 外部 Python 的 `Modeler` 可啟動或連線到 Geometry Service、Discovery 或 SpaceClaim。SDK 提供設計、建模、量測及修補等介面，亦可經 `run_script_file()` 把腳本交給後端。Discovery 與 SpaceClaim 會決定腳本 API 版本。 [連線指南](https://geometry.docs.pyansys.com/version/stable/user_guide/connection.html) · [Modeler API](https://geometry.docs.pyansys.com/version/stable/api/ansys/geometry/core/modeler/Modeler.html#ansys.geometry.core.modeler.Modeler.run_script_file) |
+| SpaceClaim、Discovery | Ansys SpaceClaim 提供內建 Script Editor 與對應版本的 API 說明。Discovery 文件指出，在 SpaceClaim 用 Index Selection 錄製的腳本，轉到 Discovery 回放時索引可能不同。宿主、版本與選取行為會影響腳本可移植性。 [SpaceClaim Scripting](https://ansyshelp.ansys.com/public/Views/Secured/corp/v242/en/spaceclaim/Discovery/user_manual/scripting.html) · [Discovery Known Limitations](https://ansyshelp.ansys.com/public/views/secured/corp/v261/en/discovery/UDA/user_manual/scripting/topics/c_scripteditor_known_limitations.html) |
+| PyMechanical | 同一套件提供程序內 embedding 及程序外 remote。Embedding 經 Python.NET 載入 Mechanical，外部 Python 可直接操作物件模型。Remote 對獨立 Mechanical 伺服器經 gRPC 呼叫 `run_python_script()`，以字串投遞腳本和接收結果。此 transport 也可用於同機程序間連線。 [Choose your mode](https://mechanical.docs.pyansys.com/version/stable/getting_started/choose_your_mode.html) |
+| PyDPF Core、Post | Core 提供 `DataSources`、`Model` 和讀取、轉換、輸出算子，支援多種求解器格式。Post 提供求解結果讀取及常用後處理 API。Mechanical 也可在 `Solution` 樹的 Python Result 中透過宿主的 `mech_dpf` 與 `Ans.DataProcessing` 讀取 `analysis.ResultFileName`，把 DPF workflow 產生的等值圖呈現在 Mechanical。 [PyAnsys Projects](https://docs.pyansys.com/version/stable/projects.html) · [DPF Operators](https://dpf.docs.pyansys.com/version/stable/user_guide/operators.html) · [Mechanical Python Result](https://ansyshelp.ansys.com/public/Views/Secured/corp/v261/en/wb_sim/ds_python_result_dpf_howto.html) |
+| PyWorkbench | 管理 Workbench 專案與產品系統。官方建立系統後用 `start_mechanical_server()` 回傳 port，再用 PyMechanical 的 `connect_to_mechanical()` 接手。Fluent 則將 `start_fluent_server()` 回傳的 server info 檔交給 PyFluent 的 `connect_to_fluent()`。 [PyWorkbench User Guide](https://workbench.docs.pyansys.com/version/stable/user-guide.html) |
+| PyOptiSLang | 建立與控制 optiSLang 專案。官方示範建立 Sensitivity node、透過 design slots 連接節點，以及管理參數、回應與準則。 [PyOptiSLang](https://optislang.docs.pyansys.com/version/stable/) · [Create workflow](https://optislang.docs.pyansys.com/version/stable/user_guide/create_workflow.html) |
+| PyFluent | 同一產品 API 涵蓋 Fluent Meshing 及 Solver。官方範例從 CAD 匯入、表面與體網格、邊界及區域設定，再呼叫 `switch_to_solver()`。`Meshing` 可在原程序切成 Solver，`PureMeshing` 適用網格和求解分開執行的工作流程。 [Meshing workflows](https://fluent.docs.pyansys.com/version/stable/user_guide/meshing.html) · [Meshing session classes](https://fluent.docs.pyansys.com/version/stable/api/meshing/session/session_contents.html) |
+
+## 專案現況與建議分工
+
+| 任務交接點 | 既有重疊 | 建議主責 |
+| --- | --- | --- |
+| Geometry SDK → CAD 宿主 | `ansys-spaceclaim` 的 description 同時涵蓋 SpaceClaim 與 PyAnsys Geometry，正文並列原生 gRPC 方法與宿主腳本投遞。 `ansys-discovery` 涵蓋互動建模與即時物理。 [SpaceClaim](../../agents/skills/geometry-meshing/ansys-spaceclaim/SKILL.md) · [Discovery](../../agents/skills/geometry-meshing/ansys-discovery/SKILL.md) | 各後端共用的 `Modeler` 連線、匯入、預覽及 SDK 操作維持一處來源。投遞腳本時，SDK 文件管理 `run_script_file()` 的傳參及回傳，宿主文件管理腳本內容、Selection 與版本。SpaceClaim 擁有宿主 CAD 與板金操作，Discovery 擁有互動建模、即時物理及宿主行為。中面的辨識與驗收交給中面專項技能。 |
+| Mechanical 執行環境 → 分析與網格 | `pymechanical-operations` 同時涵蓋 gRPC 與 `SelectionInfo`、Body Sizing、MultiZone、`GenerateMesh`。 `ansys-mechanical` 也列出網格預檢，`ansys-mesh` 涵蓋網格方法與品質。 [PyMechanical operations](../../agents/skills/structural-mechanics/pymechanical-operations/SKILL.md) · [Mechanical](../../agents/skills/structural-mechanics/ansys-mechanical/SKILL.md) · [Mesh](../../agents/skills/geometry-meshing/ansys-mesh/SKILL.md) | PyMechanical 操作技能主責選擇 embedding 或 remote、程序生命週期、腳本投遞與回傳。Mechanical 主責結構與熱模型、材料、載荷、接觸、求解與結果樹。網格技能主責方法、尺寸與品質驗收。遠端 `GenerateMesh` 是從腳本執行轉介到網格方法的範例。 |
+| 求解結果 → 場資料與子模型 | `ansys-mechanical` 將 DPF 高速場讀取列入結果章，`ansys-submodeling-dpf` 涵蓋場提取、空間插值及子模型，`ansys-geometry-meshing` 的 description 同時列出 DPF 並排除後處理，路由表又列出 DPF 後處理。 [Mechanical](../../agents/skills/structural-mechanics/ansys-mechanical/SKILL.md) · [DPF](../../agents/skills/structural-mechanics/ansys-submodeling-dpf/SKILL.md) · [Geometry/Meshing 路由](../../agents/skills/domains/ansys-geometry-meshing/SKILL.md) | Mechanical 管理 `Solution` 樹、宿主 Python Result、雲圖與輸出。獨立讀取結果檔、算子串接、批次場提取與插值由 DPF 主責。子模型工作流交付切割邊界映射，再由 Mechanical 或 MAPDL 套用邊界條件與求解。CAD/mesh 路由可指向 DPF 的既有網格資料或結果場入口。 |
+| Workbench → 產品端 → optiSLang | `ansys-workbench` 涵蓋 schematic、journaling 及設計點更新，`ansys-optislang` 涵蓋敏感度、代理模型與最佳化。兩者都可涉及參數與設計點。 [Workbench](../../agents/skills/systems-coupling/ansys-workbench/SKILL.md) · [optiSLang](../../agents/skills/systems-coupling/ansys-optislang/SKILL.md) | Workbench 管理專案拓撲、系統連結、設計點更新與服務啟動。設計點的選取策略、敏感度、代理模型、最佳化及穩健性由 optiSLang 管理。單次設計評估由產品技能執行，交換參數、單位、回應及失敗狀態。 |
+| CAD → Fluent Meshing → Fluent Solver | `ansys-fluent` 同時涵蓋 Fluent 網格、設定、求解與檢視。CAD/mesh 路由也會接到「建網格」需求。 [Fluent](../../agents/skills/fluids-cfd/ansys-fluent/SKILL.md) · [Geometry/Meshing 路由](../../agents/skills/domains/ansys-geometry-meshing/SKILL.md) | 幾何修補與 CAD 匯出由相應 CAD 技能接手。Fluent 專用體網格、邊界層、zone 與 Solver 階段由 `ansys-fluent` 主責。交接附上 CAD 或網格檔、長度單位與邊界或區域名稱。 |
+
+建議路由先看要操作的物件與要交付的產物，再以宿主、版本與 session 型態選介面。跨產品案例可由 `pyansys-official-examples` 提供官方範例與前置條件索引，案例內各步驟引用相應技能。 [官方範例技能](../../agents/skills/pyansys-official-examples/SKILL.md)

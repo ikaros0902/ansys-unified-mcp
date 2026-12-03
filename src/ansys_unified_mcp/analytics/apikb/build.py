@@ -7,8 +7,6 @@ import re
 import json
 import sqlite3
 import hashlib
-import os
-import tempfile
 from datetime import datetime, timezone
 from contextlib import closing
 from pathlib import Path
@@ -44,10 +42,16 @@ def clean_type_name(raw: str) -> str:
 
 def _schema_is_current(path: Path) -> bool:
     """確認資料庫結構與索引演算法版本。"""
-    if not path.is_file():
-        return False
     try:
-        with closing(sqlite3.connect(str(path))) as con:
+        if not path.is_file():
+            return False
+        resolved = path.resolve(strict=True)
+        with resolved.open("rb") as source:
+            header = source.read(20)
+        # immutable 避免 SQLite 建立 WAL 共用記憶體；WAL 資料庫則保守拒絕。
+        if len(header) < 20 or header[18:20] != b"\x01\x01":
+            return False
+        with closing(sqlite3.connect(resolved.as_uri() + "?mode=ro&immutable=1", uri=True)) as con:
             symbol_cols = {row[1] for row in con.execute("PRAGMA table_info(symbols)")}
             fts_cols = {row[1] for row in con.execute("PRAGMA table_info(search_fts)")}
             source_cols = {row[1] for row in con.execute("PRAGMA table_info(api_sources)")}
@@ -57,7 +61,7 @@ def _schema_is_current(path: Path) -> bool:
             index_version = con.execute(
                 "SELECT value FROM api_kb_meta WHERE key = 'index_version'"
             ).fetchone()
-    except sqlite3.Error:
+    except (OSError, ValueError, sqlite3.Error):
         return False
     return (
         {"release", "interface", "source_id"} <= symbol_cols
@@ -67,39 +71,51 @@ def _schema_is_current(path: Path) -> bool:
     )
 
 
-def _ensure_previous_sources_available(current_sources: list[tuple[str, Path]]) -> None:
+def _ensure_previous_sources_available(current_sources: list[tuple[str, Path]], read_source=None) -> None:
     """避免來源快照移除或缺失時，以不完整來源覆蓋既有知識庫。"""
-    if not cfg.DB_PATH.is_file():
+    if not cfg.DB_PATH.exists():
         return
+    if not cfg.DB_PATH.is_file():
+        raise RuntimeError(f"Cannot verify existing database: {cfg.DB_PATH}")
     try:
-        with closing(sqlite3.connect(str(cfg.DB_PATH))) as conn:
+        with closing(sqlite3.connect(cfg.DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+                raise RuntimeError(f"Cannot verify existing database integrity: {cfg.DB_PATH}")
+            if conn.execute("PRAGMA foreign_key_check").fetchall():
+                raise RuntimeError(f"Cannot verify existing database references: {cfg.DB_PATH}")
+            marker = conn.execute(
+                "SELECT value FROM api_kb_meta WHERE key = 'index_version'"
+            ).fetchone()
+            if not marker or not marker[0]:
+                raise RuntimeError(f"Cannot identify existing database: {cfg.DB_PATH}")
             tables = {
                 row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")
             }
-            if "api_sources" not in tables:
-                return
+            if not {"api_sources", "symbols", "search_fts", "api_kb_meta"}.issubset(tables):
+                raise RuntimeError(f"Cannot identify existing database: {cfg.DB_PATH}")
             columns = {
                 row[1] for row in conn.execute("PRAGMA table_info(api_sources)")
             }
-            identity_columns = {"product", "release", "sha256"}
-            if identity_columns.issubset(columns):
-                previous_sources = conn.execute(
-                    "SELECT source_path, product, release, sha256 FROM api_sources"
-                ).fetchall()
-            else:
-                previous_sources = [
-                    (row[0], "", "", "")
-                    for row in conn.execute("SELECT source_path FROM api_sources")
-                ]
-    except sqlite3.Error:
-        return
+            identity_columns = {"source_path", "product", "release", "sha256"}
+            if not identity_columns.issubset(columns):
+                raise RuntimeError(f"Cannot identify existing database sources: {cfg.DB_PATH}")
+            previous_sources = conn.execute(
+                "SELECT source_path, product, release, sha256 FROM api_sources"
+            ).fetchall()
+            if not previous_sources or any(not all(row) for row in previous_sources):
+                raise RuntimeError(f"Cannot identify existing database sources: {cfg.DB_PATH}")
+    except sqlite3.Error as exc:
+        raise RuntimeError(f"Cannot verify existing database: {cfg.DB_PATH}") from exc
 
     current_paths = {path.resolve() for _, path in current_sources}
     current_identities = {
         (product, metadata["release"], metadata["sha256"])
         for product, path in current_sources
-        if path.is_file()
-        for metadata in (cfg.source_metadata(product, path),)
+        for metadata in (
+            cfg.source_metadata(product, path)
+            if read_source is None
+            else cfg._source_metadata_from_bytes(product, path, read_source(path)),
+        )
     }
     missing = []
     for source_path, product, release, sha256 in previous_sources:
@@ -122,33 +138,29 @@ def _ensure_previous_sources_available(current_sources: list[tuple[str, Path]]) 
 
 
 def build_database(force: bool = False) -> dict:
-    """建置或重建 API 知識庫 SQLite 資料庫"""
-    cfg.DB_DIR.mkdir(parents=True, exist_ok=True)
-    current_sources = cfg.source_snapshots()
-    _ensure_previous_sources_available(current_sources)
-
-    if cfg.DB_PATH.exists() and not force and _schema_is_current(cfg.DB_PATH):
-        db_mtime = cfg.DB_PATH.stat().st_mtime
-        sources_modified = False
-        for _, src_path in current_sources:
-            if src_path.exists() and src_path.stat().st_mtime > db_mtime:
-                sources_modified = True
-                break
-        if not sources_modified:
-            return {"status": "up_to_date", "path": str(cfg.DB_PATH)}
-
-    fd, temp_name = tempfile.mkstemp(
-        prefix=f"{cfg.DB_PATH.stem}.", suffix=".tmp", dir=str(cfg.DB_DIR)
+    """暫停磁碟建置，直到安全發布機制可用。"""
+    raise RuntimeError(
+        "API KB disk build is temporarily disabled: safe database publication is unavailable. "
+        "Existing files are preserved."
     )
-    os.close(fd)
-    temp_path = Path(temp_name)
-    conn = sqlite3.connect(str(temp_path))
-    conn.execute("PRAGMA synchronous = OFF")
-    conn.execute("PRAGMA journal_mode = MEMORY")
 
-    # 執行 Schema 定義
+
+def _ingest_sources(conn, sources):
+    """在全新且專用的連線匯入來源，成功時由呼叫端提交。"""
+    if conn.in_transaction:
+        raise ValueError("ingestion requires a fresh exclusive connection")
+    try:
+        return _ingest_sources_impl(conn, sources)
+    except BaseException:
+        conn.rollback()
+        raise
+
+
+def _ingest_sources_impl(conn, sources):
+    # executescript 會先提交，因此此連線不可含呼叫端交易。
     with open(cfg.SCHEMA_PATH, "r", encoding="utf-8") as f:
         conn.executescript(f.read())
+    conn.execute("BEGIN")
     conn.execute(
         "INSERT OR REPLACE INTO api_kb_meta (key, value) VALUES ('index_version', ?)",
         (cfg.APIKB_INDEX_VERSION,),
@@ -157,10 +169,8 @@ def build_database(force: bool = False) -> dict:
     cur = conn.cursor()
 
     source_records = []
-    for product, source_path in current_sources:
-        if not source_path.is_file():
-            continue
-        source = cfg.source_metadata(product, source_path)
+    for product, source_path, raw in sources:
+        source = cfg._source_metadata_from_bytes(product, source_path, raw)
         source["ingested_at"] = datetime.now(timezone.utc).isoformat()
         cur.execute(
             "INSERT INTO api_sources "
@@ -182,7 +192,7 @@ def build_database(force: bool = False) -> dict:
                 )
             ),
         )
-        source_records.append((product, source_path, source, cur.lastrowid))
+        source_records.append((product, raw, source, cur.lastrowid))
 
     stats = {
         "symbols": 0,
@@ -203,15 +213,13 @@ def build_database(force: bool = False) -> dict:
     pending_symbol_members = []  # (symbol_id, member_id, is_inherited)
     pending_edges = []  # (src_symbol_id, target_type_str, rel, via_member_id)
 
-    for product, source_path, source_info, source_id in source_records:
+    for product, raw, source_info, source_id in source_records:
         before_symbol_id = cur.execute("SELECT COALESCE(MAX(id), 0) FROM symbols").fetchone()[0]
         # -------------------------------------------------------------
         # 1. 處理 Mechanical API
         # -------------------------------------------------------------
-        mech_src = source_path if product == "mechanical" else Path("__missing__")
-        if mech_src.exists():
-            with open(mech_src, "r", encoding="utf-8") as f:
-                mech_data = json.load(f)
+        if product == "mechanical":
+            mech_data = json.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
 
             for mod_name, mod_info in mech_data.get("modules", {}).items():
                 for cls_name, cls_info in mod_info.get("classes", {}).items():
@@ -286,10 +294,8 @@ def build_database(force: bool = False) -> dict:
         # -------------------------------------------------------------
         # 2. 處理 SpaceClaim API
         # -------------------------------------------------------------
-        sc_src = source_path if product == "spaceclaim" else Path("__missing__")
-        if sc_src.exists():
-            with open(sc_src, "r", encoding="utf-8") as f:
-                sc_data = json.load(f)
+        if product == "spaceclaim":
+            sc_data = json.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
 
             for fqname, cls_info in sc_data.get("classes", {}).items():
                 name = cls_info.get("name", fqname.split(".")[-1])
@@ -370,10 +376,8 @@ def build_database(force: bool = False) -> dict:
         # -------------------------------------------------------------
         # 3. 處理 optiSLang API
         # -------------------------------------------------------------
-        python_src = source_path if product in {"optislang", "optislang_core", "mapdl", "dpf", "fluent", "primemesh", "sound", "pydyna", "mechanical_core", "geometry_core", "workbench", "workbench_protocol", "mechanical_protocol", "geometry_protocol", "fluent_protocol", "mapdl_protocol", "primemesh_protocol", "discovery_protocol", "dbu_protocol", "result_explorer_protocol", "platform_instance_management_protocol", "filetransfer_protocol", "dbu_protocol", "result_explorer_protocol", "platform_instance_management_protocol", "filetransfer_protocol", "autodyn_rea", "designxplorer_rea", "designmodeler_core_rea", "engineeringdata_core_rea", "engineeringdata_rea", "engineeringdata_dataprovider_rea", "materialdesigner_core_rea", "mechanical_interfaces_rea", "mechanical_datamodel_rea", "discovery_collaboration_rea", "discovery_gateway_rea", "discovery_geometry_rea", "discovery_onscale_rea", "discovery_physics_rea", "discovery_project_rea", "discovery_results_rea", "maxwell_addin_rea", "q3d_addin_rea", "icepak_ansoft_addin_rea", "granta_mi_rea", "materialdesigner_rea", "turbosystem_ccd_rea", "turbosystem_ccm_rea", "turbosystem_afd_core_rea", "turbosystem_ccd_core_rea", "turbosystem_cpd_core_rea", "turbosystem_rtd_core_rea", "units_rea", "vista_tf_rea", "act_core_rea", "api_discovery_rea", "api_geometry_rea", "act_interfaces_rea", "lsdyna_interfaces_rea", "ansysem_coredotnet_rea", "additive_rea", "spaceclaim_core_rea", "aqwa_addin_rea", "rsm_jobmanagement_rea", "cfx_addin_rea", "fluent_addin_rea", "icepak_addin_rea", "meshing_addin_rea", "polyflow_addin_rea", "sherlock_addin_rea", "sherlock_core", "rocky", "cfx", "speos", "speos_protocol", "system_coupling", "reaction_chemkin", "motorcad", "pytwin", "pyaedt", "hfss_addin_rea", "zemax_zosapi_rea", "zemax_zosapi_interfaces_rea", "designer_addin_rea", "mechanical_ansoft_addin_rea", "simplorer_addin_rea", "apip_wrapper_native", "rom_api_native", "system_coupling_rpc_native", "system_coupling_participant_native", "speos_apip_wrapper_native", "cfx_cadapi_native", "cfx_acmo_native", "dpf_mechanicalresults_native", "dpf_engineeringdata_native", "dpf_abaqus_native", "dpf_cgns_native", "dpf_compression_native", "dpf_femutils_native", "dpf_flowdiagram_native", "dpf_grpc_native", "dpf_hdf5_native", "dpf_livepost_native", "dpf_lsdynahgp_native", "dpf_math_native", "dpf_mechanical_native", "dpf_native_native", "dpf_pythonpluginwrapper_native", "dpf_rbd_native", "dpf_vtk_native", "dpf_autodyn_native", "dpf_cff_native", "dpf_multiphysicsmapper_native", "dpf_prime_native", "dpf_datamodel_native", "dpf_systemcouplingmapping_native", "lumerical_interopapi_native", "lumerical_interopapi_remote_native", "lumerical_lumapi_native"} else Path("__missing__")
-        if python_src.exists():
-            with open(python_src, "r", encoding="utf-8") as f:
-                python_data = json.load(f)
+        if product in {"optislang", "optislang_core", "mapdl", "dpf", "fluent", "primemesh", "sound", "pydyna", "mechanical_core", "geometry_core", "workbench", "workbench_protocol", "mechanical_protocol", "geometry_protocol", "fluent_protocol", "mapdl_protocol", "primemesh_protocol", "discovery_protocol", "dbu_protocol", "result_explorer_protocol", "platform_instance_management_protocol", "filetransfer_protocol", "dbu_protocol", "result_explorer_protocol", "platform_instance_management_protocol", "filetransfer_protocol", "autodyn_rea", "designxplorer_rea", "designmodeler_core_rea", "engineeringdata_core_rea", "engineeringdata_rea", "engineeringdata_dataprovider_rea", "materialdesigner_core_rea", "mechanical_interfaces_rea", "mechanical_datamodel_rea", "discovery_collaboration_rea", "discovery_gateway_rea", "discovery_geometry_rea", "discovery_onscale_rea", "discovery_physics_rea", "discovery_project_rea", "discovery_results_rea", "maxwell_addin_rea", "q3d_addin_rea", "icepak_ansoft_addin_rea", "granta_mi_rea", "materialdesigner_rea", "turbosystem_ccd_rea", "turbosystem_ccm_rea", "turbosystem_afd_core_rea", "turbosystem_ccd_core_rea", "turbosystem_cpd_core_rea", "turbosystem_rtd_core_rea", "units_rea", "vista_tf_rea", "act_core_rea", "api_discovery_rea", "api_geometry_rea", "act_interfaces_rea", "lsdyna_interfaces_rea", "ansysem_coredotnet_rea", "additive_rea", "spaceclaim_core_rea", "aqwa_addin_rea", "rsm_jobmanagement_rea", "cfx_addin_rea", "fluent_addin_rea", "icepak_addin_rea", "meshing_addin_rea", "polyflow_addin_rea", "sherlock_addin_rea", "sherlock_core", "rocky", "cfx", "speos", "speos_protocol", "system_coupling", "reaction_chemkin", "motorcad", "pytwin", "pyaedt", "hfss_addin_rea", "zemax_zosapi_rea", "zemax_zosapi_interfaces_rea", "designer_addin_rea", "mechanical_ansoft_addin_rea", "simplorer_addin_rea", "apip_wrapper_native", "rom_api_native", "system_coupling_rpc_native", "system_coupling_participant_native", "speos_apip_wrapper_native", "cfx_cadapi_native", "cfx_acmo_native", "dpf_mechanicalresults_native", "dpf_engineeringdata_native", "dpf_abaqus_native", "dpf_cgns_native", "dpf_compression_native", "dpf_femutils_native", "dpf_flowdiagram_native", "dpf_grpc_native", "dpf_hdf5_native", "dpf_livepost_native", "dpf_lsdynahgp_native", "dpf_math_native", "dpf_mechanical_native", "dpf_native_native", "dpf_pythonpluginwrapper_native", "dpf_rbd_native", "dpf_vtk_native", "dpf_autodyn_native", "dpf_cff_native", "dpf_multiphysicsmapper_native", "dpf_prime_native", "dpf_datamodel_native", "dpf_systemcouplingmapping_native", "lumerical_interopapi_native", "lumerical_interopapi_remote_native", "lumerical_lumapi_native"}:
+            python_data = json.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
 
             for mod_name, mod_info in python_data.get("modules", {}).items():
                 for cls_name, cls_info in mod_info.get("classes", {}).items():
@@ -455,10 +459,8 @@ def build_database(force: bool = False) -> dict:
         # -------------------------------------------------------------
         # 4. 處理 LS-DYNA API
         # -------------------------------------------------------------
-        dyna_src = source_path if product == "lsdyna" else Path("__missing__")
-        if dyna_src.exists():
-            with open(dyna_src, "r", encoding="utf-8") as f:
-                dyna_data = json.load(f)
+        if product == "lsdyna":
+            dyna_data = json.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
 
             # LSPP Python
             lspp_py = (
@@ -629,25 +631,7 @@ def build_database(force: bool = False) -> dict:
 
     stats["fts_entries"] = len(fts_sym_data) + len(fts_mem_data)
 
-    conn.commit()
-    integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
-    fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
-    if not source_records or stats["symbols"] == 0 or stats["fts_entries"] == 0:
-        conn.close()
-        temp_path.unlink(missing_ok=True)
-        raise RuntimeError(
-            "API KB promote blocked: no valid source snapshot or indexed symbols/FTS entries"
-        )
-    if integrity != "ok" or fk_errors:
-        conn.close()
-        temp_path.unlink(missing_ok=True)
-        raise RuntimeError(
-            f"API KB promote blocked: integrity={integrity!r}, foreign_key_errors={len(fk_errors)}"
-        )
-    conn.close()
-    os.replace(temp_path, cfg.DB_PATH)
-
-    return {"status": "success", "path": str(cfg.DB_PATH), "statistics": stats}
+    return stats, len(source_records)
 
 
 if __name__ == "__main__":

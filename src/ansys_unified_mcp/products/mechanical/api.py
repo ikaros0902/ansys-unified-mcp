@@ -182,14 +182,8 @@ def _check_connection() -> dict | None:
 
 def _run(script: str, timeout: Optional[float] = None) -> str:
     """執行 Mechanical 腳本並回傳原始字串。"""
-    if timeout:
-        old_timeout = getattr(controller, "timeout", None)
-        try:
-            controller.timeout = timeout
-            return controller.run_script(script)
-        finally:
-            if old_timeout is not None:
-                controller.timeout = old_timeout
+    if timeout is not None:
+        return controller.run_script(script, timeout=timeout)
     return controller.run_script(script)
 
 

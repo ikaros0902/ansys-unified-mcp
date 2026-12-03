@@ -34,7 +34,9 @@ class FakeWorkbenchClient:
 
     def run_script_string(self, script: str, log_level: str = "error") -> str:
         self.run_script_string_calls.append((script, log_level))
-        if self.sleep_seconds and script != "pass":
+        if script == "import json\nwb_script_result = json.dumps('ansys_mcp_probe_ok')":
+            return "ansys_mcp_probe_ok"
+        if self.sleep_seconds:
             time.sleep(self.sleep_seconds)
         return f"result:{script}"
 
@@ -63,9 +65,9 @@ def test_healthy_session_probe_and_ttl_cache(controller):
     fake = FakeWorkbenchClient(port=5000)
     registry.put(PRODUCT, "5000", fake)
 
-    # First call must invoke run_script_string("pass")
+    # First call must invoke run_script_string("import json\nwb_script_result = json.dumps('ansys_mcp_probe_ok')")
     assert controller.is_connected("5000") is True
-    assert fake.run_script_string_calls == [("pass", "error")]
+    assert fake.run_script_string_calls == [("import json\nwb_script_result = json.dumps('ansys_mcp_probe_ok')", "error")]
     client_key = str(id(fake))
     assert client_key in WorkbenchController._PROBE_CACHE
 
@@ -78,7 +80,7 @@ def test_healthy_session_probe_and_ttl_cache(controller):
     with patch("time.monotonic", return_value=time.monotonic() + 15.0):
         assert controller.is_connected("5000") is True
         assert len(fake.run_script_string_calls) == 2
-        assert fake.run_script_string_calls[1] == ("pass", "error")
+        assert fake.run_script_string_calls[1] == ("import json\nwb_script_result = json.dumps('ansys_mcp_probe_ok')", "error")
 
 
 def test_dead_session_probe_drops_and_is_connected_false(controller):
@@ -108,13 +110,12 @@ def test_blocking_call_timeout_in_run_script_drops_poisoned_session(controller):
 
     assert out.startswith("Error:")
     assert "timeout" in out.lower()
-    assert "evicted from registry" in out
+    assert "still running" in out
     assert elapsed < 0.5
 
-    # Poisoned session must be gone from registry
-    assert registry.get(PRODUCT, "5002") is None
+    assert registry.get(PRODUCT, "5002") is slow_client
     assert controller.is_connected("5002") is False
-    assert str(id(slow_client)) not in WorkbenchController._PROBE_CACHE
+    assert controller.disconnect("5002")["ok"] is False
 
 
 def test_subsequent_calls_do_not_reuse_poisoned_session(controller):
@@ -124,25 +125,29 @@ def test_subsequent_calls_do_not_reuse_poisoned_session(controller):
 
     # Trigger timeout
     out = controller.run_script("hang()", key="5003", timeout=0.05)
-    assert "evicted from registry" in out
+    assert "still running" in out
 
     # Clear recorded calls on fake
     slow_client.run_script_string_calls.clear()
 
     # Second call must immediately return Not connected without blocking or hitting slow_client
     out2 = controller.run_script("healthy_script()", key="5003")
-    assert out2 == "Error: Not connected to Workbench."
+    assert out2 == "Error: Workbench session is busy."
     assert len(slow_client.run_script_string_calls) == 0
 
 
-def test_blocking_call_timeout_in_run_script_file_drops_poisoned_session(controller):
+def test_blocking_call_timeout_in_run_script_file_drops_poisoned_session(controller, tmp_path):
     """Test that BlockingCallTimeout in run_script_file evicts poisoned session from registry."""
     class _SlowFileClient(FakeWorkbenchClient):
-        def run_script_file(self, script_file_name: str, log_level: str = "error") -> str:
+        def run_script_string(self, script: str, log_level: str = "error") -> str:
+            if script == "import json\nwb_script_result = json.dumps('ansys_mcp_probe_ok')":
+                return "ansys_mcp_probe_ok"
             time.sleep(0.5)
-            return f"fileresult:{script_file_name}"
+            return "ok"
 
+    (tmp_path / "slow.wbjn").write_text("x=1", encoding="utf-8")
     slow_client = _SlowFileClient(port=5004)
+    slow_client.workdir = str(tmp_path)
     registry.put(PRODUCT, "5004", slow_client)
 
     started = time.monotonic()
@@ -151,9 +156,9 @@ def test_blocking_call_timeout_in_run_script_file_drops_poisoned_session(control
 
     assert out.startswith("Error:")
     assert "timeout" in out.lower()
-    assert "evicted from registry" in out
+    assert "still running" in out
     assert elapsed < 0.5
-    assert registry.get(PRODUCT, "5004") is None
+    assert registry.get(PRODUCT, "5004") is slow_client
     assert controller.is_connected("5004") is False
 
 
@@ -184,10 +189,10 @@ def test_multi_instance_probe_isolation(controller):
 
     # Evict 6002 via timeout
     out = controller.run_script("hang()", key="6002", timeout=0.05)
-    assert "evicted from registry" in out
+    assert "still running" in out
 
     # 6002 must be evicted
-    assert registry.get(PRODUCT, "6002") is None
+    assert registry.get(PRODUCT, "6002") is slow_client
     assert controller.is_connected("6002") is False
 
     # 6001 must remain live and functional
@@ -202,6 +207,7 @@ def test_check_script_guard_blocks_malicious_script_file(controller, monkeypatch
     monkeypatch.setattr("ansys_unified_mcp.core.script_guard._MODE", "strict")
 
     fake = FakeWorkbenchClient(port=5006)
+    fake.workdir = str(tmp_path)
     registry.put(PRODUCT, "5006", fake)
 
     bad_file = tmp_path / "bad_journal.wbjn"

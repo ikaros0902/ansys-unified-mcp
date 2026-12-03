@@ -9,6 +9,10 @@
 """
 
 import asyncio
+import contextvars
+import concurrent.futures
+import socket
+import json
 import logging
 import math
 import os
@@ -22,6 +26,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(me
 logger = logging.getLogger("ansys-mcp")
 
 from ansys_unified_mcp.core.sessions import registry
+from ansys_unified_mcp.products.geometry.session_state import (
+    active_record, endpoint_key, launch_lock, resolve_endpoint_key,
+)
+
+_active_key = contextvars.ContextVar("geometry_active_key", default=None)
+_lease_handoff = contextvars.ContextVar("geometry_lease_handoff", default=None)
+_launch_handoff = contextvars.ContextVar("geometry_launch_handoff", default=None)
 from ansys_unified_mcp.products.geometry.spaceclaim_scripts import load_script
 
 # 共用 helper 與 RAM / Heatsink 簡化函式已搬移至獨立檔案，此處顯式匯入內部使用函式，
@@ -36,8 +47,6 @@ from .simplify_heatsink import _geom_simplify_heatsink
 # ---------------------------------------------------------------------------
 # Global sessions (backed by SessionRegistry)
 # ---------------------------------------------------------------------------
-_modeler = None       # PyAnsys Geometry Modeler
-_current_design = None  # track active design name
 
 # ===================================================================
 # TOOLS
@@ -108,7 +117,7 @@ GEOMETRY_TOOLS = [
              "cushion_z_pos": {"type": "number", "default": 0.05, "description": "+Z 方向外擴延伸距離（公尺 m）"},
              "keep_target_body": {"type": "boolean", "default": False, "description": "布林相減後是否保留標的本體"}},
              "required": ["target_body_name"]}),
-    Tool(name="geometry_simplify_ram", description="【呼叫前必須先確認 RAM、socket body 名稱】將單一 RAM 卡 + 其 socket 簡化為一座落於主機板頂面（或 socket 底面）的「凸字形」兩段體，並於底面（板接合面）建立 named selection。高度軸為 Y；下段寬基座＝socket 的 X-Z footprint（基準面→socket 頂），上段窄凸柱＝RAM 的 X-Z footprint（socket 頂→RAM 頂），兩段聯集為單一 body；socket 頂落在無效區間時退回單一合併包圍盒方塊。預設將結果移入新 component，並抑制 (suppress for physics) + 隱藏原始 RAM/socket body。",
+    Tool(name="geometry_simplify_ram", description="【呼叫前必須先確認 RAM、socket body 名稱】將單一 RAM 卡 + 其 socket 簡化為一座落於主機板頂面（或 socket 底面）的「凸字形」兩段體，並於底面（板接合面）建立 named selection。高度軸為 Y；下段寬基座＝socket 的 X-Z footprint（基準面→socket 頂），上段窄凸柱＝RAM 的 X-Z footprint（socket 頂→RAM 頂），兩段聯集為單一 body；socket 頂落在無效區間時退回單一合併包圍盒方塊。預設將結果移入新 component；原始 RAM/socket body 保留並回報未抑制。",
          inputSchema={"type": "object", "properties": {
              "motherboard": {"type": "string", "default": "", "description": "主機板 body 名稱（其頂面即方塊底面），例 'JVPCB1074973E'；若無主機板可留空，將自動以 socket 自身底面為基準"},
              "ram": {"type": "string", "description": "RAM 卡 body 名稱，例 'DIMM_DDR5_EGS'"},
@@ -119,7 +128,7 @@ GEOMETRY_TOOLS = [
              "component_name": {"type": "string", "default": "RAM_simplified", "description": "move_to_component 時新建的 component 名稱"},
              "hide_source": {"type": "boolean", "default": True, "description": "是否抑制 (suppress for physics) 並隱藏原始 RAM 與 socket body，使其在下游網格/求解被排除且不干擾框選"}},
              "required": ["ram", "socket"]}),
-    Tool(name="geometry_simplify_ram_batch", description="【呼叫前必須先確認 RAM、socket body 名稱】批次簡化所有同名 RAM+socket 配對（依 X 中心位置自動就近配對）。每對成為一座落於主機板頂面（或 socket 底面）的「凸字形」兩段體（下段寬基座＝socket footprint；上段窄凸柱＝RAM footprint），各自建立底面 named selection，依 X 順序編號 <result_prefix>_01、<ns_prefix>_01…。適用於多條相同 DIMM/socket 陣列。配對成功的原始 body 預設會被抑制 (suppress for physics) 並隱藏。",
+    Tool(name="geometry_simplify_ram_batch", description="【呼叫前必須先確認 RAM、socket body 名稱】批次簡化所有同名 RAM+socket 配對（依 X 中心位置自動就近配對）。每對成為一座落於主機板頂面（或 socket 底面）的「凸字形」兩段體（下段寬基座＝socket footprint；上段窄凸柱＝RAM footprint），各自建立底面 named selection，依 X 順序編號 <result_prefix>_01、<ns_prefix>_01…。適用於多條相同 DIMM/socket 陣列。配對成功的原始 body 保留並回報未抑制。",
          inputSchema={"type": "object", "properties": {
              "motherboard": {"type": "string", "default": "", "description": "主機板 body 名稱（頂面=各方塊底面）；若無主機板可留空，將自動以各 socket 自身底面為基準"},
              "ram": {"type": "string", "description": "RAM 卡 body 名稱（陣列中重複出現）"},
@@ -131,7 +140,7 @@ GEOMETRY_TOOLS = [
              "component_name": {"type": "string", "default": "RAM_simplified", "description": "move_to_component 時新建的 component 名稱"},
              "hide_source": {"type": "boolean", "default": True, "description": "是否抑制 (suppress for physics) 並隱藏配對成功的原始 RAM 與 socket body，使其在下游網格/求解被排除且不干擾框選"}},
              "required": ["ram", "socket"]}),
-    Tool(name="geometry_simplify_heatsink", description="散熱片 (heatsink) 簡化為凸字形方塊組（擠型/壓鑄/折片/針狀鰭片，單一或多 body 組件皆可）：底板（包圍盒 X-Z，鎖孔所在板底→鰭片根部）＋上凸（最大一排鰭片範圍，鰭片根部→鰭片頂）＋下凸（主接合底面範圍，接觸面→板底），無階梯、無圓角，螺絲/彈簧/推銷不保留；鎖孔（原始完整圓周的 Y 向挖孔）以 Y 向直圓柱貫穿；主接合底面建立 named selection。量測原始體積，以常見散熱片密度（預設鋁 2700 kg/m³，可逐 body 指定）估算質量，於質量守恆下反推簡化體應設定的等效密度（kg/m³），附加於新 body 名稱後綴 _rho<整數>。結果建於原始 body 所屬 component（共用 master 的各 instance 皆會出現），原始 body 預設保留並設定 Suppress for Physics ＋ 隱藏（下游排除、不干擾框選）。高度軸為 world Y。",
+    Tool(name="geometry_simplify_heatsink", description="散熱片 (heatsink) 簡化為凸字形方塊組（擠型/壓鑄/折片/針狀鰭片，單一或多 body 組件皆可）：底板（包圍盒 X-Z，鎖孔所在板底→鰭片根部）＋上凸（最大一排鰭片範圍，鰭片根部→鰭片頂）＋下凸（主接合底面範圍，接觸面→板底），無階梯、無圓角，螺絲/彈簧/推銷不保留；鎖孔（原始完整圓周的 Y 向挖孔）以 Y 向直圓柱貫穿；主接合底面建立 named selection。量測原始體積，以常見散熱片密度（預設鋁 2700 kg/m³，可逐 body 指定）估算質量，於質量守恆下反推簡化體應設定的等效密度（kg/m³），附加於新 body 名稱後綴 _rho<整數>。結果建於原始 body 所屬 component（共用 master 的各 instance 皆會出現），原始 body 預設保留，未自動抑制或隱藏；請檢查回傳狀態並手動處理。高度軸為 world Y。",
          inputSchema={"type": "object", "properties": {
              "source": {"type": "string", "description": "散熱片主 body 名稱（決定結果命名與所屬 component），例 'ENDURANCE-POWER-BRICK-HS-241018'"},
              "result_name": {"type": "string", "description": "簡化體 body 名稱（不填則為 <source>_sim，再附加 _rho<密度>；多組時再加 _01、_02…）"},
@@ -225,23 +234,25 @@ ALL_TOOLS = GEOMETRY_TOOLS
 # ===================================================================
 
 def _geom_get_design():
-    """返回當前設計物件。若 _current_design 為 None，自動調用 read_existing_design() 取得 SpaceClaim 當前視窗設計。"""
-    global _current_design
-    if _modeler is None:
+    """取得目前操作所固定連線的設計，快取不得跨連線共用。"""
+    record = active_record.get()
+    if record is None:
         raise RuntimeError("Geometry 未連線，請先執行 geometry_launch")
-    if _current_design is None:
+    design = record.cache.get("design")
+    if design is None:
         try:
-            _current_design = _modeler.read_existing_design()
-            logger.info(f"自動讀取現有設計成功: {_current_design.name}")
-        except Exception as e:
-            logger.warning(f"自動讀取現有設計失敗: {e}")
+            design = record.instance.read_existing_design()
+        except Exception as exc:
+            logger.warning("自動讀取現有設計失敗: %s", exc)
             try:
-                _current_design = _modeler.get_active_design()
+                design = record.instance.get_active_design()
             except Exception:
                 pass
-    if _current_design is None:
+        if design is not None:
+            record.cache["design"] = design
+    if design is None:
         raise RuntimeError("無法取得 SpaceClaim 當前作用中設計，請確認 SpaceClaim 視窗中已開啟設計。")
-    return _current_design
+    return design
 
 
 def _geom_get_bounding_box(body_name: str = "") -> str:
@@ -334,7 +345,7 @@ def _geom_run_script(script_content: str = "", script_path: str = "", import_des
         import_design=import_design,
     )
     if not res.get("ok"):
-        return f"腳本執行失敗: {res.get('error')}"
+        return json.dumps({"ok": False, "error": res.get("error", "腳本執行失敗")}, ensure_ascii=False)
     values = res.get("values")
     val_str = f"\n腳本回傳值 (result): {values}" if values else ""
     return f"✓ 腳本已成功透過 PyAnsys Geometry gRPC 在 SpaceClaim 執行完成。{val_str}"
@@ -508,7 +519,7 @@ def _geom_suppress_hide(patterns, exclude=None, suppress=True, hide=True):
 
     pats = [p for p in (patterns or []) if str(p).strip()]
     if not pats:
-        return "錯誤: 未提供任何 body 名稱樣式 (patterns)"
+        return json.dumps({"ok": False, "error": "未提供任何 body 名稱樣式 (patterns)"}, ensure_ascii=False)
 
     script_args = {
         "patterns_hex": "\n".join(pats).encode("utf-8").hex(),
@@ -521,9 +532,11 @@ def _geom_suppress_hide(patterns, exclude=None, suppress=True, hide=True):
     try:
         tmp.write(_SUPPRESS_HIDE_SCRIPT)
         tmp.close()
-        values, _design = _modeler.run_script_file(tmp.name, script_args=script_args)
+        values, _design = active_record.get().instance.run_script_file(tmp.name, script_args=script_args)
+        if _design is not None:
+            active_record.get().cache["design"] = _design
     except Exception as e:
-        return f"SpaceClaim suppress/hide 腳本執行失敗: {e}"
+        return json.dumps({"ok": False, "error": f"SpaceClaim suppress/hide 腳本執行失敗: {e}"}, ensure_ascii=False)
     finally:
         try:
             os.remove(tmp.name)
@@ -531,8 +544,11 @@ def _geom_suppress_hide(patterns, exclude=None, suppress=True, hide=True):
             pass
 
     values = dict(values or {})
-    if str(values.get("ok", "")).lower() != "yes":
-        return f"suppress/hide 失敗: {values.get('error', '未知錯誤')}"
+    if str(values.get("ok", "")).lower() != "yes" or values.get("failed") or str(values.get("matched")) == "0":
+        detail = values.get("failed") or values.get("error") or "沒有符合的 body"
+        return json.dumps({"ok": False, "error": f"suppress/hide 失敗: {detail}",
+                           "matched": values.get("matched"), "suppressed": values.get("suppressed"),
+                           "hidden": values.get("hidden")}, ensure_ascii=False)
 
     lines = [
         "✓ SpaceClaim suppress/hide 完成",
@@ -588,7 +604,7 @@ def _geom_screenshot(file_path: str, image_format: str | None = None,
     def _err(msg: str) -> str:
         return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
 
-    if _modeler is None:
+    if active_record.get() is None:
         return _err("Geometry 未連線，請先執行 geometry_launch")
 
     out_path = os.path.abspath(file_path)
@@ -632,7 +648,9 @@ def _geom_screenshot(file_path: str, image_format: str | None = None,
     try:
         tmp.write(_SCREENSHOT_SCRIPT)
         tmp.close()
-        values, _design = _modeler.run_script_file(tmp.name, script_args=script_args)
+        values, _design = active_record.get().instance.run_script_file(tmp.name, script_args=script_args)
+        if _design is not None:
+            active_record.get().cache["design"] = _design
     except Exception as e:
         return _err(f"SpaceClaim 截圖腳本執行失敗: {e}")
     finally:
@@ -697,7 +715,7 @@ def _geom_midsurface(max_thickness_mm: float = 6.0, main_surface_ratio: float = 
     def _err(msg: str) -> str:
         return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
 
-    if _modeler is None:
+    if active_record.get() is None:
         return _err("Geometry 未連線，請先執行 geometry_launch")
     if max_thickness_mm is None or max_thickness_mm <= 0:
         return _err("max_thickness_mm 必須大於 0")
@@ -720,7 +738,9 @@ def _geom_midsurface(max_thickness_mm: float = 6.0, main_surface_ratio: float = 
     try:
         tmp.write(_MIDSURFACE_SCRIPT)
         tmp.close()
-        values, _design = _modeler.run_script_file(tmp.name, script_args=script_args)
+        values, _design = active_record.get().instance.run_script_file(tmp.name, script_args=script_args)
+        if _design is not None:
+            active_record.get().cache["design"] = _design
     except Exception as e:
         return _err(f"SpaceClaim 中曲面腳本執行失敗: {e}")
     finally:
@@ -799,7 +819,7 @@ def _geom_create_hole_groups(diameter_min_mm: float = 2.0, diameter_max_mm: floa
     def _err(msg: str) -> str:
         return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
 
-    if _modeler is None:
+    if active_record.get() is None:
         return _err("Geometry 未連線，請先執行 geometry_launch")
     if mode not in (0, 1):
         return _err("mode 僅支援 0 (僅圓孔邊) 或 1 (任意邊)")
@@ -828,7 +848,9 @@ def _geom_create_hole_groups(diameter_min_mm: float = 2.0, diameter_max_mm: floa
     try:
         tmp.write(_RM_GROUP_SCRIPT)
         tmp.close()
-        values, _design = _modeler.run_script_file(tmp.name, script_args=script_args)
+        values, _design = active_record.get().instance.run_script_file(tmp.name, script_args=script_args)
+        if _design is not None:
+            active_record.get().cache["design"] = _design
     except Exception as e:
         return _err(f"SpaceClaim 孔配對腳本執行失敗: {e}")
     finally:
@@ -883,7 +905,7 @@ def _geom_defeature_features(defeature_face_exe: bool = True, defeature_edge_exe
     def _err(msg: str) -> str:
         return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
 
-    if _modeler is None:
+    if active_record.get() is None:
         return _err("Geometry 未連線，請先執行 geometry_launch")
 
     script_args = {
@@ -902,7 +924,9 @@ def _geom_defeature_features(defeature_face_exe: bool = True, defeature_edge_exe
     try:
         tmp.write(_DEFEATURE_SCRIPT)
         tmp.close()
-        values, _design = _modeler.run_script_file(tmp.name, script_args=script_args)
+        values, _design = active_record.get().instance.run_script_file(tmp.name, script_args=script_args)
+        if _design is not None:
+            active_record.get().cache["design"] = _design
     except Exception as e:
         return _err(f"SpaceClaim 去特徵腳本執行失敗: {e}")
     finally:
@@ -936,7 +960,7 @@ def _geom_create_bga_array(bga_diameter_mm: float = 0.65, bga_height_mm: float =
     def _err(msg: str) -> str:
         return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
 
-    if _modeler is None:
+    if active_record.get() is None:
         return _err("Geometry 未連線，請先執行 geometry_launch")
 
     script_args = {
@@ -958,7 +982,9 @@ def _geom_create_bga_array(bga_diameter_mm: float = 0.65, bga_height_mm: float =
     try:
         tmp.write(_BGA_ARRAY_SCRIPT)
         tmp.close()
-        values, _design = _modeler.run_script_file(tmp.name, script_args=script_args)
+        values, _design = active_record.get().instance.run_script_file(tmp.name, script_args=script_args)
+        if _design is not None:
+            active_record.get().cache["design"] = _design
     except Exception as e:
         return _err(f"SpaceClaim BGA 陣列腳本執行失敗: {e}")
     finally:
@@ -993,7 +1019,7 @@ def _geom_imprint_contacts(distance_range_mm: float = 0.51, imprint_curves: bool
     def _err(msg: str) -> str:
         return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
 
-    if _modeler is None:
+    if active_record.get() is None:
         return _err("Geometry 未連線，請先執行 geometry_launch")
 
     script_args = {
@@ -1006,7 +1032,9 @@ def _geom_imprint_contacts(distance_range_mm: float = 0.51, imprint_curves: bool
     try:
         tmp.write(_IMPRINT_CONTACTS_SCRIPT)
         tmp.close()
-        values, _design = _modeler.run_script_file(tmp.name, script_args=script_args)
+        values, _design = active_record.get().instance.run_script_file(tmp.name, script_args=script_args)
+        if _design is not None:
+            active_record.get().cache["design"] = _design
     except Exception as e:
         return _err(f"SpaceClaim 壓印與接觸腳本執行失敗: {e}")
     finally:
@@ -1061,39 +1089,65 @@ async def _run_geom_long(fn: Callable[[Callable[[str], None]], str], timeout_s: 
             except Exception as e:  # 進度回報失敗不影響主流程
                 logger.debug(f"進度回報失敗: {e}")
 
+    record = active_record.get()
+    handoff = _lease_handoff.get()
+    context = contextvars.copy_context()
+
     def _job():
         try:
-            return fn(progress)
+            return context.run(fn, progress)
         finally:
             _GEOM_LONG_LOCK.release()
+            if record is not None and handoff is not None:
+                record.lock.release()
 
-    fut = asyncio.get_running_loop().run_in_executor(None, _job)
+    if handoff is not None:
+        handoff[0] = True
+    try:
+        fut = asyncio.get_running_loop().run_in_executor(None, _job)
+    except BaseException:
+        if handoff is not None:
+            handoff[0] = False
+        _GEOM_LONG_LOCK.release()
+        raise
     # 不用 wait_for：Python 3.11+ 的 asyncio.TimeoutError 即內建 TimeoutError，會與工作自身的逾時混淆
-    done, _pending = await asyncio.wait({fut}, timeout=timeout_s + _GEOM_LONG_GRACE_S)
+    try:
+        done, _pending = await asyncio.wait({fut}, timeout=timeout_s + _GEOM_LONG_GRACE_S)
+    except asyncio.CancelledError:
+        cancelled.set()
+        fut.add_done_callback(lambda f: f.cancelled() or not f.exception()
+                              or logger.warning(f"{label}（取消後背景收尾）: {f.exception()}"))
+        raise
     if not done:
         cancelled.set()
         fut.add_done_callback(lambda f: f.cancelled() or not f.exception()
                               or logger.warning(f"{label}（逾時後背景收尾）: {f.exception()}"))
-        return (f"錯誤：{label}逾時（>{timeout_s + _GEOM_LONG_GRACE_S:.0f}s），SpaceClaim 仍卡在單一布林運算；"
-                f"工作將於下一個階段邊界自行中止並清除暫存幾何，完成前其他長時間工作會被拒絕")
+        return (f"錯誤：{label}逾時（>{timeout_s + _GEOM_LONG_GRACE_S:.0f}s），背景工作仍在執行，當前階段及幾何狀態未知；"
+                f"已要求工作於下一個階段邊界中止；來源與替代幾何狀態尚未確認，詳見背景收尾日誌。"
+                f"完成前其他長時間工作會被拒絕")
     result = fut.result()
+    try:
+        structured = json.loads(result)
+    except (TypeError, ValueError):
+        structured = None
+    if isinstance(structured, dict):
+        structured["elapsed_s"] = round(time.monotonic() - t0, 1)
+        return json.dumps(structured, ensure_ascii=False)
     return f"{result}\n（耗時 {time.monotonic() - t0:.1f}s）"
 
 
-async def call_tool(name: str, arguments: dict[str, Any],
+async def _call_tool_impl(name: str, arguments: dict[str, Any],
                     progress: Callable[[str], None] | None = None) -> list[TextContent]:
     """Plain dispatcher invoked directly by the thin tools/ wrappers (Geometry only).
 
     progress: 長時間工具（目前為 geometry_simplify_heatsink）的階段進度回呼，
     於工作執行緒中呼叫，需自行處理跨執行緒（見 products/geometry/tools.py）。
     """
-    global _modeler, _current_design
     result = ""
 
     try:
         # ==================== GEOMETRY ====================
         if name == "geometry_launch":
-            import grpc
             from ansys.geometry.core import Modeler
             loop = asyncio.get_event_loop()
             port = arguments.get("port")
@@ -1104,33 +1158,63 @@ async def call_tool(name: str, arguments: dict[str, Any],
             connect_timeout = max(3, min(raw_connect_timeout, 30))
             rpc_timeout = int(arguments.get("rpc_timeout", 180))
 
-            def _grpc_ping(h, p, ping_timeout=1.5):
-                """快速確認 port 是否存活（探測 1.5s，避免高負載時誤判斷線）"""
-                ch = grpc.insecure_channel(f"{h}:{p}")
+            def _tcp_ping(h, p):
                 try:
-                    grpc.channel_ready_future(ch).result(timeout=ping_timeout)
-                    return True
-                except Exception:
+                    with socket.create_connection((h, int(p)), timeout=1.5):
+                        return True
+                except OSError:
                     return False
-                finally:
-                    ch.close()
 
-            def _make_modeler(h, p, tm, to):
-                return Modeler(host=h, port=int(p), transport_mode=tm, timeout=to)
+            async def _connect_modeler(h, p, tm, to):
+                outcome = concurrent.futures.Future()
+                decision = threading.Event()
+                accepted = [False]
 
-            if port:
-                # 模式 1：連接指定 port
-                if not _grpc_ping(host, port):
-                    return (
-                        f"❌ SpaceClaim gRPC 埠號 {port} 無回應。\n"
-                        f"請在 SpaceClaim Script Editor 執行啟動腳本（start_api_server.py）。"
-                    )
+                def worker():
+                    modeler = None
+                    try:
+                        modeler = Modeler(host=h, port=int(p), transport_mode=tm, timeout=to)
+                        outcome.set_result(modeler)
+                    except BaseException as exc:
+                        outcome.set_exception(exc)
+                    finally:
+                        decision.wait()
+                        if not accepted[0]:
+                            try:
+                                if modeler is not None:
+                                    modeler.close(close_design=False)
+                            except Exception:
+                                logger.exception("逾時連線的 Modeler 清理失敗")
+                            finally:
+                                launch_lock.release()
+
+                loop.run_in_executor(None, worker)
+                wrapped = asyncio.wrap_future(outcome)
+                wrapped.add_done_callback(lambda done: None if done.cancelled() else done.exception())
                 try:
-                    _modeler = await asyncio.wait_for(
-                        loop.run_in_executor(None, lambda: _make_modeler(host, port, transport_mode, rpc_timeout)),
-                        timeout=connect_timeout,
-                    )
-                    registry.put("geometry", str(port), _modeler)
+                    modeler = await asyncio.wait_for(
+                        asyncio.shield(wrapped), timeout=connect_timeout)
+                    accepted[0] = True
+                    return modeler
+                except Exception:
+                    if outcome.done() and outcome.exception() is not None:
+                        accepted[0] = True
+                    raise
+                finally:
+                    if not accepted[0]:
+                        _launch_handoff.get()[0] = True
+                    decision.set()
+
+            if port is not None:
+                # 指定埠由 SDK 依 transport_mode 建立連線，不先做 insecure gRPC 探測。
+                try:
+                    modeler = await _connect_modeler(host, port, transport_mode, rpc_timeout)
+                    key = resolve_endpoint_key(host, port, transport_mode)
+                    try:
+                        registry.put("geometry", key, modeler, cache={"endpoint": endpoint_key(host, port, transport_mode)})
+                    except Exception:
+                        modeler.close(close_design=False)
+                        raise
                     result = f"已連線 SpaceClaim ({host}:{port})"
                 except Exception as e:
                     return f"❌ 連線 SpaceClaim ({host}:{port}) 失敗: {e}"
@@ -1139,20 +1223,35 @@ async def call_tool(name: str, arguments: dict[str, Any],
                 scan_ports = [50051, 50052, 50053, 50054, 50055]
                 connected = False
                 for scan_port in scan_ports:
-                    if not _grpc_ping(host, scan_port):
+                    key = resolve_endpoint_key(host, scan_port, transport_mode)
+                    if registry.record("geometry", key) is not None:
+                        record, reason = registry.acquire_live("geometry", key)
+                        if record is None:
+                            return json.dumps({"ok": False, "error": f"Geometry session unavailable: {reason}"})
+                        try:
+                            registry.set_current("geometry", key)
+                            connected = True
+                            result = f"已連線 SpaceClaim ({host}:{scan_port})"
+                        finally:
+                            record.lock.release()
+                        break
+                    if not await loop.run_in_executor(None, _tcp_ping, host, scan_port):
                         continue
                     try:
-                        _modeler = await asyncio.wait_for(
-                            loop.run_in_executor(None, lambda p=scan_port: _make_modeler(host, p, transport_mode, rpc_timeout)),
-                            timeout=connect_timeout,
-                        )
+                        modeler = await _connect_modeler(host, scan_port, transport_mode, rpc_timeout)
+                        try:
+                            registry.put("geometry", key, modeler, cache={"endpoint": endpoint_key(host, scan_port, transport_mode)})
+                        except Exception:
+                            modeler.close(close_design=False)
+                            raise
                         connected = True
-                        registry.put("geometry", str(scan_port), _modeler)
                         result = f"已連線 SpaceClaim ({host}:{scan_port})"
                         logger.info(f"Connected to SpaceClaim on port {scan_port}")
                         break
                     except Exception as e:
                         logger.warning(f"Port {scan_port} failed: {e}")
+                        if _launch_handoff.get()[0]:
+                            return f"❌ 連線 SpaceClaim ({host}:{scan_port}) 逾時；連線工作仍在執行。"
                         continue
 
                 if not connected:
@@ -1170,12 +1269,13 @@ async def call_tool(name: str, arguments: dict[str, Any],
 
 
         elif name.startswith("geometry_"):
-            if _modeler is None:
+            if active_record.get() is None:
                 result = "Geometry 未連線，請先執行 geometry_launch"
             else:
                 if name == "geometry_create_design":
-                    _current_design = _modeler.create_design(arguments["name"])
-                    result = f"設計 '{_current_design.name}' 已建立"
+                    design = active_record.get().instance.create_design(arguments["name"])
+                    active_record.get().cache["design"] = design
+                    result = f"設計 '{design.name}' 已建立"
                 elif name == "geometry_create_cylinder":
                     result = _geom_create_cylinder(
                         name=arguments.get("name", "Cylinder"),
@@ -1406,9 +1506,9 @@ async def call_tool(name: str, arguments: dict[str, Any],
                 elif name == "geometry_status":
                     result = "Geometry 建模器已連線 (Discovery v242)"
                 elif name == "geometry_close":
-                    _modeler.close()
-                    _modeler = None
-                    registry.drop("geometry")
+                    active_record.get().instance.close()
+                    if not registry.drop_if_record("geometry", _active_key.get(), active_record.get()):
+                        raise RuntimeError("Geometry session changed during close.")
                     result = "Geometry 建模器已關閉"
 
         else:
@@ -1416,6 +1516,58 @@ async def call_tool(name: str, arguments: dict[str, Any],
 
     except Exception as exc:
         logger.exception(f"Tool [{name}] failed")
-        result = f"錯誤 [{name}]: {exc}"
+        result = json.dumps({"ok": False, "error": f"錯誤 [{name}]: {exc}"}, ensure_ascii=False)
 
     return [TextContent(type="text", text=result)]
+
+
+async def call_tool(name: str, arguments: dict[str, Any],
+                    progress: Callable[[str], None] | None = None) -> list[TextContent]:
+    """固定本次操作的連線；逾時背景工作自行保留並釋放 lease。"""
+    if name == "geometry_launch":
+        if not launch_lock.acquire(blocking=False):
+            return [TextContent(type="text", text=json.dumps({"ok": False, "error": "Geometry connection is busy."}))]
+        handoff = [False]
+        handoff_token = _launch_handoff.set(handoff)
+        try:
+            port = arguments.get("port")
+            if port is not None:
+                try:
+                    key = resolve_endpoint_key(arguments.get("host", "localhost"), port,
+                                               arguments.get("transport_mode", "insecure"))
+                except (TypeError, ValueError, OverflowError) as exc:
+                    return [TextContent(type="text", text=json.dumps({"ok": False, "error": str(exc)}))]
+                if registry.record("geometry", key) is not None:
+                    record, reason = registry.acquire_live("geometry", key)
+                    if record is None:
+                        return [TextContent(type="text", text=json.dumps({"ok": False, "error": f"Geometry session unavailable: {reason}"}))]
+                    try:
+                        registry.set_current("geometry", key)
+                        return [TextContent(type="text", text=f"已連線 SpaceClaim ({arguments.get('host', 'localhost')}:{port})")]
+                    finally:
+                        record.lock.release()
+            result = await _call_tool_impl(name, arguments, progress)
+            return [TextContent(type="text", text=result)] if isinstance(result, str) else result
+        finally:
+            _launch_handoff.reset(handoff_token)
+            if not handoff[0]:
+                launch_lock.release()
+
+    key = registry.current_key("geometry")
+    if key is None:
+        return [TextContent(type="text", text=json.dumps({"ok": False, "error": "Geometry 未連線，請先執行 geometry_launch"}, ensure_ascii=False))]
+    record, reason = registry.acquire_live("geometry", key)
+    if record is None:
+        return [TextContent(type="text", text=json.dumps({"ok": False, "error": f"Geometry session unavailable: {reason}"}))]
+    handoff = [False]
+    record_token = active_record.set(record)
+    key_token = _active_key.set(key)
+    handoff_token = _lease_handoff.set(handoff)
+    try:
+        return await _call_tool_impl(name, arguments, progress)
+    finally:
+        _lease_handoff.reset(handoff_token)
+        _active_key.reset(key_token)
+        active_record.reset(record_token)
+        if not handoff[0]:
+            record.lock.release()

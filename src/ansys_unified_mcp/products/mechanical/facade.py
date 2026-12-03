@@ -17,17 +17,19 @@ connections (Requirement: true multi-instance).
 
 from __future__ import annotations
 
+import json
 import os
-import tempfile
-import time
+import threading
 import uuid
-from pathlib import Path
 from typing import Any, Optional
 
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.core.timeout import BlockingCallTimeout, run_with_timeout
 
 PRODUCT = "mechanical"
+_RESERVATIONS_LOCK = threading.Lock()
+_RESERVATIONS: dict[str, threading.Lock] = {}
+_CONNECT_PROBE_TIMEOUT = 5.0
 
 # Default budget for a single run_script() call. The underlying gRPC call has
 # no native timeout, so this only bounds how long the *caller* waits before
@@ -35,45 +37,56 @@ PRODUCT = "mechanical"
 DEFAULT_SCRIPT_TIMEOUT = 60.0
 
 
+def _remote_builtins() -> str:
+    """取得遠端執行環境的內建函式表，不修改持久名稱空間。"""
+    return "(lambda b: b if b.__class__ is {}.__class__ else b.__dict__)(__builtins__)"
+
+
 def _esc(s: str) -> str:
     """Escape a user string for safe embedding in an IronPython double-quoted literal."""
     return s.replace("\\", "\\\\").replace('"', '\\"')
+
+
+class MechanicalScriptResult(str):
+    """保留字串介面，另行傳遞執行狀態。"""
+
+    def __new__(cls, value: str, status: str):
+        result = super().__new__(cls, value)
+        result.status = status
+        return result
 
 
 class MechanicalController:
     """Owns Mechanical gRPC sessions via the shared SessionRegistry."""
 
     def _resolve_target_port(self, port: Optional[int], pid: Optional[int]) -> tuple[Optional[int], Optional[str]]:
-        """Resolve a gRPC port to connect to. Returns (port, error_message)."""
+        """Resolve a target, requiring live listener evidence for an explicit PID."""
+        if port is not None and (type(port) is not int or not 1 <= port <= 65535):
+            return None, "Port must be an integer between 1 and 65535."
+        if pid is not None and (type(pid) is not int or not 1 <= pid <= 4294967295):
+            return None, "PID must be an integer between 1 and 4294967295."
+        if pid is not None:
+            try:
+                import psutil
+                process = psutil.Process(pid)
+                connections = process.net_connections(kind="tcp")
+                ports = {int(c.laddr.port) for c in connections
+                         if c.status == psutil.CONN_LISTEN and c.laddr}
+            except Exception as exc:
+                return None, f"Cannot inspect PID {pid}: {exc}"
+            if port is not None:
+                if int(port) not in ports:
+                    return None, f"PID {pid} does not listen on port {port}."
+                return int(port), None
+            if len(ports) != 1:
+                return None, f"PID {pid} has {len(ports)} listening ports; specify an unambiguous port."
+            return next(iter(ports)), None
         if port is not None:
             return int(port), None
         from ansys_unified_mcp.bridges.connection_manager import connection_manager
 
         instances = connection_manager.get_registered_instances()
         mech = [i for i in instances if i.get("app_name") == "AnsysWBU" and "grpc_port" in i]
-        if pid is not None:
-            match = [i for i in mech if i.get("pid") == pid]
-            if match:
-                return int(match[0]["grpc_port"]), None
-            # Fallback 1: 檢查指定 PID 是否監聽於 Mechanical 常見埠 (10000..10050)
-            try:
-                import psutil
-                if psutil.pid_exists(pid):
-                    p = psutil.Process(pid)
-                    try:
-                        conns = p.net_connections(kind="tcp") if hasattr(p, "net_connections") else p.connections(kind="tcp")
-                        for conn in conns:
-                            if conn.status == psutil.CONN_LISTEN and 10000 <= conn.laddr.port <= 10050:
-                                return int(conn.laddr.port), None
-                    except Exception:
-                        pass
-            except Exception:
-                pass
-            # Fallback 2: 檢查系統中目前是否有正在監聽的 Mechanical gRPC 埠
-            scanned = connection_manager.scan_for_mechanical_grpc()
-            if scanned is not None:
-                return scanned, None
-            return None, f"No registered or active Mechanical instance found with PID {pid}."
         if mech:
             return int(mech[0]["grpc_port"]), None
         scanned = connection_manager.scan_for_mechanical_grpc()
@@ -81,41 +94,150 @@ class MechanicalController:
             return None, "No running Mechanical instance registered or detected."
         return scanned, None
 
+    @staticmethod
+    def _pid_has_ipv4_listener(pid: int, port: int) -> bool:
+        """Verify that the reported process owns the local IPv4 endpoint."""
+        try:
+            import socket
+
+            import psutil
+
+            return any(
+                conn.family == socket.AF_INET
+                and conn.status == psutil.CONN_LISTEN
+                and conn.laddr
+                and conn.laddr.port == port
+                and conn.laddr.ip in ("127.0.0.1", "0.0.0.0")
+                for conn in psutil.Process(pid).net_connections(kind="tcp")
+            )
+        except Exception:
+            return False
+
     def connect(self, port: Optional[int] = None, pid: Optional[int] = None) -> dict:
-        """Connect to an existing Mechanical gRPC server."""
+        """Verify a fresh RPC before publishing a connection."""
+        target_port, err = self._resolve_target_port(port, pid)
+        if err:
+            return {"ok": False, "error": err}
         try:
             import ansys.mechanical.core as mech
         except ImportError:
             return {"ok": False, "error": "ansys-mechanical-core not installed."}
 
-        target_port, err = self._resolve_target_port(port, pid)
-        if err:
-            return {"ok": False, "error": err}
+        host = "127.0.0.1" if pid is not None else (os.environ.get("PYMECHANICAL_IP") or "127.0.0.1")
+        local_ipv4 = host.lower() in ("localhost", "127.0.0.1")
+        key = str(target_port) if local_ipv4 else f"{host}:{target_port}"
+        legacy_key = f"localhost:{target_port}" if local_ipv4 else key
+        with _RESERVATIONS_LOCK:
+            reservation = _RESERVATIONS.setdefault(key, threading.Lock())
+            if not reservation.acquire(blocking=False):
+                return {"ok": False, "error": "Mechanical endpoint is busy."}
+        record = None
+        deferred = False
 
-        key = str(target_port)
-        existing = registry.get(PRODUCT, key)
-        if existing is not None:
-            if self._probe_session(existing):
-                registry.set_current(PRODUCT, key)
-                return {"ok": True, "port": target_port, "pid": self._find_pid(target_port), "note": "Reused existing session.", "key": key}
-            # 探針檢測失敗：死 Session 主動自快取與註冊表驅逐，隨後重新建立連線
-            self._PROBE_CACHE.pop(str(id(existing)), None)
-            registry.drop(PRODUCT, key)
+        def release(_future=None):
+            if record is not None:
+                record.lock.release()
+            with _RESERVATIONS_LOCK:
+                reservation.release()
+                if _RESERVATIONS.get(key) is reservation:
+                    del _RESERVATIONS[key]
+
+        def identity(session):
+            return run_with_timeout(
+                session.run_python_script,
+                "(lambda b: b['str'](b['__import__']('System').Diagnostics.Process.GetCurrentProcess().Id))("
+                + _remote_builtins() + ")",
+                timeout=_CONNECT_PROBE_TIMEOUT,
+            )
 
         try:
-            session = mech.connect_to_mechanical(port=target_port)
-        except Exception as exc:  # noqa: BLE001 - surface any connection failure
-            return {"ok": False, "error": str(exc)}
+            with registry._lock:
+                canonical_record = registry.record(PRODUCT, key)
+                legacy_keys = [candidate for candidate in registry.keys(PRODUCT)
+                               if candidate != key and candidate.lower() == legacy_key.lower()] if local_ipv4 else []
+                if len(legacy_keys) > 1 or (canonical_record is not None and legacy_keys):
+                    return {"ok": False, "error": "Conflicting local endpoint records; disconnect one explicitly."}
+                existing_key = legacy_keys[0] if legacy_keys else key
+            record, reason = registry.acquire_live(PRODUCT, existing_key)
+            if reason == "busy":
+                return {"ok": False, "error": "Mechanical session is busy."}
+            session = record.instance if record else None
+            dead = False
+            if session is not None:
+                try:
+                    result = identity(session)
+                except BlockingCallTimeout:
+                    raise
+                except Exception:
+                    if record.owned:
+                        return {"ok": False, "error": "Owned Mechanical session probe failed; retry later."}
+                    dead = True
+                else:
+                    try:
+                        actual_pid = int(str(result).strip())
+                    except (ValueError, TypeError):
+                        return {"ok": False, "error": "Mechanical identity probe returned an invalid PID."}
+                    if pid is not None and actual_pid != pid:
+                        return {"ok": False, "error": f"Connected PID {actual_pid} does not match requested PID {pid}."}
+                    if existing_key != key and not self._pid_has_ipv4_listener(actual_pid, target_port):
+                        return {"ok": False, "error": "Cannot verify legacy localhost session as the IPv4 endpoint."}
+                    with registry._lock:
+                        if registry.record(PRODUCT, existing_key) is not record:
+                            return {"ok": False, "error": "Session was replaced."}
+                        if existing_key != key:
+                            if registry.record(PRODUCT, key) is not None:
+                                return {"ok": False, "error": "Conflicting local endpoint records."}
+                            scope = registry._scope(PRODUCT, None)
+                            registry._sessions[scope][key] = registry._sessions[scope].pop(existing_key)
+                        registry.set_current(PRODUCT, key)
+                    return {"ok": True, "port": target_port, "pid": actual_pid,
+                            "key": key, "note": "Reused existing session."}
 
-        registry.put(PRODUCT, key, session)
-        info = self.run_script(
-            "model = ExtAPI.DataModel.Project.Model\n"
-            'print("Connected! Analyses: " + str(len(model.Analyses)))\n'
-            "for i, a in enumerate(model.Analyses):\n"
-            '    print("  [" + str(i) + "] " + str(a.Name) + " (" + str(a.AnalysisType) + ")")\n',
-            key=key,
-        )
-        return {"ok": True, "port": target_port, "pid": self._find_pid(target_port), "key": key, "info": info}
+            kwargs = {"port": target_port, "connect_timeout": _CONNECT_PROBE_TIMEOUT}
+            if pid is not None or host.lower() == "localhost":
+                kwargs["ip"] = "127.0.0.1"
+            connector = mech.connect_to_mechanical
+            if getattr(connector, '__module__', '').startswith('ansys.mechanical.'):
+                from ansys.mechanical.core import mechanical as sdk_mechanical
+                if getattr(sdk_mechanical, '_HAS_ANSYS_PIM', False) and sdk_mechanical.pypim.is_configured():
+                    return {"ok": False, "error": "Cannot safely connect while PyPIM is configured."}
+            session = run_with_timeout(connector, timeout=_CONNECT_PROBE_TIMEOUT, **kwargs)
+            result = identity(session)
+            try:
+                actual_pid = int(str(result).strip())
+            except (ValueError, TypeError):
+                return {"ok": False, "error": "Mechanical identity probe returned an invalid PID."}
+            if pid is not None and actual_pid != pid:
+                return {"ok": False, "error": f"Connected PID {actual_pid} does not match requested PID {pid}."}
+            info = run_with_timeout(
+                session.run_python_script,
+                '(lambda b, analyses: "Connected! Analyses: " + b["str"](b["len"](analyses)) + "\\n" + '
+                '"\\n".join(["  [" + b["str"](i) + "] " + b["str"](a.Name) + " (" + '
+                'b["str"](a.AnalysisType) + ")" for i, a in b["enumerate"](analyses)]))('
+                + _remote_builtins() + ', ExtAPI.DataModel.Project.Model.Analyses)',
+                timeout=_CONNECT_PROBE_TIMEOUT,
+            )
+            if not isinstance(info, str) or not info.startswith("Connected! Analyses: "):
+                return {"ok": False, "error": "Mechanical analysis information probe failed."}
+            with registry._lock:
+                if dead:
+                    if not registry.drop_if_record(PRODUCT, existing_key, record):
+                        return {"ok": False, "error": "Session was replaced."}
+                try:
+                    registry.put(PRODUCT, key, session)
+                except ValueError:
+                    return {"ok": False, "error": "Session was registered concurrently."}
+            return {"ok": True, "port": target_port, "pid": actual_pid, "key": key, "info": info}
+        except BlockingCallTimeout as exc:
+            if exc.future is not None:
+                deferred = True
+                exc.future.add_done_callback(release)
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:
+            return {"ok": False, "error": f"Mechanical connection failed: {exc}"}
+        finally:
+            if not deferred:
+                release()
 
     def launch(self, batch: bool = True, version: Optional[str] = None) -> dict:
         """Launch a new headless Mechanical instance via PyMechanical."""
@@ -128,6 +250,7 @@ class MechanicalController:
             launch_kwargs: dict[str, Any] = {
                 "batch": batch,
                 "start_timeout": 120,
+                "start_instance": True,
                 "loglevel": "ERROR",
             }
             if version:
@@ -146,7 +269,17 @@ class MechanicalController:
 
         launched_port = getattr(session, "_port", None)
         key = str(launched_port or "launched")
-        registry.put(PRODUCT, key, session, owned=True)
+        with registry._lock:
+            existing = registry.record(PRODUCT, key)
+            if existing is not None:
+                if existing.instance is session:
+                    return {"ok": False, "error": "Launch returned an already registered session.", "key": key}
+                recovery_key = f"launch-conflict:{uuid.uuid4().hex}"
+                while registry.record(PRODUCT, recovery_key) is not None:
+                    recovery_key = f"launch-conflict:{uuid.uuid4().hex}"
+                registry.put(PRODUCT, recovery_key, session, make_current=False, owned=True)
+                return {"ok": False, "error": "Launch endpoint already registered; new session retained for recovery.", "key": recovery_key, "port": launched_port}
+            registry.put(PRODUCT, key, session, owned=True)
         return {
             "ok": True,
             "key": key,
@@ -162,127 +295,175 @@ class MechanicalController:
         from ansys_unified_mcp.bridges.connection_manager import connection_manager
         return connection_manager.find_pid_by_port(int(port))
 
-    _PROBE_CACHE: dict[str, float] = {}
-    _PROBE_TTL = 10.0
-
     def _probe_session(self, session) -> bool:
-        """Lightweight gRPC health check."""
-        key = str(id(session))
-        now = time.monotonic()
-        if key in self._PROBE_CACHE and (now - self._PROBE_CACHE[key]) < self._PROBE_TTL:
-            return True
+        """Perform a fresh RPC health check."""
         try:
             session.run_python_script("pass")
-            self._PROBE_CACHE[key] = now
             return True
         except Exception:
-            self._PROBE_CACHE.pop(key, None)
             return False
 
-    def run_script(self, script: str, key: Optional[str] = None, timeout: Optional[float] = DEFAULT_SCRIPT_TIMEOUT) -> str:
+
+    def _acquire_probed(self, key: Optional[str] = None):
+        """Bound probing while keeping the record lease until its worker finishes."""
+        with registry._lock:
+            target_key = key if key is not None else registry.current_key(PRODUCT)
+            record, reason = registry.acquire_live(PRODUCT, target_key)
+        if record is None:
+            return None, reason
+        try:
+            alive = run_with_timeout(self._probe_session, record.instance, timeout=_CONNECT_PROBE_TIMEOUT)
+        except BlockingCallTimeout as exc:
+            if exc.future is not None:
+                exc.future.add_done_callback(lambda _: record.lock.release())
+            else:
+                record.lock.release()
+            return None, "busy"
+        except Exception:
+            alive = False
+        if not alive:
+            if target_key is not None and not record.owned:
+                registry.drop_if_record(PRODUCT, target_key, record)
+            record.lock.release()
+            return None, "dead"
+        return record, None
+
+    def run_script(self, script: str, key: Optional[str] = None, timeout: Optional[float] = DEFAULT_SCRIPT_TIMEOUT, *, _record=None) -> str:
         """Execute a Python script string in the connected Mechanical session."""
         from ansys_unified_mcp.core.script_guard import check_script
+
+        from ansys_unified_mcp.core.timeout import validate_timeout
+
+        try:
+            validate_timeout(timeout, allow_none=True, allow_zero=True)
+        except ValueError as exc:
+            if _record is not None:
+                _record.lock.release()
+            return MechanicalScriptResult("Error: " + str(exc), "error")
+
         is_safe, warnings = check_script(script, context="mechanical.run_script")
         if not is_safe:
-            return "Error: Script blocked by security guard: " + "; ".join(warnings)
+            if _record is not None:
+                _record.lock.release()
+            return MechanicalScriptResult("Error: Script blocked by security guard: " + "; ".join(warnings), "error")
 
-        # acquire_live() 把「探活 + 二次核對身分 + 搶鎖」收斂為單一原子操作：
-        # 鎖優先於探活，查表與搶鎖在同一個 self._lock 區塊內完成，探活失敗時
-        # 在仍持有 record.lock 的狀態下安全 drop()，不留下 TOCTOU 窗口。
-        # reason="dead"/"not_connected" 統一映射回既有鎖定文字，reason="busy"
-        # 映射為既有鎖定文字，裸 reason 絕不直接回傳給呼叫端。
-        record, reason = registry.acquire_live(PRODUCT, key, probe_fn=self._probe_session)
+        record, reason = (_record, None) if _record is not None else self._acquire_probed(key)
         if record is None:
             if reason == "busy":
-                return "Error: Mechanical session is busy."
-            return "Error: Not connected to Mechanical (session lost or closed)."
-        session = record.instance
+                return MechanicalScriptResult("Error: Mechanical session is busy.", "error")
+            return MechanicalScriptResult("Error: Not connected to Mechanical (session lost or closed).", "error")
         deferred_cleanup = False
-        tmp_dir = Path(tempfile.gettempdir())
-        req_id = uuid.uuid4().hex
-        out_file = (tmp_dir / f"mech_out_{req_id}.txt").as_posix()
-        script_file = (tmp_dir / f"mech_script_{req_id}.py").as_posix()
+
         def cleanup(_future=None):
-            for path in (out_file, script_file):
-                try:
-                    os.remove(path)
-                except OSError:
-                    pass
             record.lock.release()
 
         try:
-            with open(script_file, "w", encoding="utf-8") as fh:
-                fh.write(script)
+            import base64
 
+            encoded = base64.b64encode(script.encode("utf-8")).decode("ascii")
             wrapper = (
-                "import sys as _sys\n"
-                "class _Cap:\n"
-                "    def __init__(self): self.d=[]\n"
-                "    def write(self,s): self.d.append(s)\n"
-                "    def flush(self): pass\n"
-                "_cap=_Cap()\n"
-                "_orig=_sys.stdout\n"
-                "_sys.stdout=_cap\n"
-                "try:\n"
-                "    import io as _io\n"
-                '    with _io.open(r"' + script_file.replace('"', '\\"') + "\", encoding='utf-8') as _sf: _code=_sf.read()\n"
-                "    exec(_code, globals())\n"
-                "except Exception as _e:\n"
-                "    _cap.d.append('Script error: ' + str(_e) + '\\n')\n"
-                "finally:\n"
-                "    _sys.stdout=_orig\n"
-                '    with open(r"' + out_file.replace('"', '\\"') + "\", 'w') as _f:\n"
-                "        _f.write(''.join(_cap.d))\n"
+                "def _mcp_execute_script(user_globals):\n"
+                "    import sys, json, base64\n"
+                "    class Capture(object):\n"
+                "        def __init__(self): self.parts = []\n"
+                "        def write(self, value):\n"
+                "            if isinstance(value, bytes): value = value.decode('utf-8', 'replace')\n"
+                "            self.parts.append(value)\n"
+                "        def flush(self): pass\n"
+                "    capture = Capture()\n"
+                "    original = sys.stdout\n"
+                "    status = 'success'\n"
+                "    try:\n"
+                "        sys.stdout = capture\n"
+                "        source = base64.b64decode('" + encoded + "').decode('utf-8')\n"
+                "        eval(compile(source, '<mechanical-script>', 'exec'), user_globals)\n"
+                "    except BaseException as error:\n"
+                "        status = 'error'\n"
+                "        try: message = unicode(error)\n"
+                "        except NameError: message = str(error)\n"
+                "        except Exception: message = repr(error)\n"
+                "        capture.write('Script error: ' + message + '\\n')\n"
+                "    finally:\n"
+                "        sys.stdout = original\n"
+                "    return json.dumps({'status': status, 'output': ''.join(capture.parts)}, ensure_ascii=True)\n"
+            )
+            wrapper = (
+                "(lambda b, ns, user: (b['eval'](b['compile'](" + repr(wrapper)
+                + ", '<mechanical-wrapper>', 'exec'), ns), ns['_mcp_execute_script'](user))[1])"
+                "(" + _remote_builtins() + ", {}, " + _remote_builtins() + "['globals']())"
             )
             try:
                 if timeout is not None and timeout > 0:
-                    run_with_timeout(session.run_python_script, wrapper, timeout=timeout)
+                    raw = run_with_timeout(record.instance.run_python_script, wrapper, timeout=timeout)
                 else:
-                    session.run_python_script(wrapper)
+                    raw = record.instance.run_python_script(wrapper)
             except BlockingCallTimeout as exc:
                 if exc.future is not None:
                     deferred_cleanup = True
                     exc.future.add_done_callback(cleanup)
-                return "Error: " + str(exc)
+                return MechanicalScriptResult("Error: " + str(exc), "unknown")
 
             try:
-                with open(out_file, "r", encoding="utf-8") as fh:
-                    result = fh.read().strip()
-            except OSError:
-                result = ""
-            return result if result else "(done)"
+                result = json.loads(raw)
+                if not isinstance(result, dict) or result.get("status") not in ("success", "error") or not isinstance(result.get("output"), str):
+                    raise ValueError("invalid result format")
+            except (TypeError, ValueError) as exc:
+                return MechanicalScriptResult("Error: Mechanical script result unavailable: " + str(exc), "unknown")
+            return MechanicalScriptResult(result["output"], result["status"])
         except Exception as exc:  # noqa: BLE001
-            # 通訊層或致命異常：立即清理探針快取並從註冊表驅逐故障 Session
-            self._PROBE_CACHE.pop(str(id(session)), None)
-            target_key = key or registry.current_key(PRODUCT)
-            if target_key and registry.get(PRODUCT, target_key) is session:
-                registry.drop(PRODUCT, target_key)
-            else:
-                for k in registry.keys(PRODUCT):
-                    if registry.get(PRODUCT, k) is session:
-                        registry.drop(PRODUCT, k)
-            return "Error: " + str(exc)
+            return MechanicalScriptResult("Error: " + str(exc), "unknown")
         finally:
             if not deferred_cleanup:
                 cleanup()
 
     def disconnect(self, key: Optional[str] = None) -> dict:
-        """Drop a session from the registry (does not close a launched process)."""
-        session = registry.drop(PRODUCT, key)
-        if session is None:
+        """Drop an idle session without closing its process."""
+        target_key = key or registry.current_key(PRODUCT)
+        if target_key is None:
             return {"ok": True, "note": "No such session."}
-        return {"ok": True, "message": "Disconnected."}
+        record, reason = registry.acquire_live(PRODUCT, target_key)
+        if record is None:
+            if reason == "busy":
+                return {"ok": False, "error": "Mechanical session is busy."}
+            return {"ok": True, "note": "No such session."}
+        try:
+            if record.owned:
+                return {"ok": False, "error": "Owned Mechanical session cannot be disconnected safely; explicit close is required, but no close tool is available."}
+            if not registry.drop_if_record(PRODUCT, target_key, record):
+                return {"ok": False, "error": "Session was replaced."}
+            return {"ok": True, "message": "Disconnected."}
+        finally:
+            record.lock.release()
 
     def is_connected(self, key: Optional[str] = None) -> bool:
-        return registry.get_live(PRODUCT, key, probe_fn=self._probe_session) is not None
+        record, _ = self._acquire_probed(key)
+        if record is None:
+            return False
+        record.lock.release()
+        return True
 
     def status(self) -> dict:
         keys = registry.keys(PRODUCT)
-        return {
-            "connected": bool(keys),
-            "sessions": keys,
-            "current": registry.current_key(PRODUCT),
-        }
+        current = registry.current_key(PRODUCT)
+        connected = False
+        if current is not None:
+            record, reason = registry.acquire_live(PRODUCT, current)
+            if record is None:
+                connected = None if reason == 'busy' else False
+            else:
+                try:
+                    connected = run_with_timeout(self._probe_session, record.instance, timeout=_CONNECT_PROBE_TIMEOUT)
+                except BlockingCallTimeout as exc:
+                    connected = None
+                    if exc.future is not None:
+                        exc.future.add_done_callback(lambda _, held=record: held.lock.release())
+                        record = None
+                except Exception:
+                    connected = None
+                finally:
+                    if record is not None:
+                        record.lock.release()
+        return {'connected': connected, 'sessions': keys, 'current': current}
 
 
 controller = MechanicalController()

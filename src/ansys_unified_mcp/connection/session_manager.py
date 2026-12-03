@@ -52,6 +52,8 @@ class AnsSessionManager:
             from ansys_unified_mcp.products.geometry.facade import controller
             return controller.launch(**kwargs)
         if product == "fluent":
+            if not kwargs.get("port"):
+                return {"ok": False, "error": "Fluent connect requires a valid port."}
             from ansys_unified_mcp.products.fluent.facade import controller
             return controller.launch(**kwargs)
         if product == "optislang":
@@ -104,7 +106,7 @@ class AnsSessionManager:
             return controller.disconnect(**kwargs)
         if product == "geometry":
             from ansys_unified_mcp.products.geometry.facade import controller
-            return controller.close(**kwargs)
+            return controller.disconnect(**kwargs)
         if product == "fluent":
             from ansys_unified_mcp.products.fluent.facade import controller
             return controller.exit(**kwargs)

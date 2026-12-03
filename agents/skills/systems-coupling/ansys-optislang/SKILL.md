@@ -1,6 +1,6 @@
 ---
 name: ansys-optislang
-description: ANSYS optiSLang 參數敏感度分析、MOP 最佳預測元模型與多目標 Pareto 尋優工程主控手冊。當需要進行工程參數敏感度分析 (Sensitivity)、實驗設計 (DoE) 或拉丁超立方抽樣 (LHS)、訓練並評估最佳預測代理模型 MOP (Metamodel of Optimal Prognosis) 與預測係數 (CoP)、依據總靈敏度指數 (TSI) 過濾非關鍵變數進行工程降維、或配置單目標與多目標 Pareto 最佳化尋優 (NLPQLP 梯度法 / NSGA-II 演化演算法) 時使用。觸發關鍵字 (繁中/En): optiSLang, optislang, 代理模型, MOP, 敏感度分析, Sensitivity, 最佳化, Pareto, LHS抽樣, 預測係數, CoP, 總靈敏度指數, TSI, DoE。
+description: Build and assess optiSLang design studies. Use for sensitivity analysis, surrogate models, and optimization workflows.
 ---
 
 # ANSYS optiSLang 代理模型與最佳化工程主控手冊
@@ -58,3 +58,7 @@ Pareto 前沿非支配解集搜尋與實體驗證]
 ## 官方範例路由
 
 需重現官方輸入與輸出驗收時，讀取 [references/official_examples.md](references/official_examples.md)；依該文件分開檢查啟動、模型修改與求解授權。
+
+## PyAnsys 實作案例
+
+依任務閱讀 [官方範例操作與程式模式](references/pyansys_workflows.md)，核對服務模式、版本與驗證範圍。

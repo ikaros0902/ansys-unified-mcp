@@ -224,3 +224,220 @@ def test_offline_call_equivalence_all_39_tools():
             assert len(comparison_results) == 39, f"Expected 39 verified pairs, got {len(comparison_results)}"
 
     run_async(_test())
+
+
+def test_mcp_localhost_and_pid_share_connection(monkeypatch):
+    """透過 MCP 入口驗證 localhost、PID 與 busy 租約。"""
+    import ansys.mechanical.core as mechanical
+    from ansys_unified_mcp.core.sessions import registry
+
+    class Session:
+        def run_python_script(self, script):
+            if "GetCurrentProcess" in script:
+                return "42"
+            return "Connected! Analyses: 1\\n  [0] Static (StaticStructural)"
+
+    calls = []
+    monkeypatch.setenv("PYMECHANICAL_IP", "localhost")
+    monkeypatch.setattr(mechanical, "connect_to_mechanical", lambda **kwargs: calls.append(kwargs) or Session())
+    monkeypatch.setattr(mechanical_mod.controller, "_resolve_target_port", lambda port, pid: (10000, None))
+
+    async def check():
+        first = await mcp.call_tool("mechanical_connect", {"port": 10000})
+        data = json.loads(first.content[0].text)
+        assert data["ok"] is True
+        assert "Static" in data["info"]
+        record = registry.record("mechanical", "10000")
+        assert record.lock.acquire(blocking=False)
+        try:
+            second = await mcp.call_tool("mechanical_connect", {"pid": 42})
+            assert json.loads(second.content[0].text)["ok"] is False
+            assert len(calls) == 1
+        finally:
+            record.lock.release()
+
+    run_async(check())
+
+
+def test_mcp_owned_probe_failure_preserves_sdk_handle(monkeypatch):
+    import gc
+    import ansys.mechanical.core as mechanical
+    from ansys.mechanical.core.mechanical import Mechanical
+    from ansys_unified_mcp.core.sessions import registry
+
+    exits = []
+
+    class OwnedMechanical(Mechanical):
+        _cleanup_on_exit = True
+        def run_python_script(self, script):
+            raise RuntimeError("transient RPC failure")
+        def exit(self, force=False):
+            exits.append(force)
+
+    class Fresh:
+        def run_python_script(self, script):
+            return "42" if "GetCurrentProcess" in script else "Connected! Analyses: 0"
+
+    registry.put("mechanical", "19001", object.__new__(OwnedMechanical), owned=True)
+    monkeypatch.setenv("PYMECHANICAL_IP", "127.0.0.1")
+    monkeypatch.setattr(mechanical, "connect_to_mechanical", lambda **kwargs: Fresh())
+    async def check():
+        response = await mcp.call_tool("mechanical_connect", {"port": 19001})
+        assert json.loads(response.content[0].text)["ok"] is False
+        gc.collect()
+        assert registry.record("mechanical", "19001").owned
+        assert exits == []
+    try:
+        run_async(check())
+    finally:
+        registry.drop("mechanical", "19001")
+
+
+def test_mcp_invalid_ports_return_envelope(monkeypatch):
+    import ansys.mechanical.core as mechanical
+
+    monkeypatch.setattr(mechanical, "connect_to_mechanical", lambda **kwargs: pytest.fail("SDK called"))
+    async def check():
+        tool = next(item for item in await mcp.list_tools() if item.name == "mechanical_connect")
+        for name in ("port", "pid"):
+            assert {item["type"] for item in tool.parameters["properties"][name]["anyOf"]} == {"integer", "null"}
+        for port in (-1, 0, 65536, True, 1.5, "5000"):
+            response = await mcp.call_tool("mechanical_connect", {"port": port})
+            data = json.loads(response.content[0].text)
+            assert data["ok"] is False
+            assert "port" in data["error"].lower()
+        for pid in (-1, 0, 4294967296, True, 1.5, "42"):
+            response = await mcp.call_tool("mechanical_connect", {"pid": pid})
+            data = json.loads(response.content[0].text)
+            assert data["ok"] is False
+            assert "pid" in data["error"].lower()
+    run_async(check())
+
+
+def test_client_string_null_never_discovers(monkeypatch):
+    from fastmcp import Client
+    from ansys_unified_mcp.bridges.connection_manager import connection_manager
+
+    calls = []
+    monkeypatch.setattr(connection_manager, "get_registered_instances", lambda: calls.append("discovery") or [])
+    monkeypatch.setattr(connection_manager, "scan_for_mechanical_grpc", lambda: calls.append("scan"))
+    async def check():
+        async with Client(mcp) as client:
+            for name in ("mechanical_connect", "connect_to_mechanical"):
+                for param in ("port", "pid"):
+                    result = await client.call_tool(name, {param: "null"})
+                    data = json.loads(result.content[0].text)
+                    assert data["ok"] is False
+                    assert param in data["error"].lower()
+        assert calls == []
+    run_async(check())
+
+
+def test_client_script_failure_and_launch_collision_preserve_sessions(monkeypatch):
+    from fastmcp import Client
+    import ansys.mechanical.core as mechanical
+    from ansys_unified_mcp.core.sessions import registry
+
+    class Owned:
+        _port = 19006
+        version = "test"
+        def run_python_script(self, script):
+            if script == "pass":
+                return ""
+            raise RuntimeError("script RPC failed")
+
+    old, new = Owned(), Owned()
+    registry.put("mechanical", "19006", old, owned=True)
+    monkeypatch.setattr(mechanical, "launch_mechanical", lambda **kwargs: new)
+    async def check():
+        async with Client(mcp) as client:
+            script = await client.call_tool("mechanical_run_script", {"script": "print(1)"})
+            assert json.loads(script.content[0].text)["ok"] is False
+            assert registry.record("mechanical", "19006").instance is old
+            launched = await client.call_tool("mechanical_launch", {})
+            data = json.loads(launched.content[0].text)
+            assert data["ok"] is False
+            assert registry.record("mechanical", data["key"]).instance is new
+            assert registry.record("mechanical", "19006").instance is old
+            registry.drop("mechanical", data["key"])
+    try:
+        run_async(check())
+    finally:
+        registry.drop("mechanical", "19006")
+
+
+def test_client_script_result_has_explicit_status(monkeypatch):
+    import ast
+    import tempfile
+    from fastmcp import Client
+    from ansys_unified_mcp.core.sessions import registry
+
+    class Session:
+        response = None
+
+        def run_python_script(self, script):
+            if script == "pass":
+                return ""
+            if self.response is not None:
+                return self.response
+            # 模擬遠端主機：任何本機檔案讀寫都無法使用。
+            tree = ast.parse(script)
+            assert isinstance(tree.body[-1], ast.Expr)
+            namespace = {}
+            exec(compile(ast.Module(body=tree.body[:-1], type_ignores=[]), "<remote>", "exec"), namespace)
+            return eval(compile(ast.Expression(tree.body[-1].value), "<remote>", "eval"), namespace)
+
+    session = Session()
+    registry.put("mechanical", "19007", session, owned=True)
+
+    async def check():
+        async with Client(mcp) as client:
+            with monkeypatch.context() as patch:
+                patch.setattr(tempfile, "gettempdir", lambda: (_ for _ in ()).throw(OSError("unavailable")))
+                result = await client.call_tool("mechanical_run_script", {"script": "_status = 'error'\nprint('Error: ordinary output')"})
+                data = json.loads(result.content[0].text)
+                assert data["ok"] is True
+                assert data["output"] == "Error: ordinary output\n"
+            result = await client.call_tool("mechanical_run_script", {"script": "1 / 0"})
+            data = json.loads(result.content[0].text)
+            assert data["status"] == "error"
+            session.response = "invalid result"
+            result = await client.call_tool("mechanical_run_script", {"script": "pass"})
+            assert json.loads(result.content[0].text)["status"] == "unknown"
+
+    try:
+        run_async(check())
+    finally:
+        registry.drop("mechanical", "19007")
+
+
+
+def test_mechanical_wrapper_on_installed_ironpython():
+    import subprocess
+    from pathlib import Path
+    from ansys_unified_mcp.core.sessions import registry
+    from ansys_unified_mcp.products.mechanical.facade import MechanicalController
+
+    executable = Path(r"C:\Program Files\ANSYS Inc\v251\AnsysEM\common\IronPython\ipy.exe")
+    if not executable.exists():
+        pytest.skip("IronPython v251 is not installed")
+
+    class Session:
+        def run_python_script(self, script):
+            if script == "pass":
+                return ""
+            assert script.isascii()
+            program = script.rsplit("\n", 1)[0] + "\nprint(_mcp_execute_script())"
+            return subprocess.check_output([str(executable), "-c", program], text=True)
+
+    registry.put("mechanical", "19008", Session(), owned=True)
+    try:
+        controller = MechanicalController()
+        result = controller.run_script("_status = 'error'\nprint(u'\\u932f\\u8aa4 Error')", key="19008")
+        assert result.status == "success"
+        assert result == "錯誤 Error\n"
+        result = controller.run_script("raise ValueError(u'\\u932f\\u8aa4')", key="19008")
+        assert result.status == "error"
+        assert "錯誤" in result
+    finally:
+        registry.drop("mechanical", "19008")

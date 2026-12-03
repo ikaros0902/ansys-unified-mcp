@@ -92,10 +92,10 @@ def test_status_dispatches_per_product(manager):
 def test_disconnect_dispatches_to_correct_method_name_per_product(manager):
     """disconnect() 需對應各產品不同的中斷連線方法名稱（disconnect/close/exit）。"""
     mock_geo = MagicMock()
-    mock_geo.close.return_value = {"ok": True, "message": "Geometry session closed."}
+    mock_geo.disconnect.return_value = {"ok": True, "message": "Geometry session closed."}
     with patch("ansys_unified_mcp.products.geometry.facade.controller", mock_geo):
         result = manager.disconnect("geometry")
-    mock_geo.close.assert_called_once_with()
+    mock_geo.disconnect.assert_called_once_with()
     assert result == {"ok": True, "message": "Geometry session closed."}
 
     mock_fluent = MagicMock()

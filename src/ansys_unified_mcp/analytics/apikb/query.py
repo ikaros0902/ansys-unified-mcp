@@ -10,15 +10,17 @@ from typing import Optional, Any
 from collections import deque
 
 from ansys_unified_mcp.analytics.apikb import config as cfg
-from ansys_unified_mcp.analytics.apikb.build import build_database
 from ansys_unified_mcp.analytics.apikb.build import _schema_is_current
 
-def _source_fingerprint() -> tuple[tuple[str, str, int, int, str], ...]:
-    # shortcut: 等長覆寫並還原 mtime 會繞過此指紋；若要支援該流程，改用來源清單 hash。
+def _source_fingerprint() -> tuple:
+    # 等長覆寫並還原 mtime 的變更無法由檔案中繼資料指紋偵測。
     return tuple(
         (
             product,
             path.as_posix(),
+            path.resolve(strict=True).as_posix(),
+            stat.st_dev,
+            stat.st_ino,
             stat.st_mtime_ns,
             stat.st_size,
             cfg.INTERFACES.get(product, "unknown"),
@@ -28,89 +30,50 @@ def _source_fingerprint() -> tuple[tuple[str, str, int, int, str], ...]:
     )
 
 
-_DEFAULT_DB_PATH = cfg.DB_PATH
-_DEFAULT_DOCS_DIR = cfg.DOCS_DIR
 
 
 @lru_cache(maxsize=4)
-def _fast_sources_current_check(
-    db_path_str: str,
-    db_mtime_ns: int,
-    fingerprint: tuple[tuple[str, str, int, int, str], ...],
-) -> bool:
+def _fast_sources_current_check(db_path_str: str, db_identity: tuple, fingerprint: tuple) -> bool:
     if not _schema_is_current(Path(db_path_str)):
         return False
+    source_keys = ("product", "release", "interface", "source_path", "sdk_version", "sha256", "artifact_sha256", "rea_evidence_id")
+    expected = [tuple(source[key] for key in source_keys) for source in _source_metadata(fingerprint)]
+    conn = sqlite3.connect(Path(db_path_str).resolve().as_uri() + "?mode=ro", uri=True)
     try:
-        conn = sqlite3.connect(db_path_str)
-        try:
-            rows = conn.execute(
-                "SELECT product, interface, source_path FROM api_sources"
-            ).fetchall()
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return False
-
-    if len(rows) != len(fingerprint):
-        return False
-
-    repo_root_resolved = cfg.REPO_ROOT.resolve()
-    expected_basic = set()
-    max_src_mtime = 0
-    for product, path_str, mtime_ns, _, interface in fingerprint:
-        if mtime_ns > max_src_mtime:
-            max_src_mtime = mtime_ns
-        p = Path(path_str)
-        try:
-            rel_path = p.resolve().relative_to(repo_root_resolved).as_posix()
-        except ValueError:
-            rel_path = p.resolve().as_posix()
-        expected_basic.add((product, interface, rel_path))
-
-    return set(rows) == expected_basic
+        actual = conn.execute(
+            "SELECT product, release, interface, source_path, sdk_version, sha256, "
+            "artifact_sha256, rea_evidence_id FROM api_sources"
+        ).fetchall()
+    finally:
+        conn.close()
+    return sorted(actual) == sorted(expected)
 
 
-@lru_cache(maxsize=4)
-def _source_metadata(fingerprint: tuple[tuple[str, str, int, int, str], ...]) -> tuple[dict, ...]:
-    return tuple(cfg.source_metadata(product, Path(path)) for product, path, _, _, _ in fingerprint)
+def _source_metadata(fingerprint: tuple) -> tuple[dict, ...]:
+    return tuple(cfg.source_metadata(row[0], Path(row[1])) for row in fingerprint)
 
 
 def _sources_are_current() -> bool:
-    fp = _source_fingerprint()
-    if cfg.DB_PATH == _DEFAULT_DB_PATH and cfg.DOCS_DIR == _DEFAULT_DOCS_DIR:
-        try:
-            db_mtime_ns = cfg.DB_PATH.stat().st_mtime_ns
-            if _fast_sources_current_check(str(cfg.DB_PATH), db_mtime_ns, fp):
-                return True
-        except OSError:
-            pass
-    if not _schema_is_current(cfg.DB_PATH):
-        return False
-    source_keys = ("product", "release", "interface", "source_path", "sdk_version", "sha256", "artifact_sha256", "rea_evidence_id")
-    expected = {
-        tuple(source[key] for key in source_keys)
-        for source in _source_metadata(fp)
-    }
-    try:
-        conn = sqlite3.connect(str(cfg.DB_PATH))
-        try:
-            actual = set(
-                conn.execute(
-                    "SELECT product, release, interface, source_path, sdk_version, sha256, "
-                    "artifact_sha256, rea_evidence_id FROM api_sources"
-                ).fetchall()
-            )
-        finally:
-            conn.close()
-    except sqlite3.Error:
-        return False
-    return actual == expected
+    db_path = cfg.DB_PATH.resolve(strict=True)
+    db_stat = db_path.stat()
+    identity = (db_path.as_posix(), db_stat.st_dev, db_stat.st_ino, db_stat.st_mtime_ns, db_stat.st_size)
+    fingerprint = _source_fingerprint()
+    current = _fast_sources_current_check(str(db_path), identity, fingerprint)
+    after_stat = cfg.DB_PATH.stat()
+    after_identity = (cfg.DB_PATH.resolve(strict=True).as_posix(), after_stat.st_dev, after_stat.st_ino, after_stat.st_mtime_ns, after_stat.st_size)
+    if fingerprint != _source_fingerprint() or identity != after_identity:
+        _fast_sources_current_check.cache_clear()
+        raise RuntimeError("API KB freshness check failed: sources or database changed during scan")
+    return current
 
 
 def _get_connection() -> sqlite3.Connection:
     if not _sources_are_current():
-        build_database(force=True)
-    conn = sqlite3.connect(str(cfg.DB_PATH))
+        raise RuntimeError(
+            "API KB sources are stale; the existing database is preserved. "
+            "There is currently no safe disk build or update method available."
+        )
+    conn = sqlite3.connect(cfg.DB_PATH.resolve().as_uri() + "?mode=ro", uri=True)
     conn.row_factory = sqlite3.Row
     return conn
 

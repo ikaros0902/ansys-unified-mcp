@@ -16,6 +16,9 @@ from typing import Any, Optional
 
 
 from ansys_unified_mcp.core.sessions import registry
+from ansys_unified_mcp.products.geometry.session_state import (
+    active_record, construct_modeler, endpoint_key, leased_script, resolve_endpoint_key, serialized_launch,
+)
 
 PRODUCT = "geometry"
 DEFAULT_KEY = "default"
@@ -31,6 +34,7 @@ class GeometryController:
     def is_connected(self, key: Optional[str] = None) -> bool:
         return self._modeler(key) is not None
 
+    @serialized_launch
     def launch(
         self,
         port: Optional[int] = None,
@@ -40,10 +44,19 @@ class GeometryController:
         rpc_timeout: int = 180,
     ) -> dict:
         """Launch or connect to SpaceClaim/Discovery via PyAnsys Geometry."""
-        key = str(port) if port else DEFAULT_KEY
-        if self._modeler(key) is not None:
-            registry.set_current(PRODUCT, key)
-            return {"ok": True, "key": key, "port": port, "pid": self._find_pid(port), "note": "Reused existing Geometry session."}
+        try:
+            key = resolve_endpoint_key(host, port, transport_mode)
+        except ValueError as exc:
+            return {"ok": False, "error": str(exc)}
+        if registry.record(PRODUCT, key) is not None:
+            record, reason = registry.acquire_live(PRODUCT, key)
+            if record is None:
+                return {"ok": False, "error": f"Session {reason}."}
+            try:
+                registry.set_current(PRODUCT, key)
+                return {"ok": True, "key": key, "port": port, "pid": self._local_pid(host, port), "note": "Reused existing Geometry session."}
+            finally:
+                record.lock.release()
 
         try:
             from ansys.geometry.core import Modeler
@@ -53,16 +66,27 @@ class GeometryController:
         try:
             # 使用 rpc_timeout (預設 180s) 避免複雜幾何操作時被過短的連線逾時截斷
             options = {"host": host, "timeout": rpc_timeout}
-            if port is not None:
-                if not 1 <= int(port) <= 65535:
-                    raise ValueError("port must be between 1 and 65535")
-                options["port"] = int(port)
+            options["port"] = int(port if port is not None else os.environ.get("ANSRV_GEO_PORT", "50051"))
             options["transport_mode"] = transport_mode or "insecure"
-            modeler = Modeler(**options)
-            registry.put(PRODUCT, key, modeler)
-            return {"ok": True, "key": key, "port": port, "pid": self._find_pid(port), "message": "Connected to Geometry Modeler."}
+            timeout = max(3, min(int(connect_timeout), 30))
+            modeler = construct_modeler(lambda: Modeler(**options), timeout)
+            try:
+                registry.put(PRODUCT, key, modeler, cache={"endpoint": endpoint_key(host, port, transport_mode)})
+            except Exception:
+                modeler.close(close_design=False)
+                raise
+            return {"ok": True, "key": key, "port": port, "pid": self._local_pid(host, port), "message": "Connected to Geometry Modeler."}
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
+
+    def _local_pid(self, host: str, port: Optional[int]) -> Optional[int]:
+        if host.lower() not in {"localhost", "127.0.0.1", "::1"}:
+            return None
+        try:
+            return self._find_pid(port)
+        except Exception:
+            logger.warning("Geometry PID lookup failed", exc_info=True)
+            return None
 
     def _find_pid(self, port: Optional[int]) -> Optional[int]:
         """以埠號反查監聽進程 PID，供回傳信封顯示（Port 可視化，杜絕黑盒子）。"""
@@ -83,12 +107,42 @@ class GeometryController:
         }
 
     def close(self, key: Optional[str] = None) -> dict:
-        return registry.close(PRODUCT, "close", key)
+        key = key if key is not None else registry.current_key(PRODUCT)
+        if key is None:
+            return {"ok": True, "message": "No active session."}
+        record, reason = registry.acquire_live(PRODUCT, key)
+        if record is None:
+            return {"ok": reason == "not_connected", "error": f"Session {reason}."}
+        try:
+            record.instance.close()
+            if not registry.drop_if_record(PRODUCT, key, record):
+                return {"ok": False, "error": "Session changed during close."}
+            return {"ok": True, "message": "Session closed."}
+        except Exception as exc:
+            record.close_error = str(exc)
+            return {"ok": False, "error": str(exc)}
+        finally:
+            record.lock.release()
 
     def disconnect(self, key: Optional[str] = None) -> dict:
-        registry.drop(PRODUCT, key)
-        return {"ok": True, "message": "Disconnected."}
+        key = key if key is not None else registry.current_key(PRODUCT)
+        if key is None:
+            return {"ok": True, "message": "No active session."}
+        record, reason = registry.acquire_live(PRODUCT, key)
+        if record is None:
+            return {"ok": reason == "not_connected", "error": f"Session {reason}."}
+        try:
+            record.instance.close(close_design=False)
+            if not registry.drop_if_record(PRODUCT, key, record):
+                return {"ok": False, "error": "Session changed during disconnect."}
+            return {"ok": True, "message": "Disconnected."}
+        except Exception as exc:
+            record.close_error = str(exc)
+            return {"ok": False, "error": str(exc)}
+        finally:
+            record.lock.release()
 
+    @leased_script
     def run_script(
         self,
         script_content: str = "",
@@ -103,9 +157,7 @@ class GeometryController:
         直接在當前作用中的 SpaceClaim / Discovery 視窗執行 Python / Discovery 腳本，
         不另開無頭進程。
         """
-        modeler = self._modeler(key)
-        if modeler is None:
-            return {"ok": False, "error": "Geometry Modeler 未連線，請先執行 geometry_launch。"}
+        modeler = active_record.get().instance
 
         temp_created = False
         actual_path = None
@@ -128,6 +180,8 @@ class GeometryController:
                 import_design=import_design,
                 api_version=api_version,
             )
+            if import_design and design is not None:
+                active_record.get().cache["design"] = design
             return {
                 "ok": True,
                 "values": res_values,

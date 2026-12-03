@@ -1,6 +1,6 @@
 ---
 name: ansys-spaceclaim
-description: ANSYS SpaceClaim (SCDM) 幾何建模與 Python 腳本自動化技能。涵蓋 PyAnsys Geometry 與原生 SpaceClaim ACT IronPython API 雙軌控制。當需要透過 SpaceClaim 執行 3D CAD 建模、草圖繪製、拉伸、旋轉、組件管理或中面抽取、需在獨立開啟的 SpaceClaim / Discovery 視窗透過 gRPC 執行自訂腳本（`geometry_run_script`）、或需調用 MCP 工具如 `geometry_create_block`、`geometry_get_bounding_box`、`geometry_simplify_ram` 時使用；長度尺寸強制為公尺 (m)，嚴禁重複調用 create_design 創建新設計。觸發關鍵字 (繁中/En): SpaceClaim建模, SCDM腳本, SpaceClaim幾何, 幾何前處理, BGA錫球陣列, Named Selection命名。
+description: Model and inspect geometry in SpaceClaim or PyAnsys Geometry. Use for scripts, CAD editing, and geometry transfer.
 ---
 
 # ANSYS SpaceClaim 幾何建模與腳本自動化主控手冊
@@ -52,3 +52,7 @@ description: ANSYS SpaceClaim (SCDM) 幾何建模與 Python 腳本自動化技�
 | **BGA 錫球、焊盤與陣列幾何** | [`references/simplification/bga_parameters.md`](references/simplification/bga_parameters.md)、[`scripts/bga_ball_creator.ironpy`](scripts/bga_ball_creator.ironpy)／[`scripts/bga_array_creator.ironpy`](scripts/bga_array_creator.ironpy)（範例）；MCP `geometry_create_bga_array` 在目前 Geometry session 載入封裝腳本，尺寸參數使用 mm |
 | **Named Selection／Remote Point 跨產品命名與消費** | [`references/named_selections/naming_convention_reference.md`](references/named_selections/naming_convention_reference.md)、[`cross_product_consumption_matrix.md`](references/named_selections/cross_product_consumption_matrix.md)、[`Mechanical contact guard`](../../structural-mechanics/ansys-mechanical/references/connections/contact_verification_and_overconstraint_guard.md) |
 | **常見錯誤排查** | [`ansys-error-catalog`](../../mcp-foundation/ansys-error-catalog/references/spaceclaim_pygeometry.md) | 唯讀屬性、編碼陷阱與確定性建構模式 |
+
+## PyAnsys 實作案例
+
+依任務閱讀 [官方範例操作與程式模式](references/pyansys_workflows.md)，核對服務模式、版本與驗證範圍。

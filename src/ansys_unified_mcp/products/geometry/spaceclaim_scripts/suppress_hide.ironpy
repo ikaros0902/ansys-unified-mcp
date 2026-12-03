@@ -209,7 +209,7 @@ try:
         names = []
         for (b, nm, path) in matched:
             names.append(nm + " @ " + path)
-            # NOTE: hide BEFORE suppress — a suppressed body may reject
+            # NOTE: hide BEFORE suppress; a suppressed body may reject
             # visibility changes in some SpaceClaim versions.
             if do_hide:
                 a = _try_hide(b)
@@ -226,7 +226,9 @@ try:
                 else:
                     failed.append("suppress:" + nm)
 
-        result["ok"] = "yes"
+        result["ok"] = "no" if failed or not matched else "yes"
+        if not matched:
+            result["error"] = "no matching bodies"
         result["total_bodies"] = str(len(bodies))
         result["matched"] = str(len(matched))
         result["suppressed"] = str(n_sup)

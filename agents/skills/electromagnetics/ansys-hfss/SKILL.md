@@ -35,3 +35,7 @@ description: ANSYS HFSS high-frequency full-wave EM simulation. Covers S-paramet
 - 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
 - 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
 - 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+
+## 官方實作流程
+
+需要實際 API 與操作範例時，讀取 [官方實作流程](references/official_practical_workflow.md)。

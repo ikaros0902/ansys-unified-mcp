@@ -380,3 +380,169 @@ def test_fin_fill_rects_falls_back_to_bbox():
     rects, axis = S._fin_fill_rects(SimpleNamespace(faces=[]), 0.0, 0.02, [], lo, hi)
     assert axis == "none"
     assert rects == [(0.0, 0.01, 0.0, 0.03, 0.02)]
+
+
+def test_heatsink_cleanup_observes_server_committed_copy(monkeypatch):
+    from types import SimpleNamespace
+    import pytest
+    from ansys_unified_mcp.products.geometry import simplify_heatsink as hs
+
+    comp = SimpleNamespace(id="part", name="part")
+    local = []
+    server = []
+    class Body:
+        id = "source"
+        name = "source"
+        parent_component = comp
+        volume = SimpleNamespace(m_as=lambda unit: 1.0)
+        def copy(self, parent, name):
+            server.append(SimpleNamespace(id="server-copy", parent_component=comp))
+            raise RuntimeError("copy response lost")
+    source = Body()
+    local.append(source)
+    server.append(source)
+    design = SimpleNamespace(id="design", design_id="backend", get_all_bodies=lambda: list(local))
+    def sync():
+        local[:] = server
+        return design
+    deleted = []
+    monkeypatch.setattr(hs, "_safe_delete", lambda body: deleted.append(body.id) or True)
+    with pytest.raises(hs.SourceDeletionUncertain, match="server-copy"):
+        hs._simplify_heatsink_group(design, [source], "result", 1, None, True, None, False, 2.5, sync_design=sync)
+    assert deleted == []
+
+
+def test_mcp_heatsink_stops_after_server_committed_copy_error(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastmcp import Client
+    from ansys_unified_mcp.products.geometry import call_dispatch, simplify_heatsink as hs
+    from ansys_unified_mcp.shared import mcp
+    from ansys_unified_mcp.core.sessions import registry
+    from ansys_unified_mcp.products.geometry import tools as geometry_tools  # noqa: F401
+
+    comp = SimpleNamespace(id="part", name="part")
+    local, server = [], []
+    class Body:
+        def __init__(self, body_id):
+            self.id = self.name = body_id
+            self.parent_component = comp
+            self.volume = SimpleNamespace(m_as=lambda unit: 1.0)
+        def copy(self, parent, name):
+            server.append(Body("server-copy"))
+            raise RuntimeError("copy response lost")
+    first, second = Body("first"), Body("second")
+    local.extend([first, second])
+    server.extend(local)
+    design = SimpleNamespace(id="design", design_id="backend", get_all_bodies=lambda: list(local))
+    def sync():
+        local[:] = server
+        return design
+    monkeypatch.setattr(call_dispatch, "_geom_get_design", lambda: design)
+    monkeypatch.setattr(hs, "_resolve_heatsink_groups", lambda *args: [[first], [second]])
+    original = hs._simplify_heatsink_group
+    def group(*args, **kwargs):
+        kwargs["sync_design"] = sync
+        return original(*args, **kwargs)
+    monkeypatch.setattr(hs, "_simplify_heatsink_group", group)
+    deleted = []
+    monkeypatch.setattr(hs, "_safe_delete", lambda body: deleted.append(body.id) or True)
+    registry.put("geometry", "copy-error", object())
+    async def run():
+        async with Client(mcp) as client:
+            result = (await client.call_tool("geometry_simplify_heatsink", {"source": "first", "all_instances": True})).structured_content
+            assert [item["status"] for item in result["groups"]] == ["uncertain", "unattempted"]
+            assert "server-copy" in result["error"]
+    try:
+        asyncio.run(run())
+    finally:
+        registry.drop("geometry", "copy-error")
+    assert deleted == []
+
+
+def test_mcp_heatsink_refreshes_second_group_after_sync(monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from fastmcp import Client
+    from ansys_unified_mcp.products.geometry import call_dispatch, simplify_heatsink as hs
+    from ansys_unified_mcp.products.geometry import tools as geometry_tools  # noqa: F401
+    from ansys_unified_mcp.shared import mcp
+    from ansys_unified_mcp.core.sessions import registry
+
+    live = {}
+    wrappers = {}
+    generation = [0]
+    components = {key: SimpleNamespace(id=key, name=key, search_body=lambda body_id: None) for key in ("a", "b", "root")}
+    class Body:
+        def __init__(self, key, parent):
+            self.id = self.name = key
+            self.parent_component = components[parent]
+            self.generation = generation[0]
+            self.volume = SimpleNamespace(m_as=lambda unit: 1.0)
+            self.is_alive = True
+        def copy(self, parent, name):
+            assert self.generation == generation[0]
+            parent_id = parent.id
+            live[name] = parent_id
+            body = Body(name, parent_id)
+            wrappers[name] = body
+            return body
+        def unite(self, others, keep_other=False):
+            for other in others:
+                live.pop(other.id)
+                wrappers.pop(other.id)
+                other.is_alive = False
+        def intersect(self, other, keep_other=False):
+            live.pop(other.id)
+            wrappers.pop(other.id)
+            other.is_alive = False
+        def set_name(self, name):
+            self.name = name
+    live.update({"first": "a", "second": "b"})
+    wrappers.update({key: Body(key, parent) for key, parent in live.items()})
+    design = SimpleNamespace(id="root", design_id="backend", get_all_bodies=lambda: list(wrappers.values()), create_named_selection=lambda *a, **k: None)
+    def sync():
+        generation[0] += 1
+        wrappers.clear()
+        wrappers.update({key: Body(key, parent) for key, parent in live.items()})
+        return design
+    def delete(body):
+        assert body.generation == generation[0]
+        live.pop(body.id)
+        wrappers.pop(body.id)
+        body.is_alive = False
+        return True
+    monkeypatch.setattr(call_dispatch, "_geom_get_design", lambda: design)
+    initial = [[wrappers["first"]], [wrappers["second"]]]
+    monkeypatch.setattr(hs, "_resolve_heatsink_groups", lambda *args: initial)
+    original = hs._simplify_heatsink_group
+    def group(*args, **kwargs):
+        kwargs["sync_design"] = sync
+        return original(*args, **kwargs)
+    monkeypatch.setattr(hs, "_simplify_heatsink_group", group)
+    monkeypatch.setattr(hs, "_safe_delete", delete)
+    monkeypatch.setattr(hs, "_bbox_m", lambda body: ((0, 0, 0), (1, 1, 1)))
+    monkeypatch.setattr(hs, "_horizontal_planes", lambda body, **kw: [(object(), 0, 1, False)])
+    monkeypatch.setattr(hs, "_vertical_walls", lambda body: [])
+    monkeypatch.setattr(hs, "_fin_root_y", lambda *args: None)
+    monkeypatch.setattr(hs, "_y_cylinders", lambda body: [])
+    monkeypatch.setattr(hs, "_detect_mount_holes", lambda *a, **k: [])
+    monkeypatch.setattr(hs, "_select_screw_holes", lambda *a, **k: [])
+    monkeypatch.setattr(hs, "_diag_corner_cylinders", lambda *a: [])
+    monkeypatch.setattr(hs, "_fin_fill_rects", lambda *a: ([], "none"))
+    monkeypatch.setattr(hs, "_simple_heatsink_boxes", lambda *a, **k: {"plate": ((0, 0, 0), (1, 1, 1)), "top": None, "bottom": None})
+    def make_box(design, name, *args):
+        live[name] = "root"
+        wrappers[name] = Body(name, "root")
+        return wrappers[name]
+    monkeypatch.setattr(hs, "_make_box_from_bbox", make_box)
+    registry.put("geometry", "refresh-groups", object())
+    async def run():
+        async with Client(mcp) as client:
+            result = (await client.call_tool("geometry_simplify_heatsink", {"source": "first", "all_instances": True, "keep_source": False})).structured_content
+            assert [item["status"] for item in result["groups"]] == ["completed", "completed"], str(result["groups"])
+            assert result["completed_source_deletions"] == 2
+    try:
+        asyncio.run(run())
+    finally:
+        registry.drop("geometry", "refresh-groups")

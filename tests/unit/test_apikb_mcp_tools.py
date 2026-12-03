@@ -24,7 +24,7 @@ def test_api_search_tool():
 
 
 def test_api_get_tool():
-    res = api_get("Analysis")
+    res = api_get("Analysis", product="mechanical")
     assert res["ok"] is True
     assert res["found"] is True
     assert "symbol" in res
@@ -64,7 +64,7 @@ def test_api_get_tool_reports_ambiguous_source_candidates(monkeypatch):
 
 
 def test_api_path_tool():
-    res = api_path("Analysis", "EquivalentStress")
+    res = api_path("Analysis", "EquivalentStress", product="mechanical")
     assert res["ok"] is True
     assert res["paths_count"] > 0
     assert len(res["paths"]) > 0
@@ -75,6 +75,32 @@ def test_api_validate_script_tool():
     res = api_validate_script(valid_code, "mechanical")
     assert res["ok"] is True
     assert res["valid"] is True
+
+
+
+def test_api_validate_script_fastmcp_parser_boundaries():
+    import asyncio
+
+    from fastmcp import Client
+
+    from ansys_unified_mcp.shared import mcp
+
+    async def run():
+        async with Client(mcp) as client:
+            for code in ("break", "return", 'print "hello"', "\ud800"):
+                result = await client.call_tool(
+                    "api_validate_script", {"code": code, "product": "mechanical"}
+                )
+                assert result.structured_content["valid"] is None
+                assert result.structured_content["syntax_status"] == "unverified"
+            result = await client.call_tool(
+                "api_validate_script",
+                {"code": "print 1\n(x. # comment\n MissingMethodExample())", "product": "mechanical"},
+            )
+            assert result.structured_content["valid"] is False
+            assert result.structured_content["name_check_complete"] is True
+
+    asyncio.run(run())
 
 
 def test_api_federated_tools_graceful():

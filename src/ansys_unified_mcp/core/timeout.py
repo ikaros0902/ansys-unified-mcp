@@ -24,6 +24,8 @@ from concurrent.futures import TimeoutError as _FutureTimeoutError
 from typing import Callable, TypeVar
 import threading
 import logging
+import math
+import numbers
 
 logger = logging.getLogger(__name__)
 
@@ -53,9 +55,20 @@ class BlockingCallTimeout(Exception):
         self.future = future
 
 
+def validate_timeout(timeout, *, allow_none=False, allow_zero=False):
+    """在提交工作前拒絕無法安全等待的逾時值。"""
+    if timeout is None and allow_none:
+        return
+    if (isinstance(timeout, bool) or not isinstance(timeout, numbers.Real)
+            or timeout > threading.TIMEOUT_MAX or timeout < 0
+            or not math.isfinite(timeout) or (timeout == 0 and not allow_zero)):
+        raise ValueError("timeout must be a finite nonnegative number within threading.TIMEOUT_MAX")
+
+
 def run_with_timeout(fn: Callable[..., T], *args, timeout: float, **kwargs) -> T:
     """有界等待；已開始的宿主操作須真正完成才釋放名額。"""
     global _pending_count
+    validate_timeout(timeout)
     if timeout <= 0:
         raise ValueError("timeout must be positive")
     with _pending_lock:

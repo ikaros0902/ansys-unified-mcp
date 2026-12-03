@@ -18,7 +18,7 @@ def tool_fluent(name=None):
     return decorator
 
 @tool_fluent(name='fluent_launch')
-async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, ip: str = '127.0.0.1', password: str = None, connect_timeout: int = 30) -> dict:
+async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, ip: str = '127.0.0.1', password: str = None, connect_timeout: int = 30, insecure_mode: bool = False, certificates_folder: str = None) -> dict:
     """啟動 Fluent solver 或連線現有例項
     :param processors: 啟動新例項時的處理器數量
     :param cwd: 啟動新例項時的工作目錄
@@ -26,6 +26,8 @@ async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, 
     :param ip: 連線現有例項的 IP 地址
     :param password: gRPC連線密碼（連線遠端/非localhost時提供）
     :param connect_timeout: 連線超時時間（秒），預設30秒，超時自動中斷
+    :param insecure_mode: 是否停用 TLS，預設為 False
+    :param certificates_folder: TLS 憑證目錄
     """
     args = {}
     if processors is not None:
@@ -40,6 +42,9 @@ async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, 
         args['password'] = password
     if connect_timeout is not None:
         args['connect_timeout'] = connect_timeout
+    args['insecure_mode'] = insecure_mode
+    if certificates_folder is not None:
+        args['certificates_folder'] = certificates_folder
     res = await sim_impl.call_tool('fluent_launch', args)
     return "\n".join([c.text for c in res])
 

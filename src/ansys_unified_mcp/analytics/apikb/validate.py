@@ -3,7 +3,8 @@ ANSYS 腳本 API 校驗器 (Script API Validator)
 靜態分析 Mechanical ACT 與 SpaceClaim Python/SCDM 腳本，檢測未定義的 API 成員呼叫並提供最相似的建議。
 """
 import ast
-import re
+import io
+import tokenize
 import difflib
 import sqlite3
 from typing import Optional
@@ -22,41 +23,77 @@ BUILTIN_ATTRIBUTES = {
     "Point", "Direction", "Plane", "Matrix", "Vector", "Quantity"
 }
 
-def extract_accessed_attributes(code: str) -> set[str]:
-    """從代碼中靜態提取所有訪問的屬性與方法名稱"""
-    accessed = set()
-
-    # 1. 嘗試以 AST 解析
+def _extract_attributes(code: str) -> tuple[set[str], dict]:
+    """提取屬性並回報解析器是否能完整檢查名稱。"""
     try:
         tree = ast.parse(code)
-        for node in ast.walk(tree):
-            if isinstance(node, ast.Attribute):
-                accessed.add(node.attr)
-        return accessed
-    except Exception:
-        pass
+        compile(tree, "<script>", "exec")
+    except UnicodeEncodeError:
+        return set(), {
+            "syntax_status": "unverified",
+            "syntax_diagnostic": {
+                "parser": "CPython",
+                "message": "Source contains an unpaired Unicode surrogate.",
+                "line": None,
+                "offset": None,
+            },
+            "name_check_complete": False,
+        }
+    except SyntaxError as exc:
+        attrs: set[str] = set()
+        complete = True
+        previous_dot = False
+        try:
+            for token in tokenize.generate_tokens(io.StringIO(code).readline):
+                if token.type in (tokenize.NL, tokenize.COMMENT):
+                    continue
+                if previous_dot and token.type == tokenize.NAME:
+                    attrs.add(token.string)
+                previous_dot = token.type == tokenize.OP and token.string == "."
+                if token.type == tokenize.ERRORTOKEN and not token.string.isspace():
+                    complete = False
+                    break
+        except (tokenize.TokenError, IndentationError):
+            complete = False
+        return attrs, {
+            "syntax_status": "unverified",
+            "syntax_diagnostic": {
+                "parser": "CPython",
+                "message": exc.msg,
+                "line": exc.lineno,
+                "offset": exc.offset,
+            },
+            "name_check_complete": complete,
+        }
+    return {node.attr for node in ast.walk(tree) if isinstance(node, ast.Attribute)}, {
+        "syntax_status": "verified",
+        "name_check_complete": True,
+    }
 
-    # 2. Fallback: 使用正則表達式提取 .identifier 形式的屬性
-    matches = re.findall(r"\.([A-Za-z_][A-Za-z0-9_]*)", code)
-    for m in matches:
-        accessed.add(m)
 
-    return accessed
+def extract_accessed_attributes(code: str) -> set[str]:
+    """從程式碼提取屬性名稱；解析狀態由 validate_script 回報。"""
+    return _extract_attributes(code)[0]
 
 def validate_script(code: str, product: str, release: Optional[str] = None,
                     interface: Optional[str] = None) -> dict:
-    """以 API 名稱清單做部分靜態校驗，不驗證型別、簽名或執行行為。"""
+    """以 API 名稱清單做部分靜態校驗，不驗證型別、簽名或執行行為。
+
+    語法未確認時，已擷取的未知名稱可使 valid 為 False；否則為 None。
+    無指定來源覆蓋時優先回傳 None，不推論名稱是否存在。
+    """
     base = {"validation_level": "name_only", "verification_status": "partial",
             "unverified": ["type", "signature", "runtime behavior"]}
+    accessed_attrs, parser_status = _extract_attributes(code or "")
+    base.update(parser_status)
+    syntax_verified = parser_status["syntax_status"] == "verified"
     if not code or not code.strip():
         return {**base, "valid": True, "checked_count": 0, "errors": []}
-
-    accessed_attrs = extract_accessed_attributes(code)
     # 過濾內建通用屬性
     target_attrs = [a for a in accessed_attrs if a not in BUILTIN_ATTRIBUTES and not a.startswith("_")]
 
     if not target_attrs:
-        return {**base, "valid": True, "checked_count": 0, "errors": []}
+        return {**base, "valid": True if syntax_verified else None, "checked_count": 0, "errors": []}
 
     conn = _get_connection()
     cur = conn.cursor()
@@ -121,7 +158,7 @@ def validate_script(code: str, product: str, release: Optional[str] = None,
 
     return {
         **base,
-        "valid": len(errors) == 0,
+        "valid": False if errors else (True if syntax_verified else None),
         "product": product,
         "release": release,
         "interface": interface,

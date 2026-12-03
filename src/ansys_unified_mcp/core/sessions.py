@@ -77,8 +77,9 @@ class SessionRegistry:
         workspace: Optional[str] = None,
         *,
         owned: bool = False,
+        cache: Optional[Dict[str, Any]] = None,
     ) -> None:
-        """Register (or replace) a session and optionally mark it current."""
+        """Register a session and its initial cache atomically."""
         scope = self._scope(product, workspace)
         with self._lock:
             previous = self._sessions.get(scope, {}).get(key)
@@ -89,6 +90,8 @@ class SessionRegistry:
                 if previous is not None:
                     raise ValueError(f"Session {product}/{key} already exists; disconnect it first.")
                 self._sessions.setdefault(scope, {})[key] = SessionRecord(session, owned)
+            if cache is not None:
+                self._sessions[scope][key].cache.update(cache)
             if make_current:
                 self._current[scope] = key
 
@@ -101,18 +104,21 @@ class SessionRegistry:
         with self._lock:
             return self._sessions.get(scope, {}).get(key if key is not None else self._current.get(scope))
 
-    def close(self, product: str, method: str, key: Optional[str] = None, workspace: Optional[str] = None) -> dict:
+    def close(self, product: str, method: str, key: Optional[str] = None,
+              workspace: Optional[str] = None, *, expected_record: Optional["SessionRecord"] = None) -> dict:
         """明確關閉；失敗保留連線記錄，避免誤報成功。"""
         with self._lock:
             key = key if key is not None else self.current_key(product, workspace)
             record = self.record(product, key, workspace)
-        if record is None:
-            return {"ok": True, "message": "No active session."}
-        if not record.lock.acquire(blocking=False):
-            return {"ok": False, "error": "Session is busy."}
+            if record is None:
+                return {"ok": True, "message": "No active session."}
+            if expected_record is not None and record is not expected_record:
+                return {"ok": False, "error": "Session was replaced."}
+            if not record.lock.acquire(blocking=False):
+                return {"ok": False, "error": "Session is busy."}
         try:
             getattr(record.instance, method)()
-            self.drop(product, key, workspace)
+            self.drop_if_record(product, key, record, workspace)
             return {"ok": True, "message": "Session closed."}
         except Exception as exc:
             record.close_error = str(exc)
@@ -125,12 +131,12 @@ class SessionRegistry:
         methods = {"mechanical": "exit", "fluent": "exit", "geometry": "close",
                    "optislang": "dispose", "workbench": "exit"}
         with self._lock:
-            targets = [(scope, key) for scope, items in self._sessions.items()
+            targets = [(scope, key, record) for scope, items in self._sessions.items()
                        for key, record in items.items() if record.owned]
         results = []
-        for scope, key in targets:
+        for scope, key, record in targets:
             workspace, _, product = scope.partition("::")
-            results.append(self.close(product, methods[product], key, workspace))
+            results.append(self.close(product, methods[product], key, workspace, expected_record=record))
         return results
 
     def current_key(self, product: str, workspace: Optional[str] = None) -> Optional[str]:
@@ -251,6 +257,15 @@ class SessionRegistry:
             if session is not None:
                 session.cache.clear()
             return session.instance if session else None
+
+    def drop_if_record(self, product: str, key: str, record: "SessionRecord",
+                       workspace: Optional[str] = None) -> bool:
+        """僅移除仍指向指定 record 的連線，避免誤刪替換後的實例。"""
+        with self._lock:
+            if self.record(product, key, workspace) is not record:
+                return False
+            self.drop(product, key, workspace)
+            return True
 
     def keys(self, product: str, workspace: Optional[str] = None) -> List[str]:
         scope = self._scope(product, workspace)

@@ -1,0 +1,66 @@
+product	kind	status	url
+PyAnsys	catalog	published_entry	https://docs.pyansys.com/version/stable/projects.html
+PyAnsys	catalog	published_entry	https://docs.pyansys.com/version/dev/projects.html
+PyAnsys Geometry	gallery	enumerated	https://geometry.docs.pyansys.com/version/stable/examples.html
+PyMechanical	gallery	enumerated	https://mechanical.docs.pyansys.com/version/stable/examples/index.html
+PyMechanical	gallery	enumerated	https://embedding.examples.mechanical.docs.pyansys.com/examples/index.html
+PyMechanical	gallery	enumerated	https://examples.mechanical.docs.pyansys.com/index.html
+PyOptiSLang	gallery	enumerated	https://optislang.docs.pyansys.com/version/stable/examples/index.html
+PyAnsys Workflows	gallery	repository_directories	https://workflows.docs.pyansys.com/examples.html
+PyMAPDL	gallery	published_entry	https://mapdl.docs.pyansys.com/version/stable/examples/index.html
+PyMAPDL	gallery	published_entry	https://examples.mapdl.docs.pyansys.com/
+PyMAPDL Reader	gallery	published_entry	https://reader.docs.pyansys.com/version/stable/examples/index.html
+PyAnsys Math	gallery	published_entry	https://math.docs.pyansys.com/version/stable/examples/index.html
+PyDYNA	gallery	published_entry	https://dyna.docs.pyansys.com/version/stable/examples/index.html
+PyDPF Core	gallery	published_entry	https://dpf.docs.pyansys.com/version/stable/examples/index.html
+PyDPF Post	gallery	published_entry	https://post.docs.pyansys.com/version/stable/examples/index.html
+PyDPF Composites	gallery	published_entry	https://composites.dpf.docs.pyansys.com/version/stable/examples/index.html
+PyACP	gallery	published_entry	https://acp.docs.pyansys.com/version/stable/examples/index.html
+PyAdditive	docs	docs_only	https://additive.docs.pyansys.com/version/stable/getting-started/index.html
+PyAnsys Sound	gallery	published_entry	https://sound.docs.pyansys.com/version/stable/examples/index.html
+PyFluent	gallery	published_entry	https://fluent.docs.pyansys.com/version/stable/examples/index.html
+PyFluent	gallery	published_entry	https://examples.fluent.docs.pyansys.com/
+PyFluent Visualization	gallery	enumerated	https://visualization.fluent.docs.pyansys.com/version/stable/examples/index.html
+PyPrimeMesh	gallery	published_entry	https://prime.docs.pyansys.com/version/stable/examples/index.html
+PyCFX	gallery	enumerated	https://cfx.docs.pyansys.com/version/stable/examples/index.html
+PyTurboGrid	gallery	enumerated	https://turbogrid.docs.pyansys.com/version/stable/examples/index.html
+PyRocky	gallery	enumerated	https://rocky.docs.pyansys.com/version/stable/examples/index.html
+PyEnSight	gallery	published_entry	https://ensight.docs.pyansys.com/version/stable/_examples/index.html
+PyDynamicReporting	gallery	published_entry	https://dynamicreporting.docs.pyansys.com/version/stable/examples/index.html
+PyChemkin	gallery	published_entry	https://chemkin.docs.pyansys.com/version/stable/examples/index.html
+PyGranta	gallery	published_entry	https://grantami.docs.pyansys.com/version/stable/examples.html
+PyGranta	gallery	published_entry	https://bomanalytics.grantami.docs.pyansys.com/version/stable/examples/index.html
+PyGranta	gallery	published_entry	https://jobqueue.grantami.docs.pyansys.com/version/stable/examples/index.html
+PySherlock	gallery	published_entry	https://sherlock.docs.pyansys.com/version/stable/examples/index.html
+PyAEDT	gallery	published_entry	https://examples.aedt.docs.pyansys.com/
+PyEDB	gallery	published_entry	https://edb.docs.pyansys.com/version/stable/examples/index.html
+PyEDB Core	gallery	published_entry	https://edb.core.docs.pyansys.com/version/stable/examples/index.html
+PyMotorCAD	gallery	published_entry	https://motorcad.docs.pyansys.com/version/stable/samples/index.html
+PyMotorCAD	gallery	published_entry	https://motorcad.docs.pyansys.com/version/stable/examples/links/index.html
+PySpeos	gallery	published_entry	https://speos.docs.pyansys.com/version/stable/examples.html
+PyLumerical	gallery	published_entry	https://lumerical.docs.pyansys.com/version/stable/examples.html
+PyConceptEV	docs	docs_only	https://conceptev.docs.pyansys.com/version/index.html
+PySeascape	docs	docs_only	https://seascape.docs.pyansys.com/
+PySystemCoupling	gallery	published_entry	https://systemcoupling.docs.pyansys.com/version/stable/examples/index.html
+PyWorkbench	gallery	published_entry	https://workbench.docs.pyansys.com/version/stable/examples.html
+PyWorkbench	gallery	published_entry	https://examples.workbench.docs.pyansys.com/
+PyTwin	gallery	published_entry	https://twin.docs.pyansys.com/version/stable/examples/index.html
+PyScadeOne	gallery	published_entry	https://scadeone.docs.pyansys.com/version/stable/examples/index.html
+PySAM SysML2	docs	docs_only	https://sysml2.docs.pyansys.com/
+PyModelCenter	docs	docs_only	https://modelcenter.docs.pyansys.com/
+PySTK	gallery	published_entry	https://stk.docs.pyansys.com/version/stable/examples.html
+PyHPS	gallery	enumerated	https://hps.docs.pyansys.com/version/stable/examples/index.html
+PyHPS Data Transfer	gallery	published_entry	https://data-transfer.hps.docs.pyansys.com/version/stable/examples/index.html
+PyPIM	docs	docs_only	https://pypim.docs.pyansys.com/version/stable/api/index.html
+PySimAI	gallery	published_entry	https://simai.docs.pyansys.com/version/stable/_examples/index.html
+PyAEDT Antenna Toolkit	docs	docs_only	https://aedt.antenna.toolkit.docs.pyansys.com/version/dev/
+PyAEDT Common Toolkit	gallery	published_entry	https://aedt.common.toolkit.docs.pyansys.com/version/stable/examples/index.html
+Magnet Segmentation Toolkit	docs	docs_only	https://magnet.segmentation.toolkit.docs.pyansys.com/version/stable/
+Radar Explorer Toolkit	gallery	published_entry	https://aedt.radar.explorer.toolkit.docs.pyansys.com/version/stable/examples/index.html
+PyFluent MCP	gallery	published_entry	https://fluent-mcp.docs.pyansys.com/version/stable/examples/usage_examples.html
+PyMechanical MCP	docs	docs_only	https://mechanical-mcp.docs.pyansys.com/
+PyAEDT MCP	docs	docs_only	https://aedt-mcp.docs.pyansys.com/
+PyMAPDL MCP	docs	docs_only	https://mapdl-mcp.docs.pyansys.com/
+PyLumerical MCP	gallery	published_entry	https://lumerical-mcp.docs.pyansys.com/version/stable/examples/usage_examples.html
+PyCFX MCP	docs	docs_only	https://cfx-mcp.docs.pyansys.com/
+PyAnsys Common MCP	gallery	published_entry	https://common-mcp.docs.pyansys.com/version/stable/examples/index.html

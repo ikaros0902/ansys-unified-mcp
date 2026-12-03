@@ -194,101 +194,121 @@ except Exception as e:
 
 @mcp.tool()
 def execute_mechanical_script_live(script: str, system_name: str = "", timeout_seconds: int = 120) -> dict:
-    """透過已啟動的 Workbench 橋接器，向活躍的 Mechanical 視窗發送並執行 ACT Python 腳本。
+    """透過 Workbench 橋接器執行 Mechanical ACT 腳本並擷取輸出。"""
+    import json
 
-    利用暫存檔擷取輸出結果並回傳，提供如同 gRPC 般的完整雙向溝通能力，但完全避開授權連線阻擋。
-    :param script: 要執行的 Mechanical ACT Python 腳本內容
-    :param system_name: 指定的系統名稱（例如 'SYS'），留空則自動尋找第一個含模型 (Model) 組件的系統
-    """
-    wb_script = f"""# encoding: utf-8
+    if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
+        return _envelope({"ok": False, "error": "timeout_seconds must be a positive integer"})
+
+    act_prefix = """import sys
 import traceback
+import codecs
+import json
 import os
-import time
-
-def run():
-    target_system = None
-    system_name = {system_name!r}
-    
-    if system_name:
-        for s in GetAllSystems():
-            if s.Name == system_name:
-                target_system = s
-                break
-    else:
-        for s in GetAllSystems():
-            if s.GetContainer(ComponentName="Model"):
-                target_system = s
-                break
-                
-    if not target_system:
-        raise RuntimeError("在專案中找不到具有 Model 組件的系統")
-        
-    model = target_system.GetContainer(ComponentName="Model")
-    model.Edit(Interactive=True)
-    
-    # 建立輸出結果的暫存路徑
-    temp_file = os.path.abspath("mech_out_" + str(time.time()).replace(".", "") + ".txt").replace("\\\\", "/")
-    
-    # 封裝使用者的程式碼，將輸出寫入暫存檔
-    user_script = {script!r}
-    wrapped_script = \"\"\"
-import sys
-import traceback
-import io
+try:
+    import __builtin__ as builtins
+except:
+    import builtins
 
 class OutputCapture:
     def __init__(self):
         self.output = []
-    def write(self, s):
-        self.output.append(s)
+    def write(self, value):
+        self.output.append(value)
     def flush(self):
         pass
 
 capture = OutputCapture()
 original_stdout = sys.stdout
+status = {"ok": True, "exception": ""}
 sys.stdout = capture
-
 try:
-    exec(user_script)
-except Exception as e:
-    capture.write("ERROR: " + str(e) + "\\n")
-    capture.write(traceback.format_exc())
+    exec(USER_SCRIPT_LITERAL, builtins.globals())
+except:
+    status["ok"] = False
+    status["exception"] = traceback.format_exc()
 finally:
     sys.stdout = original_stdout
-    with open(r'\"\"\" + temp_file + \"\"\"', 'w') as f:
-        f.write("".join(capture.output))
-\"\"\"
-    
-    # 替換 user_script 以正確載入 (IronPython字串處理)
-    wrapped_script = wrapped_script.replace("user_script", "'''\\n" + user_script.replace("'''", "\\'\\'\\'") + "\\n'''")
-    
-    model.SendCommand(Language="Python", Command=wrapped_script)
-    
-    # 輪詢等待輸出結果
-    for _ in range({timeout_seconds} * 2):
+    status["output"] = u"".join(capture.output)
+    output_path = """.replace("USER_SCRIPT_LITERAL", "u" + ascii(script))
+    act_suffix = """
+    with codecs.open(output_path + '.pending', 'w', 'utf-8') as output_file:
+        output_file.write(u'' + json.dumps(status, ensure_ascii=True))
+    os.rename(output_path + '.pending', output_path)
+"""
+    import textwrap
+
+    act_prefix = "def _run_mechanical_capture():\n" + textwrap.indent(act_prefix, "    ")
+    act_suffix = textwrap.indent(act_suffix, "    ") + "\n_run_mechanical_capture()\n"
+    wb_script = f"""import traceback
+import os
+import time
+import tempfile
+import codecs
+import json
+
+def run():
+    target_system = None
+    system_name = u{ascii(system_name)}
+    for system in GetAllSystems():
+        if system_name and system.Name != system_name:
+            continue
+        if system.GetContainer(ComponentName="Model"):
+            target_system = system
+            break
+    if not target_system:
+        raise RuntimeError("No system with a Model component was found")
+    model = target_system.GetContainer(ComponentName="Model")
+    model.Edit(Interactive=True)
+    temp_dir = tempfile.mkdtemp(prefix="mech_out_")
+    temp_file = os.path.join(temp_dir, "output.txt")
+    try:
+        act_source = {ascii(act_prefix)} + 'u' + json.dumps(temp_file, ensure_ascii=True) + {ascii(act_suffix)}
+        builtins_expr = '(__builtins__ if __builtins__.__class__ is {{}}.__class__ else __builtins__.__dict__)'
+        wrapped_script = 'exec(' + builtins_expr + '["compile"](' + json.dumps(act_source, ensure_ascii=True) + ', "<mechanical-capture>", "exec"), ' + builtins_expr + '["globals"](), {{}})'
+        model.SendCommand(Language="Python", Command=wrapped_script)
+        for _ in range({timeout_seconds} * 2):
+            if os.path.exists(temp_file):
+                with codecs.open(temp_file, 'r', 'utf-8') as output_file:
+                    result = json.load(output_file)
+                return result
+            time.sleep(0.5)
+        raise RuntimeError("Timed out waiting for Mechanical output in " + str({timeout_seconds}) + " seconds.")
+    finally:
         if os.path.exists(temp_file):
-            with open(temp_file, 'r') as f:
-                print("---MECHANICAL OUTPUT---")
-                print(f.read().strip())
-                print("-----------------------")
-            try:
-                os.remove(temp_file)
-            except:
-                pass
-            return
-        time.sleep(0.5)
-        
-    raise RuntimeError("Timed out waiting for Mechanical output in " + str({timeout_seconds}) + " seconds.")
+            os.remove(temp_file)
+        if os.path.exists(temp_file + '.pending'):
+            os.remove(temp_file + '.pending')
+        os.rmdir(temp_dir)
 
 try:
-    run()
-    print("SUCCESS")
-except Exception as e:
-    print("ERROR: " + str(e))
-    print(traceback.format_exc())
+    result = run()
+except BaseException:
+    result = {{"ok": False, "output": "", "exception": traceback.format_exc()}}
+print("__MECHANICAL_RESULT__" + json.dumps(result, ensure_ascii=True))
 """
-    result = _send_command("execute_script", timeout=float(timeout_seconds), script=wb_script)
-    return _envelope(_format_bridge_result(result))
+    result = _send_command("execute_script", timeout=float(timeout_seconds), transport="queue", script=wb_script)
+    if not isinstance(result, dict) or type(result.get("success")) is not bool:
+        return _envelope({"ok": False, "error": "Invalid Workbench bridge response"})
+    if result["success"] is False:
+        return _envelope({"ok": False, "error": "Workbench bridge command failed"})
+
+    marker = "__MECHANICAL_RESULT__"
+    bridge_output = result.get("output")
+    lines = bridge_output.splitlines() if isinstance(bridge_output, str) else []
+    payloads = [line[len(marker):] for line in lines if line.startswith(marker)]
+    try:
+        payload = json.loads(payloads[-1]) if len(payloads) == 1 else None
+    except (TypeError, ValueError):
+        payload = None
+    if not isinstance(payload, dict) or type(payload.get("ok")) is not bool or not isinstance(payload.get("output"), str) or not isinstance(payload.get("exception"), str):
+        return _envelope({"ok": False, "error": "Invalid Mechanical result from Workbench"})
+    payload = {key: payload[key] for key in ("ok", "output", "exception")}
+    if payload["ok"] and payload["exception"]:
+        return _envelope({"ok": False, "error": "Invalid Mechanical result from Workbench"})
+    if not payload["ok"]:
+        payload["error"] = payload["exception"] or "Mechanical execution failed"
+    return _envelope(payload)
 
 
 
@@ -1165,6 +1185,11 @@ def workbench_run_script_live(script: str, key: Optional[str] = None, log_level:
     the journal result. VERIFIED @2026-10-07 (template probe round-trip).
     """
     out = controller.run_script(script, key=key, log_level=log_level)
+    status = getattr(out, "status", None)
+    if status == "success":
+        return {"ok": True, "output": str(out)}
+    if status == "unknown":
+        return {"ok": False, "status": "unknown", "error": str(out)}
     if isinstance(out, str) and out.startswith("Error:"):
         return {"ok": False, "error": out[len("Error:"):].strip()}
     return {"ok": True, "output": out}
@@ -1187,7 +1212,7 @@ def workbench_upload_file(file_paths: list[str], key: Optional[str] = None) -> d
 
 @mcp.tool()
 def workbench_download_archive(archive_name: str, key: Optional[str] = None) -> dict:
-    """Download the current Workbench project as an archive from the server."""
+    """Report archive download unavailable because the SDK may overwrite files."""
     return controller.download_project_archive(archive_name, key=key)
 
 

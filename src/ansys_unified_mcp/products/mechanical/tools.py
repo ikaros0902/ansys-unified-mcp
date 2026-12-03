@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional
+
+from pydantic import Field, WithJsonSchema
 
 from ansys_unified_mcp.shared import mcp, aliased_tool, as_envelope
 from ansys_unified_mcp.products.mechanical import api as mechanical_api
@@ -81,7 +83,10 @@ def list_instances() -> dict:
     alias="connect_to_mechanical",
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
 )
-def connect_to_mechanical(port: int = None, pid: int = None) -> dict:
+def connect_to_mechanical(
+    port: Annotated[object, WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "null"}]})] = None,
+    pid: Annotated[object, WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "null"}]})] = None,
+) -> dict:
     """Connect to ANSYS Mechanical via gRPC.
     Args:
     port: gRPC connection port. If omitted, connects to the first running instance.
@@ -250,8 +255,14 @@ def generate_report(output_path: str, analysis_index: int = 0, fmt: str = "docx"
 
 
 @aliased_tool(name="mechanical_run_script", alias="run_mechanical_script")
-def run_mechanical_script(script: str, timeout_seconds: Optional[float] = None) -> dict:
-    """Run custom Python script inside Mechanical ACT API. Args: script, timeout_seconds"""
+def run_mechanical_script(script: str, timeout_seconds: Optional[Annotated[float, Field(strict=True)]] = None) -> dict:
+    """Run a script inside Mechanical ACT API.
+
+    Validate timeout_seconds before serialization. FastMCP clients may serialize
+    NaN or infinity as null, which uses the default timeout. The server rejects
+    nonfinite values received directly. None uses the default; zero disables
+    the timeout.
+    """
     return as_envelope(mechanical_api.run_mechanical_script(script=script, timeout_seconds=timeout_seconds))
 
 
