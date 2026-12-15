@@ -7,6 +7,9 @@ import re
 import json
 import sqlite3
 import hashlib
+import os
+import sys
+import tempfile
 from datetime import datetime, timezone
 from contextlib import closing
 from pathlib import Path
@@ -138,11 +141,77 @@ def _ensure_previous_sources_available(current_sources: list[tuple[str, Path]], 
 
 
 def build_database(force: bool = False) -> dict:
-    """暫停磁碟建置，直到安全發布機制可用。"""
-    raise RuntimeError(
-        "API KB disk build is temporarily disabled: safe database publication is unavailable. "
-        "Existing files are preserved."
+    """建置或重建 API 知識庫 SQLite 資料庫"""
+    cfg.DB_DIR.mkdir(parents=True, exist_ok=True)
+    current_sources = cfg.source_snapshots()
+    cached_bytes: dict[Path, bytes] = {}
+
+    def _read_source(path: Path) -> bytes:
+        if path not in cached_bytes:
+            cached_bytes[path] = path.read_bytes()
+        return cached_bytes[path]
+
+    target_existed = cfg.DB_PATH.exists()
+    _ensure_previous_sources_available(current_sources, _read_source)
+
+    if target_existed and not force and _schema_is_current(cfg.DB_PATH):
+        db_mtime = cfg.DB_PATH.stat().st_mtime
+        sources_modified = False
+        for _, src_path in current_sources:
+            if src_path.exists() and src_path.stat().st_mtime > db_mtime:
+                sources_modified = True
+                break
+        if not sources_modified:
+            return {"status": "up_to_date", "path": str(cfg.DB_PATH)}
+
+    fd, temp_name = tempfile.mkstemp(
+        prefix=f"{cfg.DB_PATH.stem}.", suffix=".tmp", dir=str(cfg.DB_DIR)
     )
+    os.close(fd)
+    temp_path = Path(temp_name)
+    try:
+        sources = [(product, path, _read_source(path)) for product, path in current_sources]
+        with closing(sqlite3.connect(str(temp_path))) as conn:
+            conn.execute("PRAGMA synchronous = OFF")
+            conn.execute("PRAGMA journal_mode = DELETE")
+            stats, source_count = _ingest_sources(conn, sources)
+            conn.commit()
+            integrity = conn.execute("PRAGMA integrity_check").fetchone()[0]
+            fk_errors = conn.execute("PRAGMA foreign_key_check").fetchall()
+            if not source_count or stats["symbols"] == 0 or stats["fts_entries"] == 0:
+                raise RuntimeError(
+                    "API KB promote blocked: no valid source snapshot or indexed symbols/FTS entries"
+                )
+            if integrity != "ok" or fk_errors:
+                raise RuntimeError(
+                    f"API KB promote blocked: integrity={integrity!r}, foreign_key_errors={len(fk_errors)}"
+                )
+
+        if target_existed:
+            os.replace(temp_path, cfg.DB_PATH)
+        else:
+            try:
+                os.link(temp_path, cfg.DB_PATH)
+            except FileExistsError:
+                raise
+            except OSError:
+                if cfg.DB_PATH.exists():
+                    raise RuntimeError(
+                        f"API KB promote blocked: destination created concurrently: {cfg.DB_PATH}"
+                    )
+                os.replace(temp_path, cfg.DB_PATH)
+            else:
+                temp_path.unlink(missing_ok=True)
+    except BaseException as exc:
+        note = f"Temporary database may remain at {temp_path}"
+        add_note = getattr(exc, "add_note", None)
+        if callable(add_note):
+            add_note(note)
+        else:
+            print(note, file=sys.stderr)
+        raise
+
+    return {"status": "success", "path": str(cfg.DB_PATH), "statistics": stats}
 
 
 def _ingest_sources(conn, sources):

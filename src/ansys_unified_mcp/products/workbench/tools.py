@@ -1212,7 +1212,7 @@ def workbench_upload_file(file_paths: list[str], key: Optional[str] = None) -> d
 
 @mcp.tool()
 def workbench_download_archive(archive_name: str, key: Optional[str] = None) -> dict:
-    """Report archive download unavailable because the SDK may overwrite files."""
+    """Download the current Workbench project as an archive from the server."""
     return controller.download_project_archive(archive_name, key=key)
 
 

@@ -96,7 +96,7 @@ def test_not_connected_paths(controller):
     assert controller.run_script("print(1)") == "Error: Not connected to Workbench."
     assert controller.run_script_file("probe.wbjn") == "Error: Not connected to Workbench."
     assert controller.upload_file("a.step") == {"ok": False, "error": "Not connected to Workbench."}
-    assert controller.download_project_archive("proj.wbpz")["status"] == "unavailable"
+    assert controller.download_project_archive("proj.wbpz") == {"ok": False, "error": "Not connected to Workbench."}
     assert controller.start_mechanical_server("SYS") == {"ok": False, "error": "Not connected to Workbench."}
     assert controller.disconnect() == {"ok": True, "note": "No such session."}
 
@@ -374,7 +374,7 @@ def test_connect_retries_when_cached_session_disappears(controller, fake_workben
     assert registry.get(PRODUCT, result["key"]) is replacement
 
 
-@pytest.mark.parametrize("method", ["upload_file", "start_mechanical_server"])
+@pytest.mark.parametrize("method", ["upload_file", "download_project_archive", "start_mechanical_server"])
 def test_workbench_operations_hold_session_lease(controller, method):
     import threading
 
@@ -406,8 +406,9 @@ def test_workbench_operations_hold_session_lease(controller, method):
         release.set()
         thread.join(3)
     if method == "upload_file":
-        assert results[0]["status"] == "unknown"
-        assert results[0]["ok"] is False
+        assert results[0] == {"ok": True, "uploaded": ["value"]}
+    elif method == "download_project_archive":
+        assert results[0] == {"ok": True, "archive": "archive.wbpz"}
     else:
         assert results[0]["ok"] is True
         assert results[0]["grpc_port"] == 10001
@@ -723,21 +724,6 @@ def test_sdk_template_is_rejected_before_any_backend_call(controller, tmp_path, 
     assert calls == []
 
 
-def test_archive_never_dispatches_or_overwrites(controller, tmp_path):
-    fake = FakeWorkbenchClient()
-    existing = tmp_path / "project.wbpz"
-    existing.write_bytes(b"original")
-    calls = []
-    fake.download_project_archive = lambda name: calls.append(name) or existing.write_bytes(b"changed")
-    registry.put(PRODUCT, "A", fake)
-    result = controller.download_project_archive("project", key="A")
-    assert result["ok"] is False
-    assert result["status"] == "unavailable"
-    assert calls == []
-    assert existing.read_bytes() == b"original"
-
-
-
 @pytest.mark.parametrize("method", ["run_script", "run_script_file"])
 @pytest.mark.parametrize("source", ["x = '$$ordinary'", "x = '$$value%%unterminated'", "x = 42"])
 def test_sdk_receives_unchanged_non_template_source(controller, tmp_path, monkeypatch, method, source):
@@ -756,7 +742,7 @@ def test_sdk_receives_unchanged_non_template_source(controller, tmp_path, monkey
     assert received == [source]
 
 
-def test_public_tools_report_blocked_template_and_unavailable_archive(controller, monkeypatch):
+def test_public_tools_report_blocked_template_and_archive_not_connected(controller, monkeypatch):
     import ansys_unified_mcp.products.workbench.tools as workbench_tools
 
     monkeypatch.setattr(workbench_tools, "controller", controller)
@@ -764,7 +750,7 @@ def test_public_tools_report_blocked_template_and_unavailable_archive(controller
     assert script_result["ok"] is False
     assert "template" in script_result["error"].lower()
     archive_result = workbench_tools.workbench_download_archive("project")
-    assert archive_result["status"] == "unavailable"
+    assert archive_result == {"ok": False, "error": "Not connected to Workbench."}
 
 
 
@@ -864,43 +850,6 @@ def test_mechanical_sdk_port_requires_valid_integer(controller, port):
     assert result["status"] == "unknown"
 
 
-def test_real_sdk_upload_without_receipt_is_unknown(controller, tmp_path):
-    from types import SimpleNamespace
-    from ansys.workbench.core.workbench_client import WorkbenchClient
-
-    client = object.__new__(WorkbenchClient)
-    client.workdir = str(tmp_path)
-    client._is_connected = lambda: True
-    client.stub = SimpleNamespace(UploadFile=lambda iterator: SimpleNamespace(error="rejected", file_name=""))
-    client.run_script_string = lambda script: "ansys_mcp_probe_ok"
-    (tmp_path / "sample.txt").write_text("content", encoding="utf-8")
-    registry.put(PRODUCT, "upload", client)
-    result = controller.upload_file("sample.txt", key="upload")
-    assert result["ok"] is False
-    assert result["status"] == "unknown"
-    assert "uploaded" not in result
-
-
-@pytest.mark.parametrize("response_error,missing", [("", False), ("", True), ("rejected", False)])
-def test_real_sdk_upload_receipt_is_never_inferred(controller, tmp_path, response_error, missing):
-    from types import SimpleNamespace
-    from ansys.workbench.core.workbench_client import WorkbenchClient
-
-    client = object.__new__(WorkbenchClient)
-    client.workdir = str(tmp_path)
-    client._is_connected = lambda: True
-    calls = []
-    client.stub = SimpleNamespace(UploadFile=lambda iterator: calls.append(iterator) or SimpleNamespace(error=response_error, file_name="sample.txt"))
-    client.run_script_string = lambda script: "ansys_mcp_probe_ok"
-    if not missing:
-        (tmp_path / "sample.txt").write_text("content", encoding="utf-8")
-    registry.put(PRODUCT, "upload", client)
-    result = controller.upload_file("sample.txt", key="upload")
-    assert result["status"] == "unknown"
-    assert result["ok"] is False
-    assert len(calls) == (0 if missing else 1)
-
-
 def test_mechanical_valid_name_through_real_sdk(controller):
     from types import SimpleNamespace
     from ansys.workbench.core.workbench_client import WorkbenchClient
@@ -937,13 +886,15 @@ def test_upload_and_download_and_start_mechanical_server(controller):
     registry.put(PRODUCT, "launched", fake)
 
     assert controller.upload_file("a.step", "b.step", key="launched") == {
-        "ok": False,
-        "status": "unknown",
-        "error": "The SDK did not confirm file uploads.",
+        "ok": True,
+        "uploaded": ["a.step", "b.step"],
     }
     assert fake.uploaded == ("a.step", "b.step")
 
-    assert controller.download_project_archive("proj.wbpz", key="launched")["status"] == "unavailable"
+    assert controller.download_project_archive("proj.wbpz", key="launched") == {
+        "ok": True,
+        "archive": "/tmp/proj.wbpz",
+    }
 
     assert controller.start_mechanical_server("SYS", key="launched") == {
         "ok": True,
@@ -1013,3 +964,113 @@ def test_run_script_file_reports_busy_when_session_locked(controller):
         assert out == "Error: Workbench session is busy."
     finally:
         held_record.lock.release()
+
+
+@pytest.mark.parametrize(
+    "script_name",
+    [
+        "../outside.py",
+        "..\\outside.py",
+        "subdir/../../outside.py",
+        "/outside.py",
+        "C:\\outside.py",
+        "C:outside.py",
+        ".",
+        "..",
+        "",
+    ],
+)
+def test_run_script_file_rejects_path_traversal(controller, tmp_path, script_name):
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    (tmp_path / "outside.py").write_text("wb_script_result = 'leaked'", encoding="utf-8")
+
+    fake = FakeWorkbenchClient()
+    fake.workdir = str(workdir)
+    registry.put(PRODUCT, "A", fake)
+
+    result = controller.run_script_file(script_name, key="A")
+    assert result.startswith("Error:")
+    assert getattr(result, "status", None) == "error"
+    assert "workdir" in result.lower()
+    assert fake.run_script_string_calls == []
+
+
+def test_run_script_file_rejects_symlink_escape(controller, tmp_path, monkeypatch):
+    from pathlib import Path
+
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    outside = tmp_path / "outside.py"
+    outside.write_text("wb_script_result = 'leaked'", encoding="utf-8")
+    link = workdir / "escape.py"
+    try:
+        link.symlink_to(outside)
+    except OSError:
+        link.write_text("placeholder", encoding="utf-8")
+        orig_resolve = Path.resolve
+
+        def fake_resolve(self, *args, **kwargs):
+            if self == orig_resolve(workdir) / "escape.py":
+                return orig_resolve(outside)
+            return orig_resolve(self, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "resolve", fake_resolve)
+
+    fake = FakeWorkbenchClient()
+    fake.workdir = str(workdir)
+    registry.put(PRODUCT, "A", fake)
+
+    result = controller.run_script_file("escape.py", key="A")
+    assert result.startswith("Error:")
+    assert getattr(result, "status", None) == "error"
+    assert "workdir" in result.lower()
+    assert fake.run_script_string_calls == []
+
+
+@pytest.mark.parametrize(
+    "archive_name",
+    [
+        "../outside",
+        "..\\outside",
+        "subdir/../../outside",
+        "subdir/..",
+        "/outside",
+        "C:\\outside",
+        "C:outside",
+        ".",
+        "..",
+        "",
+    ],
+)
+def test_download_project_archive_rejects_path_traversal(controller, tmp_path, archive_name):
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    (tmp_path / "outside.wbpz").write_text("secret", encoding="utf-8")
+
+    calls = []
+    fake = FakeWorkbenchClient()
+    fake.workdir = str(workdir)
+    fake.download_project_archive = lambda name: calls.append(name) or None
+    registry.put(PRODUCT, "A", fake)
+
+    result = controller.download_project_archive(archive_name, key="A")
+    assert result["ok"] is False
+    assert "workdir" in result["error"].lower()
+    assert calls == []
+    assert fake.run_script_string_calls == []
+
+
+def test_download_project_archive_resolves_candidate_inside_workdir(controller, tmp_path):
+    workdir = tmp_path / "workdir"
+    workdir.mkdir()
+    archive = workdir / "project.wbpz"
+    archive.write_bytes(b"wbpz")
+
+    fake = FakeWorkbenchClient()
+    fake.workdir = str(workdir)
+    fake.download_project_archive = lambda name: None
+    registry.put(PRODUCT, "A", fake)
+
+    result = controller.download_project_archive("project", key="A")
+    assert result == {"ok": True, "archive": str(archive.resolve())}

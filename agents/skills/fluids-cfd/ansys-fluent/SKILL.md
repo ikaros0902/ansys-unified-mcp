@@ -1,6 +1,6 @@
 ---
 name: ansys-fluent
-description: Use PyFluent to configure, mesh, solve, and inspect Fluent CFD models.
+description: "Use PyFluent to configure, mesh, solve, and check Fluent CFD and CHT models."
 ---
 
 # ANSYS Fluent 流體力學與熱傳分析主控手冊

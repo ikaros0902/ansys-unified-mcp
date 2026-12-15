@@ -303,6 +303,28 @@ def _h_case(ctx, body, name, path, moniker, i, id_status, path_status):
     return entry
 
 
+def _h_source_alive(ctx, body, name, moniker):
+    # A failed case moves the source into "Midsurface - FAIL_*", so the old handle
+    # reads IsDeleted. Stop only if the source cannot be found anywhere.
+    if not _h_attr(body, "IsDeleted"):
+        return True
+    fail_name = ("Midsurface - FAIL_" + name).lower()
+    for node in ms_descendants(ctx.root, ctx.IDesignBody):
+        if _h_attr(node, "IsDeleted"):
+            continue
+        node_path, node_moniker = _h_identity(node)
+        own = node_path[-1] if node_path else ""
+        if "_MIDSURFACE" in own.upper():
+            continue
+        if moniker is not None and node_moniker == moniker:
+            return True
+        if own.lower() == name.lower() and any(
+            item.lower() in (fail_name, name.lower()) for item in node_path[:-1]
+        ):
+            return True
+    return False
+
+
 def _h_run():
     cfg = _h_cfg
     report = dict(cfg)
@@ -369,7 +391,7 @@ def _h_run():
                 _h_json.dumps(entry[key], ensure_ascii=False) if key == "occurrence_path" else entry.get(key)
                 for key in _h_columns
             ), "a")
-            if _h_attr(body, "IsDeleted") or "source body was deleted during processing" in entry["message"]:
+            if not _h_source_alive(ctx, body, name, moniker):
                 report["run_status"] = "ABORTED"
                 report["error"] = "Source occurrence was deleted; no more cases were processed."
                 break

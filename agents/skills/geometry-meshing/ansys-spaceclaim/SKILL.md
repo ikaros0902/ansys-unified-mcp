@@ -1,6 +1,6 @@
 ---
 name: ansys-spaceclaim
-description: Model and inspect geometry in SpaceClaim or PyAnsys Geometry. Use for scripts, CAD editing, and geometry transfer.
+description: "Model and check geometry in SpaceClaim or PyAnsys Geometry. Use this skill for CAD scripts, midsurface, and meter-unit Named Selections."
 ---
 
 # ANSYS SpaceClaim 幾何建模與腳本自動化主控手冊

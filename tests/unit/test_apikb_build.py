@@ -119,6 +119,7 @@ def test_mapdl_snapshot_indexes_sdk_version_members_and_launcher(tmp_path, monke
     }
     path = docs / "mapdl_api.json"
     path.write_text(json.dumps(snapshot), encoding="utf-8")
+    monkeypatch.setattr(cfg, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(cfg, "DOCS_DIR", docs)
     monkeypatch.setattr(cfg, "SOURCES", {"mapdl": path})
     monkeypatch.setattr(cfg, "DB_DIR", tmp_path / "db")
@@ -201,9 +202,15 @@ def test_empty_build_does_not_replace_existing_database(tmp_path, monkeypatch):
     monkeypatch.setattr(cfg, "DB_PATH", db_path)
     monkeypatch.setattr(cfg, "source_snapshots", lambda: [])
 
-    with pytest.raises(RuntimeError, match="promote blocked"):
+    with pytest.raises(RuntimeError, match="Cannot verify existing database"):
         build_database(force=True)
     assert db_path.read_bytes() == original
+
+    fresh_db = tmp_path / "db" / "fresh.sqlite"
+    monkeypatch.setattr(cfg, "DB_PATH", fresh_db)
+    with pytest.raises(RuntimeError, match="promote blocked"):
+        build_database(force=True)
+    assert not fresh_db.exists()
 
 
 def test_apikb_database_integrity():
@@ -279,14 +286,29 @@ def test_previous_sources_resolve_from_repo_and_match_external_hashes(tmp_path, 
     assert internal_meta["rea_evidence_id"] == ""
 
     with sqlite3.connect(db_path) as connection:
+        connection.executescript(cfg.SCHEMA_PATH.read_text(encoding="utf-8"))
         connection.execute(
-            "CREATE TABLE api_sources (source_path TEXT, product TEXT, release TEXT, sha256 TEXT)"
+            "INSERT INTO api_kb_meta (key, value) VALUES ('index_version', ?)",
+            (cfg.APIKB_INDEX_VERSION,),
         )
         connection.executemany(
-            "INSERT INTO api_sources VALUES (?, ?, ?, ?)",
+            "INSERT INTO api_sources "
+            "(product, release, interface, source_path, sdk_version, sha256, "
+            "artifact_sha256, rea_evidence_id, ingested_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
             [
-                (internal_meta["source_path"], "internal", internal_meta["release"], internal_meta["sha256"]),
-                (external_meta["source_path"], "external", external_meta["release"], external_meta["sha256"]),
+                (
+                    meta["product"],
+                    meta["release"],
+                    meta["interface"],
+                    meta["source_path"],
+                    meta["sdk_version"],
+                    meta["sha256"],
+                    meta["artifact_sha256"],
+                    meta["rea_evidence_id"],
+                    meta["ingested_at"],
+                )
+                for meta in (internal_meta, external_meta)
             ],
         )
 

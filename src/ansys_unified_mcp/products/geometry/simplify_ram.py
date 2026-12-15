@@ -124,18 +124,22 @@ def _geom_simplify_ram(ram: str, socket: str, motherboard: str = "",
     from . import call_dispatch as _cd
     design = _cd._geom_get_design()
 
-    def _first(nm):
-        matches = _find_bodies_by_name(nm)
-        if not matches:
-            raise ValueError(f"找不到名為 '{nm}' 的 body（請先 geometry_list_bodies 確認名稱）。")
-        return matches[0]
+    ram_matches = _find_bodies_by_name(ram)
+    if not ram_matches:
+        raise ValueError(f"找不到名為 '{ram}' 的 body（請先 geometry_list_bodies 確認名稱）。")
+    sock_matches = _find_bodies_by_name(socket)
+    if not sock_matches:
+        raise ValueError(f"找不到名為 '{socket}' 的 body（請先 geometry_list_bodies 確認名稱）。")
 
-    ram_b = _first(ram)
-    sock_b = _first(socket)
+    ram_b = ram_matches[0]
+    sock_b = sock_matches[0]
     sock_lo, sock_hi = _bbox_m(sock_b)
 
     if motherboard:
-        mb_top_y = _bbox_m(_first(motherboard))[1][1]  # 主機板 max Y
+        mb_matches = _find_bodies_by_name(motherboard)
+        if not mb_matches:
+            raise ValueError(f"找不到名為 '{motherboard}' 的 body（請先 geometry_list_bodies 確認名稱）。")
+        mb_top_y = _bbox_m(mb_matches[0])[1][1]  # 主機板 max Y
         mb_desc = f"座落於 '{motherboard}' 頂面"
     else:
         mb_top_y = sock_lo[1]  # 以 socket 自身底面 (min Y) 為基準
@@ -145,11 +149,21 @@ def _geom_simplify_ram(ram: str, socket: str, motherboard: str = "",
     info = _build_ram_block(design, ram_b, sock_b, mb_top_y, result_name, named_selection, target=target)
 
     hidden = 0
-    hide_detail = ("無法依 component 與 body 身分安全定位來源；原始 body 已保留，請手動抑制及隱藏。"
-                   if hide_source else "")
+    hide_detail = ""
+    if hide_source:
+        if len(ram_matches) > 1 or len(sock_matches) > 1:
+            hide_detail = "偵測到同名未選取的原始 body，無法依名稱安全抑制；原始 body 已保留，請手動抑制及隱藏。"
+        else:
+            src_names = [n for n in (_source_body_name(ram_b), _source_body_name(sock_b)) if n]
+            ok, hide_detail = _suppress_hide_sources(src_names)
+            if ok:
+                hidden = len(src_names)
+                hide_detail = ""
+            elif not hide_detail:
+                hide_detail = "原始實體抑制/隱藏未生效。"
 
     comp_note = f"（已移入新 component '{component_name}'）" if move_to_component else ""
-    hide_note = ""
+    hide_note = f"，已抑制+隱藏 {hidden} 個原始實體" if hide_source and hidden > 0 else ""
     shape_note = "凸字形（socket 寬基座 + RAM 窄凸柱）" if info.get("shape") == "convex" else "單一方塊（退化）"
     tier_line = (
         f"  下段基座 (mm): {info['base_size_mm']}  上段凸柱 (mm): {info['top_size_mm']}\n"
@@ -173,7 +187,7 @@ def _geom_simplify_ram(ram: str, socket: str, motherboard: str = "",
         f"  底面 named selection: {info['named_selection']} (created={info['named_selection_created']})"
         f"{warn_line}"
     )
-    if hide_source:
+    if hide_source and hidden == 0:
         import json
         return json.dumps({"ok": False, "error": hide_detail, "output": output,
                            "source_disposition": "not_suppressed"}, ensure_ascii=False)
@@ -242,6 +256,8 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
     target = design.add_component(component_name) if move_to_component else None
 
     results, errors = [], []
+    src_names = []
+    succeeded_ids = set()
     for idx, (_x, ram_b, sock_b) in enumerate(pairs, start=1):
         rn = f"{result_prefix}_{idx:02d}"
         ns = f"{ns_prefix}_{idx:02d}"
@@ -249,12 +265,32 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
             sock_lo, _ = _bbox_m(sock_b)
             base_y = mb_top_y if mb_top_y is not None else sock_lo[1]
             results.append(_build_ram_block(design, ram_b, sock_b, base_y, rn, ns, target=target))
+            succeeded_ids.update((id(ram_b), id(sock_b)))
+            if hide_source:
+                for b in (ram_b, sock_b):
+                    nm = _source_body_name(b)
+                    if nm:
+                        src_names.append(nm)
         except Exception as e:
             errors.append({"index": idx, "result_body": rn, "error": str(e)})
 
     hidden = 0
-    hide_detail = ("無法依 component 與 body 身分安全定位來源；原始 body 已保留，請手動抑制及隱藏。"
-                   if hide_source and results else "")
+    hide_detail = ""
+    if hide_source and results:
+        src_name_set = set(src_names)
+        has_unselected_same_name = any(
+            id(b) not in succeeded_ids and _source_body_name(b) in src_name_set
+            for b in (rams + sockets)
+        )
+        if errors or has_unselected_same_name:
+            hide_detail = "無法依 component 與 body 身分安全定位來源；原始 body 已保留，請手動抑制及隱藏。"
+        elif src_names:
+            ok, hide_detail = _suppress_hide_sources(src_names)
+            if ok:
+                hidden = len(src_names)
+                hide_detail = ""
+            elif not hide_detail:
+                hide_detail = "原始實體抑制/隱藏未生效。"
 
     ns_count = sum(1 for r in results if r["named_selection_created"])
     comp_note = f"，簡化方塊置於新 component '{component_name}'" if move_to_component else ""
@@ -263,7 +299,8 @@ def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",
         f"✓ RAM 批次簡化完成（{mb_desc}{comp_note}）",
         f"  RAM 數={len(rams)}, socket 數={len(sockets)}, 配對={len(pairs)}, "
         f"建塊={len(results)}, 建立 NS={ns_count}"
-        + (", 原始實體未抑制" if hide_source and results else ""),
+        + (f", 抑制+隱藏原始實體={hidden}" if hide_source and hidden > 0 else
+           ", 原始實體未抑制" if hide_source and results else ""),
     ]
     for r in results:
         lines.append(f"  - {r['result_body']}: shape={r.get('shape', 'box')} size(mm)={r['block_size_mm']} NS={r['named_selection']}")

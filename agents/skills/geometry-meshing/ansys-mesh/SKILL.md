@@ -1,6 +1,6 @@
 ---
 name: ansys-mesh
-description: ANSYS Mechanical 與 LS-DYNA 網格工程主控手冊。涵蓋整機模型幾何特徵定量決策（Method/Size 依據表）、極短邊主動熔斷與視覺隔離（Named Selection 標記）、Defeature 授權防護、品質指標（Skewness, Orthogonal）、自適應 Sizing/Method 與 CFL 步長 Group-Batching 極速隔離微調。
+description: "ANSYS Mechanical/LS-DYNA 網格工程手冊：幾何特徵定量 Method/Size 決策、極短邊熔斷隔離、Skewness/Orthogonal 品質與 CFL 微調。"
 ---
 
 # ANSYS Mesh 網格工程與效能調優主控手冊

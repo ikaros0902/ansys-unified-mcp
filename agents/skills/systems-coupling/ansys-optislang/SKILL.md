@@ -1,6 +1,6 @@
 ---
 name: ansys-optislang
-description: Build and assess optiSLang design studies. Use for sensitivity analysis, surrogate models, and optimization workflows.
+description: "Build and check optiSLang design studies. Use this skill for sensitivity (TSI), surrogate models (MOP), and optimization."
 ---
 
 # ANSYS optiSLang 代理模型與最佳化工程主控手冊

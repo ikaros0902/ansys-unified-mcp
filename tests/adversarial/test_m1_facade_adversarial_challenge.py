@@ -195,14 +195,15 @@ class TestM1FacadeBoundaryAndExtremeOracles:
         mock_session = MagicMock()
 
         def mock_run_python_script(wrapper_code):
-            import re
-            m = re.search(r'open\(r"([^"]+mech_out_[^"]+)",\s*\'w\'\)', wrapper_code)
-            if m:
-                target_out_path = m.group(1)
-                if "class _Cap" not in wrapper_code:
-                    return
-                with open(target_out_path, "w", encoding="utf-8") as f:
-                    f.write("ExtAPI Simulation Results: Total Deformation = 0.042 mm\n")
+            import json
+            if wrapper_code == "pass":
+                return ""
+            if "_mcp_execute_script" in wrapper_code:
+                return json.dumps({
+                    "status": "success",
+                    "output": "ExtAPI Simulation Results: Total Deformation = 0.042 mm\n",
+                })
+            return ""
 
         mock_session.run_python_script.side_effect = mock_run_python_script
         registry.put(PRODUCT, test_key, mock_session)

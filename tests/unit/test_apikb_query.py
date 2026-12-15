@@ -75,11 +75,17 @@ def test_existing_kb_rebuilds_when_a_snapshot_is_added(tmp_path, monkeypatch):
     build_database(force=True)
 
     monkeypatch.setattr(cfg, "SOURCES", {"mechanical": mechanical, "mapdl": mapdl})
+    with pytest.raises(RuntimeError, match="stale"):
+        search("launch_mapdl", product="mapdl", top_k=5)
+    build_database(force=True)
     results = search("launch_mapdl", product="mapdl", top_k=5)
 
     assert len(results) == 1
     assert results[0]["source"]["sdk_version"] == "0.74.1"
     monkeypatch.setitem(cfg.INTERFACES, "mapdl", "PyMAPDL test interface")
+    with pytest.raises(RuntimeError, match="stale"):
+        search("launch_mapdl", product="mapdl", top_k=5)
+    build_database(force=True)
     results = search("launch_mapdl", product="mapdl", top_k=5)
     assert results[0]["interface"] == "PyMAPDL test interface"
     conn = sqlite3.connect(cfg.DB_PATH)

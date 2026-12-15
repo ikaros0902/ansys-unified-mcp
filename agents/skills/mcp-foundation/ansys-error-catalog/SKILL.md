@@ -1,6 +1,6 @@
 ---
 name: ansys-error-catalog
-description: ANSYS 與 IronPython 開發報錯目錄與排障指南。涵蓋 Workbench、Mechanical、SpaceClaim 與 ACT 報錯根因與修復對策。當遇到 ANSYS 執行期錯誤（如 IronPython NameError、StandardError、Scoping 遺失）時使用。觸發關鍵字 (繁中/En): ANSYS報錯, IronPython錯誤, Mechanical排障, ACT除錯。
+description: "ANSYS 與 IronPython 報錯目錄及排障指南，涵蓋 Workbench、Mechanical、SpaceClaim、ACT 錯誤根因（NameError、Scoping 遺失）與修復。"
 ---
 
 # ANSYS 錯誤分類目錄

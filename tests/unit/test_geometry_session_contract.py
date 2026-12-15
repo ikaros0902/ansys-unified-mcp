@@ -261,6 +261,7 @@ def test_safe_delete_does_not_confirm_missing_sdk_body():
 
 
 def test_heatsink_partial_suppress_does_not_claim_success(monkeypatch):
+    import json
     from ansys_unified_mcp.products.geometry import simplify_heatsink as hs
     body = SimpleNamespace(id="body", name="Bolt", parent_component=SimpleNamespace(id="part", name="part"))
     design = SimpleNamespace(id="design", design_id="backend", get_all_bodies=lambda: [body])
@@ -268,10 +269,39 @@ def test_heatsink_partial_suppress_does_not_claim_success(monkeypatch):
     monkeypatch.setattr(hs, "_resolve_heatsink_groups", lambda *args: [[body]])
     monkeypatch.setattr(hs, "_simplify_heatsink_group", lambda *a, **k: {})
     monkeypatch.setattr(hs, "_format_heatsink_result", lambda *args: "done")
+    monkeypatch.setattr(hs, "_suppress_hide_sources", lambda names: (False, "suppress:Bolt"))
     result = hs._geom_simplify_heatsink("Bolt")
-    assert "抑制/隱藏未生效" in result
-    assert "無法以穩定的 component 與 body 身分定位" in result
+    data = json.loads(result)
+    assert data["ok"] is False
+    assert data["source_disposition"] == "not_suppressed"
+    assert "抑制/隱藏未生效" in data["output"]
+    assert "suppress:Bolt" in result
     assert "已抑制+隱藏" not in result
+
+
+def test_mcp_heatsink_default_keep_source_suppresses_via_script(monkeypatch):
+    from ansys_unified_mcp.products.geometry import simplify_heatsink as hs
+    body = SimpleNamespace(id="body", name="Bolt", parent_component=SimpleNamespace(id="part", name="part"))
+    design = SimpleNamespace(id="design", design_id="backend", get_all_bodies=lambda: [body])
+    monkeypatch.setattr(call_dispatch, "_geom_get_design", lambda: design)
+    monkeypatch.setattr(hs, "_resolve_heatsink_groups", lambda *args: [[body]])
+    monkeypatch.setattr(hs, "_simplify_heatsink_group", lambda *a, **k: {})
+    monkeypatch.setattr(hs, "_format_heatsink_result", lambda *args: "done")
+    fake_modeler = SimpleNamespace(
+        run_script_file=lambda *a, **k: ({"ok": "yes", "total_bodies": "2", "matched": "1", "suppressed": "1", "hidden": "1"}, None)
+    )
+    registry.put("geometry", "heatsink-suppress-ok", fake_modeler)
+    async def run():
+        async with Client(mcp) as client:
+            result = await client.call_tool("geometry_simplify_heatsink", {"source": "Bolt"})
+            data = result.structured_content
+            assert data["ok"] is True
+            assert data["source_disposition"] == "suppressed"
+            assert "已抑制+隱藏" in data["output"]
+    try:
+        asyncio.run(run())
+    finally:
+        registry.drop("geometry", "heatsink-suppress-ok")
 
 
 @pytest.mark.parametrize("failure", [False, True])

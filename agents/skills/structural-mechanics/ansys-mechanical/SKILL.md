@@ -1,6 +1,6 @@
 ---
 name: ansys-mechanical
-description: Automate Mechanical structural and thermal analyses with ACT or PyMechanical. Use for model setup, result review, and solver diagnostics.
+description: "Automate Mechanical structural and thermal analyses with ACT or PyMechanical. Use this skill for model setup, contact, and solver diagnostics."
 ---
 
 # ANSYS Mechanical 結構與熱分析主控手冊

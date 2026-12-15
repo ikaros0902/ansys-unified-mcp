@@ -25,7 +25,9 @@ bridge and batch job launcher remain in place as fallback until Phase 1 cleanup.
 
 from __future__ import annotations
 
+import posixpath
 import time
+from pathlib import Path, PurePath
 from typing import Optional
 
 from ansys_unified_mcp.core.script_guard import check_script
@@ -102,6 +104,36 @@ def _check_workbench_source(source: str, context: str) -> str | None:
     if not is_safe:
         return "Error: Script blocked by security guard: " + "; ".join(warnings)
     return None
+
+
+def _validate_relative_name(relative_path: str) -> None:
+    """Reject empty, NUL-containing, absolute, drive-qualified, or escaping relative paths."""
+    if not isinstance(relative_path, str) or not relative_path.strip() or "\x00" in relative_path:
+        raise ValueError("Invalid relative path within Workbench workdir.")
+    normalized_slashes = relative_path.replace("\\", "/")
+    pure = PurePath(relative_path)
+    has_windows_drive = len(relative_path) >= 2 and relative_path[1] == ":" and relative_path[0].isalpha()
+    if (
+        pure.is_absolute()
+        or bool(pure.anchor)
+        or bool(pure.drive)
+        or has_windows_drive
+        or normalized_slashes.startswith("/")
+    ):
+        raise ValueError("Absolute path is not allowed outside Workbench workdir.")
+    normed = posixpath.normpath(normalized_slashes)
+    if normed in (".", "..") or normed.startswith("../"):
+        raise ValueError(f"Path escapes Workbench workdir: {relative_path}")
+
+
+def _resolve_within_workdir(workdir: str | Path, relative_path: str, *, allow_dir: bool = False) -> Path:
+    """Resolve relative_path inside workdir and block directory traversal or symlink escape."""
+    _validate_relative_name(relative_path)
+    root = Path(workdir).resolve()
+    resolved = (root / relative_path).resolve()
+    if not resolved.is_relative_to(root) or (not allow_dir and resolved == root):
+        raise ValueError(f"Path escapes Workbench workdir: {relative_path}")
+    return resolved
 
 
 class WorkbenchController:
@@ -328,6 +360,13 @@ class WorkbenchController:
         timeout: float = DEFAULT_SCRIPT_TIMEOUT,
     ) -> str:
         """Read and check the exact journal before any backend call."""
+        try:
+            _validate_relative_name(script_file_name)
+        except ValueError:
+            return WorkbenchScriptResult(
+                "Error: Script file path must stay within Workbench workdir.",
+                "error",
+            )
         target_key = key if key is not None else registry.current_key(PRODUCT)
         if target_key is None:
             return "Error: Not connected to Workbench."
@@ -339,9 +378,20 @@ class WorkbenchController:
         lease_transferred = False
         try:
             def execute_checked_file():
-                from pathlib import Path
-
-                source = (Path(client.workdir) / script_file_name).read_text(encoding="utf-8-sig")
+                workdir = getattr(client, "workdir", None)
+                if not workdir:
+                    return WorkbenchScriptResult(
+                        "Error: Workbench client workdir is not configured.",
+                        "error",
+                    )
+                try:
+                    script_path = _resolve_within_workdir(workdir, script_file_name)
+                except ValueError:
+                    return WorkbenchScriptResult(
+                        "Error: Script file path must stay within Workbench workdir.",
+                        "error",
+                    )
+                source = script_path.read_text(encoding="utf-8-sig")
                 error = _check_workbench_source(source, context="workbench.run_script_file")
                 if error:
                     return WorkbenchScriptResult(error, "error")
@@ -407,19 +457,49 @@ class WorkbenchController:
             return {"ok": False, "error": "Workbench session is busy." if reason == "busy" else "Not connected to Workbench."}
         try:
             record.instance.upload_file(*file_list)
-            return {"ok": False, "status": "unknown", "error": "The SDK did not confirm file uploads."}
+            return {"ok": True, "uploaded": list(file_list)}
         except Exception:  # noqa: BLE001
             return {"ok": False, "error": "Workbench operation failed."}
         finally:
             record.lock.release()
 
     def download_project_archive(self, archive_name: str, key: Optional[str] = None) -> dict:
-        """Reject archive downloads until the SDK provides a safe no-clobber contract."""
-        return {
-            "ok": False,
-            "status": "unavailable",
-            "error": "Archive download is unavailable: the SDK cannot guarantee no overwrite or confirm completion.",
-        }
+        """Download the current Workbench project as an archive from the server."""
+        try:
+            _validate_relative_name(archive_name)
+            _validate_relative_name(f"{archive_name}.wbpz")
+        except ValueError:
+            return {
+                "ok": False,
+                "error": "Invalid archive name: path must stay within Workbench workdir.",
+            }
+
+        record, reason = registry.acquire_live(PRODUCT, key, probe_fn=self._probe_session)
+        if record is None:
+            return {"ok": False, "error": "Workbench session is busy." if reason == "busy" else "Not connected to Workbench."}
+        try:
+            workdir = getattr(record.instance, "workdir", None)
+            if workdir:
+                try:
+                    _resolve_within_workdir(workdir, archive_name)
+                    _resolve_within_workdir(workdir, f"{archive_name}.wbpz")
+                except ValueError:
+                    return {"ok": False, "error": "Archive path escapes Workbench workdir."}
+            path = record.instance.download_project_archive(archive_name)
+            if path:
+                return {"ok": True, "archive": str(path)}
+            if workdir:
+                try:
+                    candidate = _resolve_within_workdir(workdir, f"{archive_name}.wbpz")
+                except ValueError:
+                    return {"ok": False, "error": "Archive path escapes Workbench workdir."}
+                if candidate.is_file():
+                    return {"ok": True, "archive": str(candidate)}
+            return {"ok": False, "error": "Archive download failed or produced no archive file."}
+        except Exception:  # noqa: BLE001
+            return {"ok": False, "error": "Workbench operation failed."}
+        finally:
+            record.lock.release()
 
     def disconnect(self, key: Optional[str] = None) -> dict:
         """Drop a session from the registry (does not shut the server down)."""

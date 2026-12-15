@@ -8,6 +8,8 @@ from ._geom_shared import (
     _bbox_m,
     _make_box_from_bbox,
     _mm,
+    _source_body_name,
+    _suppress_hide_sources,
     _safe_delete,
 )
 
@@ -763,9 +765,6 @@ def _simplify_heatsink_group(design, bodies, base_name, default_rho, body_densit
             current = {(str(b.parent_component.id), str(b.id)): b for b in synced.get_all_bodies()}
             candidates = [current[(str(t.parent_component.id), str(t.id))] for t in temps
                           if (str(t.parent_component.id), str(t.id)) in current]
-            uncertain.extend(f"{parent}/{body_id}" for parent, body_id in sorted(added | missing))
-            if duplicate:
-                uncertain.append("重複 body occurrence")
         except Exception as exc:
             return [f"component {comp_id}: {exc}"]
         seen = set()
@@ -1125,7 +1124,13 @@ def _geom_simplify_heatsink(source: str, result_name: str = None,
     design_identity = (getattr(design, "id", None), getattr(design, "design_id", None))
     group_keys = [[(getattr(b.parent_component, "id", None), getattr(b, "id", None))
                    for b in group] for group in groups]
+    try:
+        initial_bodies = list(design.get_all_bodies())
+    except Exception:
+        initial_bodies = []
     reports, errors, group_results = [], [], []
+    src_names = []
+    processed_keys = set()
     completed_source_count = 0
     for idx, bodies in enumerate(groups, start=1):
         base = result_name or f"{source}_sim"
@@ -1134,6 +1139,7 @@ def _geom_simplify_heatsink(source: str, result_name: str = None,
         ns = named_selection
         if ns and len(groups) > 1:
             ns = f"{ns}_{idx:02d}"
+        grp_src_names = [n for n in (_source_body_name(b) for b in bodies) if n]
         try:
             if not all(design_identity) or (design.id, design.design_id) != design_identity:
                 raise SourceDeletionUncertain("作用中設計身分不一致或不可用")
@@ -1153,6 +1159,8 @@ def _geom_simplify_heatsink(source: str, result_name: str = None,
                                          diagnose_only=diagnose_only)
             reports.append(_format_heatsink_result(r, material, rho, hole_min_dia_mm))
             group_results.append({"group": idx, "status": "completed", "report": reports[-1]})
+            src_names.extend(grp_src_names)
+            processed_keys.update(keys)
             if not keep_source and not diagnose_only:
                 completed_source_count += len(bodies)
         except (TimeoutError, SourceDeletionUncertain) as exc:
@@ -1171,12 +1179,29 @@ def _geom_simplify_heatsink(source: str, result_name: str = None,
             group_results.append({"group": idx, "status": "failed", "error": error})
 
     head = f"散熱片簡化完成 {len(reports)}/{len(groups)} 組（'{source}'）"
+    disposition = "unchanged"
     if keep_source and not diagnose_only and reports:
-        head += "；⚠ 原始 body 抑制/隱藏未生效"
-        errors.append("無法以穩定的 component 與 body 身分定位來源，已保留原始 body；請手動處理。")
-    disposition = ("not_suppressed" if keep_source and not diagnose_only and reports
-                   else "unchanged" if keep_source or diagnose_only or not reports
-                   else "partially_deleted" if errors else "deleted")
+        other_names = {
+            getattr(b, "name", None)
+            for b in initial_bodies
+            if (getattr(getattr(b, "parent_component", None), "id", None), getattr(b, "id", None)) not in processed_keys
+        }
+        if not src_names or any(name in other_names for name in src_names):
+            head += "；⚠ 原始 body 抑制/隱藏未生效"
+            errors.append("無法以穩定的 component 與 body 身分定位來源，已保留原始 body；請手動處理。")
+            disposition = "not_suppressed"
+        else:
+            sup_ok, hide_detail = _suppress_hide_sources(src_names)
+            if sup_ok:
+                head += f"；已抑制+隱藏 {len(set(src_names))} 種原始 body 名稱"
+                disposition = "suppressed"
+            else:
+                head += "；⚠ 原始 body 抑制/隱藏未生效"
+                if hide_detail:
+                    errors.append(hide_detail)
+                disposition = "not_suppressed"
+    elif not keep_source and not diagnose_only and reports:
+        disposition = "partially_deleted" if errors else "deleted"
     ok = not errors
     return json.dumps({"ok": ok, "completed": len(reports), "failed": len(groups) - len(reports),
                        "total": len(groups), "unattempted": 0, "groups": group_results,

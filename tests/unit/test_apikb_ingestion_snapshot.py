@@ -181,6 +181,7 @@ def test_reused_temp_path_is_not_deleted_after_promotion(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_DIR", tmp_path)
     monkeypatch.setattr(config, "DB_PATH", tmp_path / "test.sqlite")
     monkeypatch.setattr(config, "source_snapshots", lambda: [("mechanical", source)])
+    build.build_database(force=True)
     original_replace = build.os.replace
     reused = []
 
@@ -262,13 +263,13 @@ def test_publication_cannot_overwrite_racing_file(tmp_path, monkeypatch):
     monkeypatch.setattr(config, "DB_DIR", tmp_path)
     monkeypatch.setattr(config, "DB_PATH", target)
     monkeypatch.setattr(config, "source_snapshots", lambda: [("mechanical", source)])
-    original_replace = build.os.replace
+    original_link = build.os.link
 
     def race(src, dst):
         target.write_bytes(b"concurrent user data")
-        return original_replace(src, dst)
+        return original_link(src, dst)
 
-    monkeypatch.setattr(build.os, "replace", race)
+    monkeypatch.setattr(build.os, "link", race)
     with pytest.raises((RuntimeError, FileExistsError)):
         build.build_database(force=True)
     assert target.read_bytes() == b"concurrent user data"

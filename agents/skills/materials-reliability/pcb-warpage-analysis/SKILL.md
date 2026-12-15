@@ -1,6 +1,6 @@
 ---
 name: pcb-warpage-analysis
-description: "PCB多層疊構熱翹曲（Thermal Warpage）統一自動化技能，涵蓋無ODB++整層ROM（Track 1）與有ODB++逐元素Trace Mapping及BGA-shadow Leveling（Track 2）。支援純本機與ANSYS MCP雙環境，強制前置Intake Gate分流、Z軸位移（Uz）後處理、3-2-1靜定支撐與T_REF一致性檢核。觸發關鍵字：PCB熱翹曲, PCB疊構, ODB++, ROM材料計算, Trace Mapping, 3-2-1支承, Leveling。"
+description: "PCB 多層疊構熱翹曲自動化：無 ODB++ ROM (Track 1) 與 ODB++ Trace Mapping/Leveling (Track 2)，含 3-2-1 支承與 Uz/T_REF 檢核。"
 ---
 
 # PCB Multi-Layer Thermal Warpage Analysis Skill

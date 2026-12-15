@@ -1,6 +1,6 @@
 ---
 name: act-extension-development
-description: ANSYS ACT 擴充外掛開發、IronPython 限制、FileSystemWatcher 事件監聽與 Wizard API 自動化技能。當需要開發或除錯 ANSYS ACT 外掛、XML 配置或 IronPython 2.7 腳本、透過 FileSystemWatcher 實裝 Workbench 非同步檔案 IPC 監聽、或程式化調用既有加密之 ACT Wizard (`.wbex`) 時使用。觸發關鍵字 (繁中/En): ACT外掛, ACT開發, FileSystemWatcher, ACT Wizard, IronPython限制。
+description: "ANSYS ACT 擴充外掛開發與除錯：XML 配置、IronPython 2.7 限制、FileSystemWatcher 非同步 IPC 與加密 .wbex Wizard 自動化。"
 ---
 
 # ANSYS ACT 擴充外掛開發主控手冊

@@ -35,10 +35,6 @@ from extract_product_protocol_apis import extract_product_protocol_apis
 
 
 def main():
-    raise RuntimeError(
-        "API KB disk build is temporarily disabled: safe database publication is unavailable. "
-        "No snapshots were extracted or modified."
-    )
     if "--native-pe-exports" in sys.argv:
         written = build_native_export_snapshots()
         from ansys_unified_mcp.analytics.apikb.build import build_database

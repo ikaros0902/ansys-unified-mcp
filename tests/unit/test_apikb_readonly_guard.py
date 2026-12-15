@@ -4,7 +4,6 @@ from pathlib import Path
 import pytest
 
 from ansys_unified_mcp.analytics.apikb import build
-from scripts.api_extraction import extract_all_apis
 
 
 def test_schema_race_never_creates_database(tmp_path, monkeypatch):
@@ -47,13 +46,3 @@ def test_schema_wal_never_creates_sidecars(tmp_path):
     before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
     assert not build._schema_is_current(target)
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
-
-
-@pytest.mark.parametrize('option', ['', '--native-pe-exports', '--rea-metadata'])
-def test_cli_fails_before_extraction(monkeypatch, option):
-    monkeypatch.setattr('sys.argv', ['extract_all_apis.py', option])
-    monkeypatch.setattr(extract_all_apis, 'build_native_export_snapshots', lambda: pytest.fail('write attempted'))
-    monkeypatch.setattr(extract_all_apis, 'build_rea_metadata_snapshots', lambda: pytest.fail('write attempted'))
-    monkeypatch.setattr(extract_all_apis, 'extract_spaceclaim', lambda: pytest.fail('write attempted'))
-    with pytest.raises(RuntimeError, match='disk build.*disabled'):
-        extract_all_apis.main()
