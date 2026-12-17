@@ -112,3 +112,14 @@ def test_unsupported_product_returns_error_envelope(manager):
         result = method("unknown_product")
         assert result["ok"] is False
         assert "不支援" in result["error"]
+
+
+def test_session_registry_extract_port_handles_workbench_hashed_key():
+    """SessionRegistry._extract_port 應支援 'port:sha256_hex' 與 'host:port' 格式。"""
+    from ansys_unified_mcp.core.sessions import SessionRegistry
+
+    assert SessionRegistry._extract_port("9885:abcdef", None) == 9885
+    assert SessionRegistry._extract_port("127.0.0.1:9885", None) == 9885
+    assert SessionRegistry._extract_port("9885", None) == 9885
+    assert SessionRegistry._extract_port("0:abcdef", None) is None
+    assert SessionRegistry._extract_port("70000:abcdef", None) is None

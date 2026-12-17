@@ -15,9 +15,19 @@ Design goals:
 
 from __future__ import annotations
 
+import socket
 import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
+
+
+def probe_tcp_port(host: str, port: int, timeout: float = 1.0) -> bool:
+    """Return True if a TCP connection to ``host:port`` succeeds within ``timeout``."""
+    try:
+        with socket.create_connection((host, int(port)), timeout=timeout):
+            return True
+    except (OSError, ValueError, TypeError):
+        return False
 
 
 @dataclass
@@ -127,17 +137,161 @@ class SessionRegistry:
             record.lock.release()
 
     def cleanup_owned(self) -> list[dict]:
-        """只終止服務自行啟動的實例；失敗記錄留待查核。"""
-        methods = {"mechanical": "exit", "fluent": "exit", "geometry": "close",
-                   "optislang": "dispose", "workbench": "exit"}
+        """只終止服務自行啟動的實例；失敗記錄留待查核，不因部分失敗而拋出例外。"""
+        methods = {
+            "mechanical": "exit",
+            "fluent": "exit",
+            "geometry": "close",
+            "optislang": "dispose",
+            "workbench": "exit",
+            "mapdl": "exit",
+            "dpf": "close",
+            "aedt": "release_desktop",
+            "icepak": "close",
+            "motorcad": "quit",
+            "rocky": "close",
+            "sherlock": "close",
+            "aqwa": "close",
+            "chemkin": "close",
+            "optics": "close",
+            "systems": "close",
+            "granta": "close",
+        }
+        fallback_methods = ("exit", "close", "dispose", "disconnect", "shutdown")
         with self._lock:
             targets = [(scope, key, record) for scope, items in self._sessions.items()
                        for key, record in items.items() if record.owned]
         results = []
         for scope, key, record in targets:
             workspace, _, product = scope.partition("::")
-            results.append(self.close(product, methods[product], key, workspace, expected_record=record))
+            try:
+                method = methods.get(product)
+                if not method or not hasattr(record.instance, method):
+                    resolved = next(
+                        (m for m in fallback_methods if hasattr(record.instance, m)),
+                        None,
+                    )
+                    if resolved is None:
+                        self.drop_if_record(product, key, record, workspace)
+                        results.append({
+                            "ok": True,
+                            "product": product,
+                            "key": key,
+                            "workspace": workspace,
+                            "message": f"No close method on {product} session; dropped.",
+                        })
+                        continue
+                    method = resolved
+                res = self.close(product, method, key, workspace, expected_record=record)
+                res.setdefault("product", product)
+                res.setdefault("key", key)
+                res.setdefault("workspace", workspace)
+                results.append(res)
+            except Exception as exc:
+                results.append({
+                    "ok": False,
+                    "product": product,
+                    "key": key,
+                    "workspace": workspace,
+                    "error": str(exc),
+                })
         return results
+
+    @staticmethod
+    def _extract_port(key: Optional[str], instance: Any) -> Optional[int]:
+        if key:
+            if key.isdigit():
+                port_val = int(key)
+                if 1 <= port_val <= 65535:
+                    return port_val
+            parts = key.split(":")
+            if len(parts) >= 2:
+                for candidate in (parts[1], parts[0]):
+                    if candidate.isdigit():
+                        port_val = int(candidate)
+                        if 1 <= port_val <= 65535:
+                            return port_val
+        for attr in ("_server_port", "_port", "port"):
+            val = getattr(instance, attr, None)
+            if isinstance(val, int) and not isinstance(val, bool) and 1 <= val <= 65535:
+                return val
+        return None
+
+    def probe_health(
+        self,
+        product: str,
+        key: Optional[str] = None,
+        workspace: Optional[str] = None,
+        host: str = "127.0.0.1",
+        port: Optional[int] = None,
+        probe_fn: Any = None,
+        timeout: float = 1.0,
+    ) -> dict:
+        """Probe session health, distinguishing MCP transport liveness from downstream ANSYS port reachability."""
+        with self._lock:
+            resolved_key = key if key is not None else self.current_key(product, workspace)
+            record = self.record(product, resolved_key, workspace)
+
+        resolved_port = port if port is not None else (
+            self._extract_port(resolved_key, record.instance) if record is not None else None
+        )
+
+        if record is None and resolved_port is None:
+            return {
+                "ok": False,
+                "mcp_transport_alive": True,
+                "session_registered": False,
+                "downstream_port_reachable": False,
+                "downstream_status": "not_connected",
+                "product": product,
+                "key": resolved_key,
+                "host": host,
+                "port": None,
+                "details": "MCP transport is alive, but no downstream ANSYS session is registered.",
+            }
+
+        downstream_reachable: Optional[bool] = None
+        if resolved_port is not None:
+            downstream_reachable = probe_tcp_port(host, resolved_port, timeout=timeout)
+
+        if probe_fn is not None and record is not None:
+            try:
+                probe_ok = bool(probe_fn(record.instance))
+            except Exception:
+                probe_ok = False
+            if downstream_reachable is None:
+                downstream_reachable = probe_ok
+            else:
+                downstream_reachable = downstream_reachable and probe_ok
+
+        if downstream_reachable is True:
+            status = "reachable"
+            details = f"MCP transport is alive and downstream {product} endpoint is reachable."
+        elif downstream_reachable is False:
+            status = "unreachable"
+            details = (
+                f"MCP transport is alive, but downstream {product} port "
+                f"{host}:{resolved_port} is unreachable."
+            )
+        else:
+            status = "unknown"
+            details = (
+                f"MCP transport is alive and {product} session is registered, "
+                "but no downstream port or probe_fn was available."
+            )
+
+        return {
+            "ok": downstream_reachable is True,
+            "mcp_transport_alive": True,
+            "session_registered": record is not None,
+            "downstream_port_reachable": downstream_reachable,
+            "downstream_status": status,
+            "product": product,
+            "key": resolved_key,
+            "host": host,
+            "port": resolved_port,
+            "details": details,
+        }
 
     def current_key(self, product: str, workspace: Optional[str] = None) -> Optional[str]:
         scope = self._scope(product, workspace)

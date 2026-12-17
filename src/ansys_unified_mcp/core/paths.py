@@ -13,9 +13,179 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-from typing import Optional
+from typing import Any, Optional, Union
 
 from ansys_unified_mcp.config import config
+
+
+class CAEPathValidationError(ValueError):
+    """Raised when a CAE file or directory path violates solver path rules."""
+
+    def __init__(self, message: str, error_code: str, diagnostics: Optional[dict[str, Any]] = None) -> None:
+        super().__init__(message)
+        self.error_code = error_code
+        self.diagnostics = diagnostics or {}
+
+
+def validate_cae_path(
+    path: Union[str, Path],
+    allow_non_ascii: bool = False,
+    allow_spaces: bool = True,
+) -> dict[str, Any]:
+    """Validate a file or directory path for ANSYS CAE solver compatibility.
+
+    Returns a structured diagnostic dictionary with ``ok``, ``error_code``,
+    ``error``, and ``diagnostics`` fields instead of raising, so callers and
+    MCP tools can inspect or surface exact remediation guidance.
+    """
+    if path is None or not isinstance(path, (str, Path)):
+        return {
+            "ok": False,
+            "path": None if path is None else str(path),
+            "resolved_path": None,
+            "error_code": "EMPTY_PATH",
+            "error": "CAE path must be a non-empty string or Path.",
+            "diagnostics": {
+                "has_non_ascii": False,
+                "non_ascii_chars": [],
+                "has_whitespace": False,
+                "whitespace_positions": [],
+                "allow_non_ascii": allow_non_ascii,
+                "allow_spaces": allow_spaces,
+                "suggestion": "Provide a valid file or directory path.",
+            },
+        }
+
+    path_str = str(path)
+    if not path_str.strip():
+        return {
+            "ok": False,
+            "path": path_str,
+            "resolved_path": None,
+            "error_code": "EMPTY_PATH",
+            "error": "CAE path cannot be empty or whitespace-only.",
+            "diagnostics": {
+                "has_non_ascii": False,
+                "non_ascii_chars": [],
+                "has_whitespace": bool(path_str),
+                "whitespace_positions": [i for i, ch in enumerate(path_str) if ch.isspace()],
+                "allow_non_ascii": allow_non_ascii,
+                "allow_spaces": allow_spaces,
+                "suggestion": "Provide a non-empty ASCII path.",
+            },
+        }
+
+    if "\x00" in path_str:
+        return {
+            "ok": False,
+            "path": path_str,
+            "resolved_path": None,
+            "error_code": "INVALID_CHARS",
+            "error": "CAE path contains null byte characters.",
+            "diagnostics": {
+                "has_non_ascii": any(ord(ch) > 127 for ch in path_str),
+                "non_ascii_chars": [],
+                "has_whitespace": any(ch.isspace() for ch in path_str),
+                "whitespace_positions": [],
+                "allow_non_ascii": allow_non_ascii,
+                "allow_spaces": allow_spaces,
+                "suggestion": "Remove control/null characters from the path.",
+            },
+        }
+
+    non_ascii_chars = list(dict.fromkeys(ch for ch in path_str if ord(ch) > 127))
+    has_non_ascii = len(non_ascii_chars) > 0
+    whitespace_positions = [i for i, ch in enumerate(path_str) if ch.isspace()]
+    has_whitespace = len(whitespace_positions) > 0
+    control_ws = [ch for ch in path_str if ch in ("\t", "\n", "\r", "\v", "\f")]
+    has_leading_or_trailing_ws = path_str != path_str.strip()
+
+    try:
+        resolved = str(Path(path_str).expanduser().resolve(strict=False))
+    except OSError:
+        resolved = path_str
+
+    if ".." in Path(path_str).parts:
+        return {
+            "ok": False,
+            "path": path_str,
+            "resolved_path": resolved,
+            "error_code": "PATH_TRAVERSAL",
+            "error": f"CAE path contains parent directory traversal ('..'): {path_str}",
+            "diagnostics": {
+                "has_non_ascii": has_non_ascii,
+                "non_ascii_chars": non_ascii_chars,
+                "has_whitespace": has_whitespace,
+                "whitespace_positions": whitespace_positions,
+                "allow_non_ascii": allow_non_ascii,
+                "allow_spaces": allow_spaces,
+                "suggestion": "Use an explicit absolute or clean relative path without '..' segments.",
+            },
+        }
+
+    if has_non_ascii and not allow_non_ascii:
+        preview = "".join(non_ascii_chars[:10])
+        return {
+            "ok": False,
+            "path": path_str,
+            "resolved_path": resolved,
+            "error_code": "NON_ASCII_PATH",
+            "error": (
+                f"CAE path contains non-ASCII characters ({preview!r}) which can crash "
+                "ANSYS solvers (MAPDL/Fluent/LS-DYNA/SpaceClaim)."
+            ),
+            "diagnostics": {
+                "has_non_ascii": True,
+                "non_ascii_chars": non_ascii_chars,
+                "has_whitespace": has_whitespace,
+                "whitespace_positions": whitespace_positions,
+                "allow_non_ascii": allow_non_ascii,
+                "allow_spaces": allow_spaces,
+                "suggestion": "Move or copy files to an ASCII-only directory (e.g. C:\\ansys_work\\job1).",
+            },
+        }
+
+    if control_ws or has_leading_or_trailing_ws or (has_whitespace and not allow_spaces):
+        if control_ws:
+            detail = "control whitespace (tab/newline)"
+        elif has_leading_or_trailing_ws:
+            detail = "leading or trailing whitespace"
+        else:
+            detail = "spaces while allow_spaces=False"
+        return {
+            "ok": False,
+            "path": path_str,
+            "resolved_path": resolved,
+            "error_code": "WHITESPACE_PATH",
+            "error": f"CAE path contains disallowed whitespace ({detail}): {path_str!r}",
+            "diagnostics": {
+                "has_non_ascii": has_non_ascii,
+                "non_ascii_chars": non_ascii_chars,
+                "has_whitespace": has_whitespace,
+                "whitespace_positions": whitespace_positions,
+                "has_leading_or_trailing_whitespace": has_leading_or_trailing_ws,
+                "has_control_whitespace": bool(control_ws),
+                "allow_non_ascii": allow_non_ascii,
+                "allow_spaces": allow_spaces,
+                "suggestion": "Use an underscore-separated path without spaces or control whitespace.",
+            },
+        }
+
+    return {
+        "ok": True,
+        "path": path_str,
+        "resolved_path": resolved,
+        "error_code": None,
+        "error": None,
+        "diagnostics": {
+            "has_non_ascii": has_non_ascii,
+            "non_ascii_chars": non_ascii_chars,
+            "has_whitespace": has_whitespace,
+            "whitespace_positions": whitespace_positions,
+            "allow_non_ascii": allow_non_ascii,
+            "allow_spaces": allow_spaces,
+        },
+    }
 
 
 def _env_path(*keys: str) -> Optional[Path]:

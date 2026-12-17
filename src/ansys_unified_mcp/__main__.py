@@ -2,8 +2,11 @@
 # -*- coding: utf-8 -*-
 """Unified ANSYS MCP Server - entry point."""
 
-import sys
+import atexit
 import logging
+import signal
+import sys
+import threading
 from dotenv import load_dotenv
 
 # Configure logging to go to stderr to avoid corrupting stdout JSON-RPC
@@ -98,10 +101,72 @@ if profile in ('all', 'full', 'chemkin', 'reaction'):
 from ansys_unified_mcp.bridges.connection_manager import connection_manager
 
 
+_shutdown_lock = threading.Lock()
+_shutdown_done = False
+
+
+def _cleanup_on_shutdown() -> list[dict]:
+    """Idempotent shutdown hook cleaning up owned ANSYS sessions and Sentinel."""
+    global _shutdown_done
+    with _shutdown_lock:
+        if _shutdown_done:
+            return []
+        _shutdown_done = True
+
+    results: list[dict] = []
+    try:
+        from ansys_unified_mcp.core.sessions import registry
+
+        results = registry.cleanup_owned()
+    except Exception as exc:
+        logger.warning("SessionRegistry.cleanup_owned() failed during shutdown: %s", exc)
+
+    try:
+        from ansys_unified_mcp.core.sentinel.daemon import shutdown_sentinel
+
+        shutdown_sentinel()
+    except Exception as exc:
+        logger.warning("shutdown_sentinel() failed during shutdown: %s", exc)
+
+    return results
+
+
+def _register_shutdown_hooks() -> None:
+    """Register atexit and safe signal handlers for owned session cleanup."""
+    atexit.register(_cleanup_on_shutdown)
+    if threading.current_thread() is not threading.main_thread():
+        return
+
+    sig_names = ["SIGINT", "SIGTERM"]
+    if hasattr(signal, "SIGBREAK"):
+        sig_names.append("SIGBREAK")
+
+    for name in sig_names:
+        sig = getattr(signal, name, None)
+        if sig is None:
+            continue
+        prev_handler = signal.getsignal(sig)
+
+        def _handler(signum, frame, _prev=prev_handler):
+            _cleanup_on_shutdown()
+            if callable(_prev) and _prev not in (signal.SIG_DFL, signal.SIG_IGN):
+                _prev(signum, frame)
+            elif signum == signal.SIGINT:
+                raise KeyboardInterrupt
+            else:
+                sys.exit(0)
+
+        try:
+            signal.signal(sig, _handler)
+        except (ValueError, OSError):
+            pass
+
+
 def main():
     from ansys_unified_mcp.core.stdout_guard import install_stdio_stdout_guard
 
     install_stdio_stdout_guard()
+    _register_shutdown_hooks()
     logger.info("Starting Unified ANSYS MCP Server v2.0...")
     mcp.run(transport='stdio', show_banner=False)
 

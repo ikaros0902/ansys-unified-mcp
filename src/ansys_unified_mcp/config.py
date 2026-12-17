@@ -6,11 +6,16 @@ non-ANSYS tools (e.g. documentation search) usable on machines without ANSYS.
 """
 
 import os
-import winreg
+import sys
 from pathlib import Path
 from dataclasses import dataclass
 from typing import Optional, Dict
 from dotenv import load_dotenv
+
+if sys.platform == "win32":
+    import winreg
+else:
+    winreg = None  # type: ignore[assignment]
 
 # Load project-root .env
 load_dotenv(Path(__file__).resolve().parents[2] / ".env")
@@ -39,6 +44,8 @@ class AnsysConfig:
 
 def _find_ansys_registry() -> Dict[str, str]:
     """Scan the Windows registry for installed ANSYS versions."""
+    if sys.platform != "win32" or winreg is None:
+        return {}
     versions: Dict[str, str] = {}
     # Check HKLM:\SOFTWARE\ANSYS, Inc.\ANSYS\<ver>
     try:

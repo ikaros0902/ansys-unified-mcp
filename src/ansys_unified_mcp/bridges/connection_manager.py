@@ -1,27 +1,61 @@
 import psutil
 import socket
 import logging
+import threading
 import time
 import json
 from pathlib import Path
 from typing import Optional, List, Dict, Any
 
-from ansys_unified_mcp.config import config
-from ansys_unified_mcp.core.paths import resolve_runtime_dir, resolve_shared_registry_dir
-
 logger = logging.getLogger(__name__)
 
 _REPO_ROOT = Path(__file__).resolve().parents[3]
-_SHARED_REGISTRY_DIR = resolve_shared_registry_dir()
-_RUNTIME_REGISTRY_DIR = resolve_runtime_dir() / "queue" / "registry"
 _LEGACY_REGISTRY_DIR = _REPO_ROOT / "workbench_queue" / "registry"
-_DEFAULT_REGISTRY_DIR = _SHARED_REGISTRY_DIR
+_UNSET = object()
+_INITIAL_DEFAULT_REGISTRY_DIR: Optional[Path] = None
+
+
+def get_shared_registry_dir() -> Path:
+    """於執行期延遲解析共享註冊目錄，避免匯入時觸發磁碟建立。"""
+    from ansys_unified_mcp.core.paths import resolve_shared_registry_dir
+
+    return resolve_shared_registry_dir()
+
+
+def get_runtime_registry_dir() -> Path:
+    """於執行期延遲解析本機執行期註冊目錄。"""
+    from ansys_unified_mcp.core.paths import resolve_runtime_dir
+
+    return resolve_runtime_dir() / "queue" / "registry"
+
+
+def _get_default_registry_dir(shared_dir: Path) -> Path:
+    override = globals().get("_DEFAULT_REGISTRY_DIR", _UNSET)
+    if override is not _UNSET and override != _INITIAL_DEFAULT_REGISTRY_DIR:
+        return override
+    return shared_dir
+
+
+def __getattr__(name: str) -> Any:
+    global _INITIAL_DEFAULT_REGISTRY_DIR
+    if name == "_SHARED_REGISTRY_DIR":
+        return get_shared_registry_dir()
+    if name == "_RUNTIME_REGISTRY_DIR":
+        return get_runtime_registry_dir()
+    if name == "_DEFAULT_REGISTRY_DIR":
+        shared = get_shared_registry_dir()
+        if _INITIAL_DEFAULT_REGISTRY_DIR is None:
+            _INITIAL_DEFAULT_REGISTRY_DIR = shared
+        return shared
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 class ConnectionManager:
     """自動連線管理器：負責掃描、探測與附加至正在執行的 ANSYS 實例。"""
-    
+
     def __init__(self):
+        from ansys_unified_mcp.config import config
+
         self.config = config
         
     def _is_port_open(self, port: int, host: str = "127.0.0.1") -> bool:
@@ -236,10 +270,12 @@ class ConnectionManager:
             cleanup_dead = True
         else:
             cleanup_dead = False
-            if _DEFAULT_REGISTRY_DIR != _SHARED_REGISTRY_DIR:
-                candidate_dirs = [_DEFAULT_REGISTRY_DIR]
+            shared_dir = get_shared_registry_dir()
+            default_dir = _get_default_registry_dir(shared_dir)
+            if default_dir != shared_dir:
+                candidate_dirs = [default_dir]
             else:
-                candidate_dirs = [_DEFAULT_REGISTRY_DIR, _RUNTIME_REGISTRY_DIR, _LEGACY_REGISTRY_DIR]
+                candidate_dirs = [default_dir, get_runtime_registry_dir(), _LEGACY_REGISTRY_DIR]
 
         seen_pids = set()
         instances = []
@@ -286,6 +322,42 @@ class ConnectionManager:
 
         return instances
 
-# 全域連線管理器實例
-connection_manager = ConnectionManager()
+_connection_manager_instance: Optional[ConnectionManager] = None
+_connection_manager_lock = threading.Lock()
+
+
+def get_connection_manager() -> ConnectionManager:
+    """延遲取得全域 ConnectionManager 單例，避免匯入模組時即觸發設定與 I/O 初始化。"""
+    global _connection_manager_instance
+    if _connection_manager_instance is None:
+        with _connection_manager_lock:
+            if _connection_manager_instance is None:
+                _connection_manager_instance = ConnectionManager()
+    return _connection_manager_instance
+
+
+class _ConnectionManagerProxy:
+    """向後相容的延遲代理物件，支援 ``isinstance(connection_manager, ConnectionManager)``。"""
+
+    @property
+    def __class__(self) -> type[ConnectionManager]:
+        return ConnectionManager
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(get_connection_manager(), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        setattr(get_connection_manager(), name, value)
+
+    def __delattr__(self, name: str) -> None:
+        delattr(get_connection_manager(), name)
+
+    def __repr__(self) -> str:
+        if _connection_manager_instance is None:
+            return "<LazyConnectionManagerProxy (uninitialized)>"
+        return repr(_connection_manager_instance)
+
+
+# 全域連線管理器延遲代理（保持既有匯入路徑與 isinstance 契約相容）
+connection_manager: ConnectionManager = _ConnectionManagerProxy()  # type: ignore[assignment]
 

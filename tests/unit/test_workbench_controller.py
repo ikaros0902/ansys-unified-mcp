@@ -1099,3 +1099,24 @@ def test_upload_file_and_workbench_tools_block_dotenv_and_restricted_paths(contr
     res_save = workbench_tools.save_project(str(tmp_path / ".env"))
     assert res_save["ok"] is False
     assert res_save["security_block"] == "restricted"
+
+
+def test_build_steady_thermal_journal_valid_python_syntax_with_refresh_and_geom(tmp_path):
+    import ast
+    from ansys_unified_mcp.products.workbench.journal_templates import build_steady_thermal_journal
+
+    geom_line = (
+        "geometry = system.GetContainer(ComponentName='Geometry')\n"
+        f"geometry.SetFile(FilePath={str(tmp_path / 'part.stp')!r})\n"
+    )
+    script = build_steady_thermal_journal(
+        geom_line=geom_line,
+        refresh_model=True,
+        project_file=tmp_path / "proj.wbpj",
+        log_file=tmp_path / "proj.log",
+        marker="DONE",
+    )
+    tree = ast.parse(script)
+    assert tree is not None
+    assert "    model.Refresh()" in script
+    assert "    geometry.SetFile(" in script

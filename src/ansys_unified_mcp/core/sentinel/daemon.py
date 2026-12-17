@@ -35,4 +35,5 @@ def shutdown_sentinel() -> None:
         if _global_queue_instance is not None:
             logger.info("關閉 Sentinel 全域守護服務...")
             _global_queue_instance.watchdog.stop()
+            _global_queue_instance.close()
             _global_queue_instance = None

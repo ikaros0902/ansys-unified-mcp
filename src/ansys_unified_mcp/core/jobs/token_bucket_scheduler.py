@@ -730,6 +730,17 @@ class TokenBucketLicenseScheduler:
     # Introspection
     # -------------------------------------------------------------------------
 
+    def is_backend_configured(self) -> bool:
+        """Return True if mock mode, inventory, or a real license CLI is available."""
+        with self._lock:
+            return bool(
+                self.mock_mode
+                or self.lmutil_path
+                or self.ansyslic_admin_path
+                or self.inventory
+                or self._mock_balances
+            )
+
     def get_available_tokens(self, feature: str) -> int:
         """Get total available unallocated tokens for a feature."""
         total = self.inventory.get(feature.strip().lower(), 0)

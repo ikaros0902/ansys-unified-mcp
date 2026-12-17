@@ -23,11 +23,8 @@ from pathlib import Path
 from typing import Any, Optional
 
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
-from ansys_unified_mcp.config import config
 
 __version__ = "0.2.0"
-
-from ansys_unified_mcp.core.paths import resolve_runtime_dir
 
 SERVER_ROOT = Path(__file__).resolve().parent
 DEFAULT_MCP_HOME = Path.home() / ".ansys-workbench-mcp"
@@ -37,27 +34,113 @@ COMMANDS_DIR = MCP_HOME / "commands"
 RESULTS_DIR = MCP_HOME / "results"
 SCRIPTS_DIR = MCP_HOME / "scripts"
 RUNS_DIR = MCP_HOME / "runs"
-_DEFAULT_RUNTIME = resolve_runtime_dir()
-LOGS_DIR = Path(os.environ.get("LOGS_DIR", MCP_HOME / ".runtime" / "logs" if os.environ.get("ANSYS_WORKBENCH_MCP_HOME") else _DEFAULT_RUNTIME / "logs"))
-WORKBENCH_QUEUE_DIR = Path(os.environ.get("WORKBENCH_QUEUE_DIR", MCP_HOME / ".runtime" / "queue" if os.environ.get("ANSYS_WORKBENCH_MCP_HOME") else _DEFAULT_RUNTIME / "queue"))
 STATUS_FILE = MCP_HOME / "status.json"
 STOP_FILE = MCP_HOME / "stop.flag"
 LOG_FILE = MCP_HOME / "mcp.log"
 BRIDGE_JOURNAL = SERVER_ROOT.parent / "products" / "workbench" / "scripts" / "ansys_workbench_bridge.wbjn"
 
-DEFAULT_RUNWB2 = str(config.workbench_exe)
-DEFAULT_MECHANICAL = str(config.mechanical_exe)
-DEFAULT_MAPDL = str(config.mapdl_exe)
-DEFAULT_FLUENT = str(config.fluent_exe)
-DEFAULT_CFX_SOLVE = str(config.cfx_solve_exe)
-DEFAULT_CFX_PRE = str(config.cfx_pre_exe)
+_INITIAL_LAZY_VALUES: dict[str, Any] = {}
+_EXE_ENV_AND_CONFIG: dict[str, tuple[str, str]] = {
+    "RUNWB2": ("ANSYS_RUNWB2", "workbench_exe"),
+    "MECHANICAL": ("ANSYS_MECHANICAL", "mechanical_exe"),
+    "MAPDL": ("ANSYS_MAPDL", "mapdl_exe"),
+    "FLUENT": ("ANSYS_FLUENT", "fluent_exe"),
+    "CFX_SOLVE": ("ANSYS_CFX_SOLVE", "cfx_solve_exe"),
+    "CFX_PRE": ("ANSYS_CFX_PRE", "cfx_pre_exe"),
+}
 
-RUNWB2 = Path(os.environ.get("ANSYS_RUNWB2", DEFAULT_RUNWB2))
-MECHANICAL = Path(os.environ.get("ANSYS_MECHANICAL", DEFAULT_MECHANICAL))
-MAPDL = Path(os.environ.get("ANSYS_MAPDL", DEFAULT_MAPDL))
-FLUENT = Path(os.environ.get("ANSYS_FLUENT", DEFAULT_FLUENT))
-CFX_SOLVE = Path(os.environ.get("ANSYS_CFX_SOLVE", DEFAULT_CFX_SOLVE))
-CFX_PRE = Path(os.environ.get("ANSYS_CFX_PRE", DEFAULT_CFX_PRE))
+
+def _resolve_exe_path(env_key: str, config_attr: str) -> Path:
+    """Resolve an executable path dynamically from os.environ or active config."""
+    from ansys_unified_mcp.config import config
+
+    default_path = str(getattr(config, config_attr))
+    return Path(os.environ.get(env_key, default_path))
+
+
+def _resolve_dynamic_exe(attr_name: str) -> Path:
+    override = globals().get(attr_name)
+    if isinstance(override, Path) and override != _INITIAL_LAZY_VALUES.get(attr_name):
+        return override
+    env_key, config_attr = _EXE_ENV_AND_CONFIG[attr_name]
+    return _resolve_exe_path(env_key, config_attr)
+
+
+def get_runwb2() -> Path:
+    return _resolve_dynamic_exe("RUNWB2")
+
+
+def get_mechanical() -> Path:
+    return _resolve_dynamic_exe("MECHANICAL")
+
+
+def get_mapdl() -> Path:
+    return _resolve_dynamic_exe("MAPDL")
+
+
+def get_fluent() -> Path:
+    return _resolve_dynamic_exe("FLUENT")
+
+
+def get_cfx_solve() -> Path:
+    return _resolve_dynamic_exe("CFX_SOLVE")
+
+
+def get_cfx_pre() -> Path:
+    return _resolve_dynamic_exe("CFX_PRE")
+
+
+def get_logs_dir() -> Path:
+    override = globals().get("LOGS_DIR")
+    if isinstance(override, Path) and override != _INITIAL_LAZY_VALUES.get("LOGS_DIR"):
+        return override
+    env_logs = os.environ.get("LOGS_DIR")
+    if env_logs:
+        return Path(env_logs)
+    if os.environ.get("ANSYS_WORKBENCH_MCP_HOME"):
+        return MCP_HOME / ".runtime" / "logs"
+    from ansys_unified_mcp.core.paths import resolve_runtime_dir
+
+    return resolve_runtime_dir() / "logs"
+
+
+def get_workbench_queue_dir() -> Path:
+    override = globals().get("WORKBENCH_QUEUE_DIR")
+    if isinstance(override, Path) and override != _INITIAL_LAZY_VALUES.get("WORKBENCH_QUEUE_DIR"):
+        return override
+    env_queue = os.environ.get("WORKBENCH_QUEUE_DIR")
+    if env_queue:
+        return Path(env_queue)
+    if os.environ.get("ANSYS_WORKBENCH_MCP_HOME"):
+        return MCP_HOME / ".runtime" / "queue"
+    from ansys_unified_mcp.core.paths import resolve_runtime_dir
+
+    return resolve_runtime_dir() / "queue"
+
+
+def __getattr__(name: str) -> Any:
+    if name in _EXE_ENV_AND_CONFIG:
+        val = _resolve_dynamic_exe(name)
+        _INITIAL_LAZY_VALUES.setdefault(name, val)
+        return val
+    if name.startswith("DEFAULT_") and name[len("DEFAULT_"):] in _EXE_ENV_AND_CONFIG:
+        from ansys_unified_mcp.config import config
+
+        _, config_attr = _EXE_ENV_AND_CONFIG[name[len("DEFAULT_"):]]
+        return str(getattr(config, config_attr))
+    if name == "LOGS_DIR":
+        val = get_logs_dir()
+        _INITIAL_LAZY_VALUES.setdefault("LOGS_DIR", val)
+        return val
+    if name == "WORKBENCH_QUEUE_DIR":
+        val = get_workbench_queue_dir()
+        _INITIAL_LAZY_VALUES.setdefault("WORKBENCH_QUEUE_DIR", val)
+        return val
+    if name == "_DEFAULT_RUNTIME":
+        from ansys_unified_mcp.core.paths import resolve_runtime_dir
+
+        return resolve_runtime_dir()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 DEFAULT_TIMEOUT = 30.0
 
@@ -142,7 +225,7 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
 
 
 def _ensure_dirs() -> None:
-    for d in (COMMANDS_DIR, RESULTS_DIR, LOGS_DIR, WORKBENCH_QUEUE_DIR):
+    for d in (COMMANDS_DIR, RESULTS_DIR, get_logs_dir(), get_workbench_queue_dir()):
         d.mkdir(parents=True, exist_ok=True)
 
 
@@ -179,7 +262,7 @@ def _run_process(
 
 
 def _workbench_command(journal_path: Path, batch: bool) -> list[str]:
-    args = [str(RUNWB2)]
+    args = [str(get_runwb2())]
     if batch:
         args.append("-B")
     else:
@@ -251,5 +334,24 @@ def _wait_for_log_marker(log_path: Path, marker: str, timeout_seconds: int) -> b
                 pass
         time.sleep(0.5)
     return False
+
+
+# Public aliases for transport/facade consumers (keep _-prefixed originals for compatibility)
+split_extra_args = _split_extra_args
+analysis_key = _analysis_key
+analysis_candidates = _analysis_candidates
+default_project_name = _default_project_name
+read_json = _read_json
+read_json_retry = _read_json_retry
+get_active_project_path = _get_active_project_path
+write_json = _write_json
+ensure_dirs = _ensure_dirs
+as_path = _as_path
+to_json = _json
+run_process = _run_process
+workbench_command = _workbench_command
+read_status = _read_status
+format_bridge_result = _format_bridge_result
+wait_for_log_marker = _wait_for_log_marker
 
 

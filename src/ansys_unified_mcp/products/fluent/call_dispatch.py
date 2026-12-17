@@ -30,7 +30,6 @@ map_mcp_call = None  # type: ignore[assignment]
 get_mapping_report = None  # type: ignore[assignment]
 reset_mapper = None  # type: ignore[assignment]
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("ansys-mcp")
 
 from ansys_unified_mcp.core.sessions import registry

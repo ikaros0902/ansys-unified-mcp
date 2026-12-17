@@ -10,19 +10,20 @@
 from __future__ import annotations
 
 import json
-import re
 import logging
 import os
+import re
 import subprocess
 import threading
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Union
 
 import psutil
 
 from ansys_unified_mcp.core.sentinel.circuit_breaker import BreakerVerdict
+from ansys_unified_mcp.core.sentinel.job_store import SentinelJobStore
 from ansys_unified_mcp.core.sentinel.watchdog import WatchdogDaemon
 from ansys_unified_mcp.core.jobs.manager import JobManager
 from ansys_unified_mcp.core.jobs.models import (
@@ -33,6 +34,13 @@ from ansys_unified_mcp.core.jobs.models import (
     VerdictEnum,
 )
 from ansys_unified_mcp.core.jobs.sandbox import JobSandbox
+from ansys_unified_mcp.core.jobs.token_bucket_scheduler import (
+    FeatureInCooldownError,
+    LicenseAcquisitionTimeoutError,
+    LicenseLease,
+    LicenseUnavailableError,
+    TokenBucketLicenseScheduler,
+)
 
 logger = logging.getLogger("ansys-unified-mcp.sentinel.queue")
 
@@ -68,13 +76,159 @@ class SentinelQueue:
         self,
         job_manager: Optional[JobManager] = None,
         watchdog: Optional[WatchdogDaemon] = None,
+        db_path: Optional[Union[str, Path]] = None,
+        license_scheduler: Optional[TokenBucketLicenseScheduler] = None,
     ) -> None:
         self.job_manager = job_manager or JobManager()
         self.watchdog = watchdog or WatchdogDaemon()
         self.watchdog.start()
+        self.license_scheduler = license_scheduler
+
+        resolved_db_path = (
+            self.job_manager.base_jobs_dir / "queue_state.db"
+            if db_path is None
+            else db_path
+        )
 
         self._jobs: Dict[str, ActiveJobRecord] = {}
         self._lock = threading.Lock()
+        self._job_store = SentinelJobStore(resolved_db_path)
+
+        self._recover_persisted_jobs()
+
+    def close(self) -> None:
+        """Close the SQLite persistence connection cleanly."""
+        self._job_store.close()
+
+    @staticmethod
+    def _is_pid_alive(pid: Optional[int]) -> bool:
+        """Check whether an OS process with ``pid`` is currently alive."""
+        if pid is None or pid <= 0:
+            return False
+        try:
+            if not psutil.pid_exists(pid):
+                return False
+            proc = psutil.Process(pid)
+            return proc.is_running() and proc.status() != psutil.STATUS_ZOMBIE
+        except (psutil.NoSuchProcess, psutil.AccessDenied, psutil.ZombieProcess):
+            return False
+
+    def _db_upsert_job(
+        self,
+        job_id: str,
+        workflow_type: str,
+        tag: str,
+        status: str,
+        sandbox_dir: str,
+        config: Optional[Dict[str, Any]] = None,
+        license_features: Optional[Any] = None,
+        pid: Optional[int] = None,
+        started_at: Optional[str] = None,
+        finished_at: Optional[str] = None,
+        exit_code: Optional[int] = None,
+        abort_reason: Optional[str] = None,
+        error_messages: Optional[List[str]] = None,
+    ) -> None:
+        self._job_store.upsert(
+            job_id=job_id,
+            workflow_type=workflow_type,
+            tag=tag,
+            status=status,
+            sandbox_dir=sandbox_dir,
+            config=config,
+            license_features=license_features,
+            pid=pid,
+            started_at=started_at,
+            finished_at=finished_at,
+            exit_code=exit_code,
+            abort_reason=abort_reason,
+            error_messages=error_messages,
+        )
+
+    def _db_update_fields(self, job_id: str, **fields: Any) -> None:
+        self._job_store.update_fields(job_id, **fields)
+
+    def _db_get_job(self, job_id: str) -> Optional[Dict[str, Any]]:
+        return self._job_store.get_job(job_id)
+
+    def _mark_job_lost(self, job_id: str, reason: str = "server_restarted_or_process_lost") -> None:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        self._db_update_fields(
+            job_id,
+            status=JobStatusEnum.FAILED.value,
+            finished_at=now_iso,
+            abort_reason=reason,
+            error_messages_json=json.dumps([reason], ensure_ascii=False),
+        )
+        try:
+            sandbox = self.job_manager.get_job(job_id)
+            if sandbox:
+                summary = sandbox.get_summary()
+                if summary and summary.status in (JobStatusEnum.QUEUED, JobStatusEnum.RUNNING):
+                    summary.status = JobStatusEnum.FAILED
+                    summary.verdict = VerdictEnum.FAIL
+                    summary.execution.finished_at = now_iso
+                    if reason not in summary.failure_reasons:
+                        summary.failure_reasons.append(reason)
+                    sandbox.save_summary(summary)
+        except Exception as exc:
+            logger.warning("Failed to update summary.json for lost job %s: %s", job_id, exc)
+
+    def _recover_persisted_jobs(self) -> None:
+        """Scan SQLite and disk sandboxes on startup to mark lost/interrupted jobs."""
+        rows = self._job_store.list_jobs(
+            statuses=(JobStatusEnum.QUEUED.value, JobStatusEnum.RUNNING.value)
+        )
+
+        seen_ids = set()
+        for row in rows:
+            job_id = row["job_id"]
+            seen_ids.add(job_id)
+            pid = row["pid"]
+            if not self._is_pid_alive(pid):
+                self._mark_job_lost(job_id)
+
+        # Also inspect disk sandboxes for any unrecorded QUEUED/RUNNING jobs
+        try:
+            for sandbox in self.job_manager.list_jobs():
+                if sandbox.job_id in seen_ids:
+                    continue
+                summary = sandbox.get_summary()
+                if summary and summary.status in (JobStatusEnum.QUEUED, JobStatusEnum.RUNNING):
+                    pid = summary.execution.pid
+                    if self._is_pid_alive(pid):
+                        self._db_upsert_job(
+                            job_id=sandbox.job_id,
+                            workflow_type=sandbox.workflow_type,
+                            tag=sandbox.tag,
+                            status=summary.status.value,
+                            sandbox_dir=str(sandbox.root_dir),
+                            pid=pid,
+                            started_at=summary.execution.started_at,
+                        )
+                    else:
+                        self._db_upsert_job(
+                            job_id=sandbox.job_id,
+                            workflow_type=sandbox.workflow_type,
+                            tag=sandbox.tag,
+                            status=summary.status.value,
+                            sandbox_dir=str(sandbox.root_dir),
+                            pid=pid,
+                            started_at=summary.execution.started_at,
+                        )
+                        self._mark_job_lost(sandbox.job_id)
+        except Exception as exc:
+            logger.debug("Sandbox recovery scan skipped/partial: %s", exc)
+
+    def _resolve_active_scheduler(self) -> Optional[TokenBucketLicenseScheduler]:
+        """Return an active license scheduler, or None when licensing is absent offline."""
+        if self.license_scheduler is not None:
+            return self.license_scheduler
+        default_sched = TokenBucketLicenseScheduler()
+        if default_sched.is_backend_configured():
+            self.license_scheduler = default_sched
+            return default_sched
+        return None
 
     def submit_simulation_job(
         self,
@@ -84,9 +238,25 @@ class SentinelQueue:
         solver_cmd: Optional[List[str]] = None,
         runner_fn: Optional[Callable[[JobSandbox, Dict[str, Any]], None]] = None,
         target_duration: float = 1.0,
+        license_features: Optional[Any] = None,
+        wait_for_license: bool = True,
+        license_wait_timeout: float = 30.0,
+        license_poll_interval: float = 0.5,
     ) -> Dict[str, Any]:
         """立即建立作業沙盒並送入非同步執行隊列，500ms 內返回。"""
         try:
+            resolved_features = license_features if license_features is not None else config.get("license_features")
+            scheduler = self._resolve_active_scheduler() if resolved_features else None
+            if scheduler is not None and resolved_features:
+                if not wait_for_license or license_wait_timeout <= 0:
+                    check = scheduler.preflight_check(resolved_features)
+                    if not check.can_proceed:
+                        return {
+                            "ok": False,
+                            "license_unavailable": True,
+                            "error": f"License unavailable: {check.reason}",
+                        }
+
             # 1. 建立獨立作業沙盒
             solver_name = config.get("solver", "ANSYS")
             sandbox = self.job_manager.create_job(
@@ -103,7 +273,7 @@ class SentinelQueue:
                 json.dumps(config, indent=2, ensure_ascii=False), encoding="utf-8"
             )
 
-            # 3. 註冊活動記錄
+            # 3. 註冊活動記錄與 SQLite 持久化
             record = ActiveJobRecord(
                 job_id=job_id,
                 sandbox=sandbox,
@@ -113,6 +283,16 @@ class SentinelQueue:
 
             with self._lock:
                 self._jobs[job_id] = record
+
+            self._db_upsert_job(
+                job_id=job_id,
+                workflow_type=workflow_type,
+                tag=tag,
+                status=JobStatusEnum.QUEUED.value,
+                sandbox_dir=str(sandbox.root_dir),
+                config=config,
+                license_features=resolved_features,
+            )
 
             # 4. 註冊 Watchdog 守護
             def on_circuit_breaker(triggered_job_id: str, verdict: BreakerVerdict) -> None:
@@ -129,7 +309,15 @@ class SentinelQueue:
             # 5. 非同步背景線程啟動求解
             t = threading.Thread(
                 target=self._run_job_async,
-                args=(record, solver_cmd, runner_fn),
+                args=(
+                    record,
+                    solver_cmd,
+                    runner_fn,
+                    resolved_features,
+                    wait_for_license,
+                    license_wait_timeout,
+                    license_poll_interval,
+                ),
                 name=f"JobRunner-{job_id}",
                 daemon=True,
             )
@@ -177,7 +365,38 @@ class SentinelQueue:
                 "elapsed_seconds": round(elapsed, 2),
             }
 
-        # 2. 若不在活動隊列，嘗試自沙盒讀取歷史成果 summary.json
+        # 2. 若不在活動隊列，先查詢 SQLite 持久化記錄，再回退沙盒 summary.json
+        persisted = self._db_get_job(job_id)
+        if persisted:
+            persisted_status = persisted["status"]
+            pid = persisted.get("pid")
+            if persisted_status in (JobStatusEnum.QUEUED.value, JobStatusEnum.RUNNING.value):
+                if not self._is_pid_alive(pid):
+                    self._mark_job_lost(job_id)
+                    persisted = self._db_get_job(job_id) or persisted
+                    persisted_status = persisted["status"]
+
+            error_msgs = []
+            if persisted.get("error_messages_json"):
+                try:
+                    error_msgs = json.loads(persisted["error_messages_json"])
+                except Exception:
+                    pass
+            return {
+                "ok": True,
+                "job_id": job_id,
+                "status": persisted_status,
+                "pid": pid,
+                "progress_pct": 100.0 if persisted_status in (JobStatusEnum.SOLVED.value, JobStatusEnum.COMPLETED.value) else 0.0,
+                "current_step": "RUNNING_PERSISTED" if persisted_status == JobStatusEnum.RUNNING.value else "FINISHED",
+                "physical_health": {
+                    "failure_reasons": error_msgs,
+                    "abort_reason": persisted.get("abort_reason"),
+                },
+                "elapsed_seconds": 0.0,
+                "persisted": True,
+            }
+
         sandbox = self.job_manager.get_job(job_id)
         if not sandbox:
             return {
@@ -295,13 +514,45 @@ class SentinelQueue:
                 proc_to_kill = None
 
         if not record:
+            persisted = self._db_get_job(job_id)
+            if persisted and persisted.get("pid") and self._is_pid_alive(persisted["pid"]):
+                try:
+                    parent = psutil.Process(persisted["pid"])
+                    children = parent.children(recursive=True)
+                    for child in children:
+                        try:
+                            child.terminate()
+                        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                            pass
+                    parent.terminate()
+                    _, alive = psutil.wait_procs(children + [parent], timeout=2.0)
+                    for p in alive:
+                        try:
+                            p.kill()
+                        except (psutil.NoSuchProcess, psutil.AccessDenied):
+                            pass
+                except (psutil.NoSuchProcess, psutil.AccessDenied) as exc:
+                    logger.warning("Failed to terminate persisted PID %s: %s", persisted.get("pid"), exc)
+
+            if persisted:
+                self._db_update_fields(
+                    job_id,
+                    status=JobStatusEnum.ABORTED.value,
+                    finished_at=datetime.now(timezone.utc).isoformat(),
+                    abort_reason=reason,
+                )
+
             sandbox = self.job_manager.get_job(job_id)
             if sandbox:
-                summary = sandbox.get_summary()
-                if summary and summary.status in (JobStatusEnum.RUNNING, JobStatusEnum.QUEUED):
-                    summary.status = JobStatusEnum.ABORTED
-                    summary.failure_reasons.append(f"作業終止: {reason}")
-                    sandbox.save_summary(summary)
+                try:
+                    summary = sandbox.get_summary()
+                    if summary and summary.status in (JobStatusEnum.RUNNING, JobStatusEnum.QUEUED):
+                        summary.status = JobStatusEnum.ABORTED
+                        summary.execution.finished_at = datetime.now(timezone.utc).isoformat()
+                        summary.failure_reasons.append(f"作業終止: {reason}")
+                        sandbox.save_summary(summary)
+                except Exception as exc:
+                    logger.warning("Failed to update ABORTED summary.json for %s: %s", job_id, exc)
             return {
                 "ok": True,
                 "job_id": job_id,
@@ -316,6 +567,13 @@ class SentinelQueue:
 
         # 取消 Watchdog 守護
         self.watchdog.unregister_job(job_id)
+
+        self._db_update_fields(
+            job_id,
+            status=JobStatusEnum.ABORTED.value,
+            finished_at=datetime.now(timezone.utc).isoformat(),
+            abort_reason=reason,
+        )
 
         # 更新 summary.json
         try:
@@ -394,22 +652,73 @@ class SentinelQueue:
         record: ActiveJobRecord,
         solver_cmd: Optional[List[str]],
         runner_fn: Optional[Callable[[JobSandbox, Dict[str, Any]], None]],
+        license_features: Optional[Any] = None,
+        wait_for_license: bool = True,
+        license_wait_timeout: float = 30.0,
+        license_poll_interval: float = 0.5,
     ) -> None:
         """非同步作業執行器主迴圈。"""
+        lease: Optional[LicenseLease] = None
+        scheduler = self._resolve_active_scheduler() if license_features else None
+        if scheduler is not None and license_features:
+            try:
+                acquired = scheduler.acquire(
+                    license_features,
+                    job_id=record.job_id,
+                    wait=wait_for_license,
+                    timeout=license_wait_timeout,
+                    poll_interval=license_poll_interval,
+                )
+                if isinstance(acquired, LicenseLease):
+                    lease = acquired
+            except (LicenseUnavailableError, LicenseAcquisitionTimeoutError, FeatureInCooldownError) as exc:
+                with self._lock:
+                    if record.status == JobStatusEnum.ABORTED:
+                        return
+                    record.status = JobStatusEnum.FAILED
+                    record.error_messages.append(str(exc))
+                now_iso = datetime.now(timezone.utc).isoformat()
+                self._db_update_fields(
+                    record.job_id,
+                    status=JobStatusEnum.FAILED.value,
+                    finished_at=now_iso,
+                    error_messages_json=json.dumps(record.error_messages, ensure_ascii=False),
+                )
+                summary = record.sandbox.get_summary()
+                if summary:
+                    summary.status = JobStatusEnum.FAILED
+                    summary.verdict = VerdictEnum.FAIL
+                    summary.execution.finished_at = now_iso
+                    summary.failure_reasons.append(str(exc))
+                    record.sandbox.save_summary(summary)
+                self.watchdog.unregister_job(record.job_id)
+                return
+
         with self._lock:
             if record.status == JobStatusEnum.ABORTED:
                 logger.info(f"作業 [{record.job_id}] 已在啟動前被取消 (ABORTED)，終止背景執行。")
+                if lease is not None and scheduler is not None:
+                    scheduler.release(lease, abnormal=False)
                 return
             record.start_time = time.time()
             record.status = JobStatusEnum.RUNNING
+
+        started_iso = datetime.now(timezone.utc).isoformat()
+        self._db_update_fields(
+            record.job_id,
+            status=JobStatusEnum.RUNNING.value,
+            started_at=started_iso,
+        )
 
         summary = record.sandbox.get_summary()
         if summary:
             with self._lock:
                 if record.status == JobStatusEnum.ABORTED:
+                    if lease is not None and scheduler is not None:
+                        scheduler.release(lease, abnormal=False)
                     return
                 summary.status = JobStatusEnum.RUNNING
-                summary.execution.started_at = datetime.now(timezone.utc).isoformat()
+                summary.execution.started_at = started_iso
             record.sandbox.save_summary(summary)
 
         workspace = record.sandbox.workspace_dir
@@ -444,6 +753,7 @@ class SentinelQueue:
                         record.process = proc
                         if summary:
                             summary.execution.pid = proc.pid
+                    self._db_update_fields(record.job_id, pid=proc.pid)
                     if summary:
                         record.sandbox.save_summary(summary)
 
@@ -532,6 +842,12 @@ class SentinelQueue:
             with self._lock:
                 if record.status != JobStatusEnum.ABORTED:
                     record.status = next_status
+                    self._db_update_fields(
+                        record.job_id,
+                        status=next_status.value,
+                        finished_at=datetime.now(timezone.utc).isoformat(),
+                        exit_code=record.exit_code,
+                    )
 
         except Exception as e:
             with self._lock:
@@ -540,6 +856,12 @@ class SentinelQueue:
                 logger.error(f"作業 [{record.job_id}] 運行崩潰: {e}", exc_info=True)
                 record.status = JobStatusEnum.FAILED
                 record.error_messages.append(str(e))
+            self._db_update_fields(
+                record.job_id,
+                status=JobStatusEnum.FAILED.value,
+                finished_at=datetime.now(timezone.utc).isoformat(),
+                error_messages_json=json.dumps(record.error_messages, ensure_ascii=False),
+            )
             final_summary = record.sandbox.get_summary()
             if final_summary:
                 final_summary.status = JobStatusEnum.FAILED
@@ -548,6 +870,8 @@ class SentinelQueue:
                 record.sandbox.save_summary(final_summary)
 
         finally:
+            if lease is not None and scheduler is not None:
+                scheduler.release(lease, abnormal=(record.status == JobStatusEnum.FAILED))
             self.watchdog.unregister_job(record.job_id)
 
     def _handle_watchdog_abort(self, job_id: str, verdict: BreakerVerdict) -> None:
