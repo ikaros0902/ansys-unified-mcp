@@ -8,6 +8,7 @@ Sessions are stored in the shared SessionRegistry keyed by gRPC port or 'default
 
 from __future__ import annotations
 
+import base64
 import logging
 import os
 import tempfile
@@ -17,12 +18,85 @@ from typing import Any, Optional
 
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.products.geometry.session_state import (
-    active_record, construct_modeler, endpoint_key, leased_script, resolve_endpoint_key, serialized_launch,
+    active_record, apply_rpc_timeout, cleanup_late_modeler, construct_modeler, endpoint_key,
+    launch_lock, leased_script, resolve_endpoint_key, serialized_launch,
 )
 
 PRODUCT = "geometry"
 DEFAULT_KEY = "default"
+_ALLOWED_SCRIPT_EXTENSIONS = {".py", ".scscript"}
+_MAX_SCRIPT_SIZE_BYTES = 2 * 1024 * 1024
 logger = logging.getLogger("ansys-unified-mcp.geometry")
+
+
+def _build_script_wrapper(user_code: str, orig_name: str) -> str:
+    """將使用者腳本封裝為可在 IronPython 2.7 / CPython 3 安全回傳 traceback 的純 ASCII 包裝器。"""
+    encoded_code = base64.b64encode(user_code.lstrip("\ufeff").encode("utf-8")).decode("ascii")
+    safe_name = (orig_name or "<mcp_script>").encode("ascii", "backslashreplace").decode("ascii")
+    return (
+        "import base64 as _mcp_base64\n"
+        "import sys as _mcp_sys\n"
+        "import traceback as _mcp_traceback\n"
+        "_mcp_BaseException = BaseException\n"
+        "_mcp_type = type\n"
+        "_mcp_str = str\n"
+        "_mcp_repr = repr\n"
+        "_mcp_isinstance = isinstance\n"
+        "try:\n"
+        "    _mcp_unicode = unicode\n"
+        "except NameError:\n"
+        "    _mcp_unicode = str\n"
+        "_mcp_text_type = _mcp_type(u'')\n"
+        "def _mcp_to_ascii(_val):\n"
+        "    if _val is None:\n"
+        "        return ''\n"
+        "    if _mcp_isinstance(_val, _mcp_text_type):\n"
+        "        _u = _val\n"
+        "    else:\n"
+        "        _u = None\n"
+        "        try:\n"
+        "            _u = _mcp_unicode(_val)\n"
+        "        except Exception:\n"
+        "            try:\n"
+        "                _u = _mcp_str(_val).decode('utf-8', 'replace')\n"
+        "            except Exception:\n"
+        "                _u = None\n"
+        "        if _u is None:\n"
+        "            try:\n"
+        "                _u = _mcp_repr(_val)\n"
+        "            except Exception:\n"
+        "                return '<unprintable>'\n"
+        "    try:\n"
+        "        return _u.encode('ascii', 'backslashreplace').decode('ascii')\n"
+        "    except Exception:\n"
+        "        try:\n"
+        "            return _mcp_repr(_u)\n"
+        "        except Exception:\n"
+        "            return '<unprintable>'\n"
+        "def _mcp_format_failure(_exc, _exc_info):\n"
+        "    _exc_type = _mcp_to_ascii(_mcp_type(_exc).__name__)\n"
+        "    _exc_msg = _mcp_to_ascii(_exc)\n"
+        "    _err = _exc_type + (': ' + _exc_msg if _exc_msg else '')\n"
+        "    try:\n"
+        "        _tb = ''.join(_mcp_traceback.format_exception(*_exc_info))\n"
+        "    except Exception:\n"
+        "        try:\n"
+        "            _tb = ''.join(_mcp_traceback.format_list(_mcp_traceback.extract_tb(_exc_info[2]))) + _err\n"
+        "        except Exception:\n"
+        "            _tb = _err\n"
+        "    return _err, _mcp_to_ascii(_tb)\n"
+        "_mcp_user_code = _mcp_base64.b64decode(" + repr(encoded_code) + ").decode('utf-8')\n"
+        "_mcp_orig_name = " + repr(safe_name) + "\n"
+        "try:\n"
+        "    exec(compile(_mcp_user_code, _mcp_orig_name, 'exec'), globals())\n"
+        "except _mcp_BaseException as _mcp_exc:\n"
+        "    _mcp_err_text, _mcp_tb_text = _mcp_format_failure(_mcp_exc, _mcp_sys.exc_info())\n"
+        "    try:\n"
+        "        result['__mcp_error__'] = _mcp_err_text\n"
+        "        result['__mcp_traceback__'] = _mcp_tb_text\n"
+        "    except Exception:\n"
+        "        result = {'__mcp_error__': _mcp_err_text, '__mcp_traceback__': _mcp_tb_text}\n"
+    )
 
 
 class GeometryController:
@@ -40,8 +114,8 @@ class GeometryController:
         port: Optional[int] = None,
         host: str = "localhost",
         transport_mode: Optional[str] = None,
-        connect_timeout: int = 15,
-        rpc_timeout: int = 180,
+        connect_timeout: Optional[int] = 15,
+        rpc_timeout: Optional[int] = 180,
     ) -> dict:
         """Launch or connect to SpaceClaim/Discovery via PyAnsys Geometry."""
         try:
@@ -64,16 +138,21 @@ class GeometryController:
             return {"ok": False, "error": "ansys-geometry-core not installed."}
 
         try:
-            # 使用 rpc_timeout (預設 180s) 避免複雜幾何操作時被過短的連線逾時截斷
-            options = {"host": host, "timeout": rpc_timeout}
+            # 握手期間僅使用 connect_timeout，避免 wait_until_healthy 卡死；
+            # 註：在 ansys-geometry-core 0.18.4 中，_grpc_health_timeout 僅用於 __init__ 的 wait_until_healthy，
+            # apply_rpc_timeout 不會強制設定 post-connect gRPC stub deadline（連線後長操作逾時依賴外層 _run_geom_long / 執行預算）。
+            raw_connect = 15 if connect_timeout is None else connect_timeout
+            timeout = max(3, min(int(raw_connect), 30))
+            effective_rpc_timeout = 180 if rpc_timeout is None else int(rpc_timeout)
+            options = {"host": host, "timeout": timeout}
             options["port"] = int(port if port is not None else os.environ.get("ANSRV_GEO_PORT", "50051"))
             options["transport_mode"] = transport_mode or "insecure"
-            timeout = max(3, min(int(connect_timeout), 30))
             modeler = construct_modeler(lambda: Modeler(**options), timeout)
+            apply_rpc_timeout(modeler, effective_rpc_timeout)
             try:
                 registry.put(PRODUCT, key, modeler, cache={"endpoint": endpoint_key(host, port, transport_mode)})
             except Exception:
-                modeler.close(close_design=False)
+                cleanup_late_modeler(modeler)
                 raise
             return {"ok": True, "key": key, "port": port, "pid": self._local_pid(host, port), "message": "Connected to Geometry Modeler."}
         except Exception as exc:
@@ -96,14 +175,36 @@ class GeometryController:
         return connection_manager.find_pid_by_port(int(port))
 
     def status(self, key: Optional[str] = None) -> dict:
-        modeler = self._modeler(key)
-        if modeler is None:
-            return {"ok": False, "connected": False, "error": "No active Geometry modeler session."}
+        record = registry.record(PRODUCT, key)
+        launching = launch_lock.locked()
+        snapshot = registry.snapshot().get(PRODUCT, {})
+        current_key = registry.current_key(PRODUCT)
+        keys = registry.keys(PRODUCT)
+        if record is None:
+            payload: dict[str, Any] = {
+                "ok": False,
+                "connected": False,
+                "launching": launching,
+                "launch_in_progress": launching,
+                "keys": keys,
+                "error": (
+                    "Geometry connection/launch is in progress."
+                    if launching
+                    else "No active Geometry modeler session."
+                ),
+            }
+            if snapshot:
+                payload["sessions"] = snapshot
+            return payload
         return {
             "ok": True,
             "connected": True,
-            "current_key": registry.current_key(PRODUCT),
-            "keys": registry.keys(PRODUCT),
+            "busy": record.lock.locked(),
+            "launching": launching,
+            "launch_in_progress": launching,
+            "current_key": current_key,
+            "keys": keys,
+            "sessions": snapshot,
         }
 
     def close(self, key: Optional[str] = None) -> dict:
@@ -159,21 +260,67 @@ class GeometryController:
         """
         modeler = active_record.get().instance
 
-        temp_created = False
-        actual_path = None
         if script_content:
-            tf = tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="utf-8")
-            tf.write(script_content)
-            tf.close()
-            actual_path = tf.name
-            temp_created = True
+            user_code = script_content
+            orig_name = "<mcp_script>"
         elif script_path:
-            actual_path = script_path
-
-        if not actual_path:
+            path_obj = Path(script_path)
+            if path_obj.suffix.lower() not in _ALLOWED_SCRIPT_EXTENSIONS:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"gRPC 腳本執行失敗: 不支援的腳本副檔名 "
+                        f"({path_obj.suffix or '<none>'})，僅允許 .py 或 .scscript。"
+                    ),
+                }
+            if not path_obj.is_file():
+                return {"ok": False, "error": f"gRPC 腳本執行失敗: 找不到腳本檔案: {script_path}"}
+            if path_obj.resolve().suffix.lower() not in _ALLOWED_SCRIPT_EXTENSIONS:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"gRPC 腳本執行失敗: 不支援的腳本副檔名 "
+                        f"({path_obj.resolve().suffix or '<none>'})，僅允許 .py 或 .scscript。"
+                    ),
+                }
+            try:
+                file_size = path_obj.stat().st_size
+            except OSError as exc:
+                return {"ok": False, "error": f"gRPC 腳本執行失敗: 無法讀取腳本檔案資訊: {exc}"}
+            if file_size > _MAX_SCRIPT_SIZE_BYTES:
+                return {
+                    "ok": False,
+                    "error": (
+                        f"gRPC 腳本執行失敗: 腳本檔案過大 ({file_size} bytes > "
+                        f"{_MAX_SCRIPT_SIZE_BYTES} bytes 上限)。"
+                    ),
+                }
+            raw_bytes = path_obj.read_bytes()
+            try:
+                user_code = raw_bytes.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                user_code = raw_bytes.decode("cp950", errors="replace")
+            orig_name = path_obj.name
+        else:
             return {"ok": False, "error": "必須指定 script_content 或 script_path。"}
 
+        from ansys_unified_mcp.core.script_guard import check_script
+
+        is_safe, warnings = check_script(user_code, context="geometry.run_script")
+        if not is_safe:
+            return {
+                "ok": False,
+                "error": "Script blocked by security guard: " + "; ".join(warnings),
+            }
+
+        wrapped_script = _build_script_wrapper(user_code, orig_name)
+        tf = None
+        actual_path = None
         try:
+            tf = tempfile.NamedTemporaryFile("w", suffix=".py", delete=False, encoding="ascii")
+            actual_path = tf.name
+            tf.write(wrapped_script)
+            tf.close()
             res_values, design = modeler.run_script_file(
                 file_path=actual_path,
                 script_args=script_args,
@@ -182,6 +329,17 @@ class GeometryController:
             )
             if import_design and design is not None:
                 active_record.get().cache["design"] = design
+            if isinstance(res_values, dict) and (
+                "__mcp_error__" in res_values or "__mcp_traceback__" in res_values
+            ):
+                err_msg = res_values.pop("__mcp_error__", None) or "Script execution failed."
+                tb_text = res_values.pop("__mcp_traceback__", "")
+                return {
+                    "ok": False,
+                    "error": f"gRPC 腳本執行失敗: {err_msg}",
+                    "traceback": tb_text,
+                    "values": res_values,
+                }
             return {
                 "ok": True,
                 "values": res_values,
@@ -190,7 +348,12 @@ class GeometryController:
         except Exception as exc:
             return {"ok": False, "error": f"gRPC 腳本執行失敗: {exc}"}
         finally:
-            if temp_created and actual_path:
+            if tf is not None:
+                try:
+                    tf.close()
+                except Exception:
+                    pass
+            if actual_path:
                 try:
                     os.remove(actual_path)
                 except OSError:

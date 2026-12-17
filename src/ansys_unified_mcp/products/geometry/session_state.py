@@ -13,6 +13,7 @@ PRODUCT = "geometry"
 active_record = ContextVar("geometry_active_record", default=None)
 launch_lock = Lock()
 _launch_state = local()
+_CLOSE_CLEANUP_TIMEOUT_S = 5.0
 logger = logging.getLogger(__name__)
 
 
@@ -66,6 +67,47 @@ def serialized_launch(fn):
     return wrapped
 
 
+def apply_rpc_timeout(modeler, rpc_timeout):
+    """於握手完成後回寫 client 的 `_grpc_health_timeout` 屬性。
+
+    注意：在 `ansys-geometry-core 0.18.4` 中，`_grpc_health_timeout` 僅用於
+    `GrpcClient.__init__` 呼叫 `wait_until_healthy` 的初始健康檢查階段，並不會強制
+    設定連線後的 gRPC stub deadline（post-connect 長時間操作逾時仍依賴外層
+    `_run_geom_long` 或各呼叫端執行預算控管）。此函式僅供在握手階段使用短
+    `connect_timeout` 後，將該屬性還原為呼叫端設定的 `rpc_timeout`。
+    """
+    if modeler is None or rpc_timeout is None:
+        return modeler
+    grpc_client = getattr(modeler, "_grpc_client", None)
+    if grpc_client is None:
+        grpc_client = getattr(modeler, "client", None)
+    if grpc_client is not None and hasattr(grpc_client, "_grpc_health_timeout"):
+        # ansys-geometry-core 0.18.4 中 _grpc_health_timeout 僅影響 __init__ 的 wait_until_healthy，
+        # 不具 post-connect gRPC stub deadline 效力；連線後長操作逾時由外層 _run_geom_long / 執行預算控制
+        grpc_client._grpc_health_timeout = rpc_timeout
+    return modeler
+
+
+def cleanup_late_modeler(modeler, close_timeout=None):
+    """以有上限的背景執行緒清理遲到的 Modeler，避免 close() 卡死永久鎖住 launch_lock。"""
+    if modeler is None:
+        return
+    timeout = _CLOSE_CLEANUP_TIMEOUT_S if close_timeout is None else close_timeout
+    done = Event()
+
+    def _closer():
+        try:
+            modeler.close(close_design=False)
+        except Exception:
+            logger.exception("逾時連線的 Modeler 清理失敗")
+        finally:
+            done.set()
+
+    Thread(target=_closer, daemon=True, name="geometry-late-close").start()
+    if not done.wait(timeout=timeout):
+        logger.warning("逾時連線的 Modeler close(close_design=False) 超過 %.1fs 未完成，提前釋放 launch_lock", timeout)
+
+
 def construct_modeler(factory, timeout):
     """限制連線等待；逾時後由工作執行緒清理遲到的 Modeler。"""
     result = concurrent.futures.Future()
@@ -83,10 +125,7 @@ def construct_modeler(factory, timeout):
             decision.wait()
             if not accepted[0]:
                 try:
-                    if modeler is not None:
-                        modeler.close(close_design=False)
-                except Exception:
-                    logger.exception("逾時連線的 Modeler 清理失敗")
+                    cleanup_late_modeler(modeler)
                 finally:
                     launch_lock.release()
 

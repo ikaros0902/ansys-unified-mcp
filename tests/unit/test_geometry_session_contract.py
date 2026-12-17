@@ -1143,3 +1143,359 @@ def test_different_hosts_are_not_reused(monkeypatch):
     finally:
         registry.drop("geometry", "first:51235:insecure")
         registry.drop("geometry", "second:51235:insecure")
+
+
+def test_geometry_status_is_non_blocking_when_record_busy_or_launching():
+    import json
+
+    assert not call_dispatch.launch_lock.locked()
+    # 1. Disconnected & idle
+    idle_tool = asyncio.run(tools.geometry_status())
+    assert idle_tool["ok"] is False
+    assert idle_tool["connected"] is False
+    assert idle_tool["launching"] is False
+    assert idle_tool["launch_in_progress"] is False
+
+    # 2. Disconnected while launch_lock is held (launch / stuck cleanup in progress)
+    assert call_dispatch.launch_lock.acquire(blocking=False)
+    try:
+        launching_tool = asyncio.run(tools.geometry_status())
+        launching_direct = json.loads(
+            asyncio.run(call_dispatch.call_tool("geometry_status", {}))[0].text
+        )
+        assert launching_tool["ok"] is False
+        assert launching_tool["connected"] is False
+        assert launching_tool["launching"] is True
+        assert launching_tool["launch_in_progress"] is True
+        assert launching_direct == launching_tool
+    finally:
+        call_dispatch.launch_lock.release()
+
+    # 3. Connected while record.lock is held by an active long-running operation
+    registry.put("geometry", "busy-status", object())
+    record = registry.record("geometry", "busy-status")
+    assert record.lock.acquire(blocking=False)
+    try:
+        busy_status = asyncio.run(tools.geometry_status())
+        assert busy_status["ok"] is True
+        assert busy_status["connected"] is True
+        assert busy_status["busy"] is True
+        assert busy_status["launching"] is False
+        assert busy_status["launch_in_progress"] is False
+        assert busy_status["current_key"] == "busy-status"
+        assert busy_status["keys"] == ["busy-status"]
+        assert registry.record("geometry", "busy-status") is record
+
+        # Also check launch_in_progress=True when launch_lock is simultaneously held
+        assert call_dispatch.launch_lock.acquire(blocking=False)
+        try:
+            both_status = controller.status()
+            assert both_status["ok"] is True
+            assert both_status["busy"] is True
+            assert both_status["launching"] is True
+            assert both_status["launch_in_progress"] is True
+        finally:
+            call_dispatch.launch_lock.release()
+    finally:
+        record.lock.release()
+        registry.drop("geometry", "busy-status")
+
+
+def test_modeler_handshake_uses_connect_timeout_and_applies_rpc_timeout_after(monkeypatch):
+    import ansys.geometry.core
+
+    seen = []
+
+    def make_modeler(**kwargs):
+        seen.append(dict(kwargs))
+        return SimpleNamespace(_grpc_client=SimpleNamespace(_grpc_health_timeout=kwargs["timeout"]))
+
+    monkeypatch.setattr(ansys.geometry.core, "Modeler", make_modeler)
+    monkeypatch.setattr(controller, "_find_pid", lambda port: None)
+    try:
+        res_facade = controller.launch(port=51245, connect_timeout=7, rpc_timeout=240)
+        assert res_facade["ok"] is True
+        assert seen[0]["timeout"] == 7
+        assert registry.get("geometry", "51245")._grpc_client._grpc_health_timeout == 240
+
+        res_native = asyncio.run(
+            call_dispatch.call_tool(
+                "geometry_launch",
+                {"port": 51246, "connect_timeout": 9, "rpc_timeout": 300},
+            )
+        )
+        assert "已連線" in res_native[0].text
+        assert seen[1]["timeout"] == 9
+        assert registry.get("geometry", "51246")._grpc_client._grpc_health_timeout == 300
+    finally:
+        registry.drop("geometry", "51245")
+        registry.drop("geometry", "51246")
+
+
+def test_late_modeler_hung_close_does_not_deadlock_launch_lock(monkeypatch):
+    import ansys.geometry.core
+    from ansys_unified_mcp.products.geometry import session_state
+
+    started = threading.Event()
+    release_connect = threading.Event()
+    release_close = threading.Event()
+
+    def connect(**kwargs):
+        started.set()
+        assert release_connect.wait(5)
+        return SimpleNamespace(close=lambda **kw: release_close.wait(5))
+
+    monkeypatch.setattr(session_state, "_CLOSE_CLEANUP_TIMEOUT_S", 0.05)
+    monkeypatch.setattr(ansys.geometry.core, "Modeler", connect)
+
+    async def run():
+        task = asyncio.create_task(call_dispatch.call_tool("geometry_launch", {"port": 51247}))
+        try:
+            assert await asyncio.to_thread(started.wait, 2)
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+            assert call_dispatch.launch_lock.locked()
+        finally:
+            release_connect.set()
+        for _ in range(100):
+            if not call_dispatch.launch_lock.locked():
+                break
+            await asyncio.sleep(0.02)
+        assert not call_dispatch.launch_lock.locked()
+
+    try:
+        asyncio.run(run())
+    finally:
+        release_connect.set()
+        release_close.set()
+        registry.drop("geometry", "51247")
+
+
+def test_geometry_run_script_forwards_server_traceback_and_ascii_safety(tmp_path):
+    from pathlib import Path
+
+    captured_sources = []
+
+    def fake_run_script_file(file_path, script_args=None, import_design=True, api_version=None):
+        source = Path(file_path).read_text(encoding="utf-8")
+        source.encode("ascii")  # Wrapper file itself must remain pure ASCII
+        captured_sources.append(source)
+        scope = {}
+        exec(compile(source, file_path, "exec"), scope)
+        return scope.get("result", {}), None
+
+    registry.put("geometry", "script-tb", SimpleNamespace(run_script_file=fake_run_script_file))
+    try:
+        # 1. Script content with partial result + non-ASCII exception
+        bad_script = (
+            "# -*- coding: utf-8 -*-\n"
+            "# 中文註解\n"
+            "result = {'partial': 'ok'}\n"
+            "def boom():\n"
+            "    raise ValueError('中文錯誤訊息')\n"
+            "boom()\n"
+        )
+        async def run_mcp():
+            async with Client(mcp) as client:
+                return await client.call_tool(
+                    "geometry_run_script",
+                    {"script_content": bad_script, "import_design": False},
+                )
+
+        mcp_res = asyncio.run(run_mcp()).structured_content
+        assert mcp_res["ok"] is False
+        assert "ValueError" in mcp_res["error"]
+        assert "Traceback" in mcp_res["traceback"]
+        assert "boom" in mcp_res["traceback"]
+        assert mcp_res["values"] == {"partial": "ok"}
+        assert "__mcp_error__" not in mcp_res["values"]
+        assert "__mcp_traceback__" not in mcp_res["values"]
+
+        # 2. Script file path with SyntaxError
+        bad_file = tmp_path / "broken_script.py"
+        bad_file.write_text("def broken(:\n    pass\n", encoding="utf-8")
+        file_res = controller.run_script(script_path=str(bad_file), import_design=False)
+        assert file_res["ok"] is False
+        assert "SyntaxError" in file_res["error"]
+        assert "broken_script.py" in file_res["traceback"]
+        assert "__mcp_error__" not in file_res["values"]
+        assert "__mcp_traceback__" not in file_res["values"]
+    finally:
+        registry.drop("geometry", "script-tb")
+
+
+def test_geometry_run_script_rejects_invalid_extension_and_oversized_file(tmp_path):
+    calls = []
+
+    def fake_run_script_file(**kwargs):
+        calls.append(kwargs)
+        return ({"ext": "ok"}, None)
+
+    registry.put("geometry", "script-validate", SimpleNamespace(run_script_file=fake_run_script_file))
+    try:
+        env_file = tmp_path / ".env"
+        env_file.write_text("API_SECRET=super_secret_token\n", encoding="utf-8")
+        env_res = controller.run_script(script_path=str(env_file), import_design=False)
+        assert env_res["ok"] is False
+        assert "副檔名" in env_res["error"]
+        assert "super_secret_token" not in str(env_res)
+        assert "traceback" not in env_res
+
+        txt_file = tmp_path / "secret.txt"
+        txt_file.write_text("PASSWORD=1234\n", encoding="utf-8")
+        txt_res = controller.run_script(script_path=str(txt_file), import_design=False)
+        assert txt_res["ok"] is False
+        assert "副檔名" in txt_res["error"]
+        assert "PASSWORD" not in str(txt_res)
+
+        oversized = tmp_path / "huge.py"
+        oversized.write_bytes(b"x = 1\n" + b" " * (2 * 1024 * 1024))
+        size_res = controller.run_script(script_path=str(oversized), import_design=False)
+        assert size_res["ok"] is False
+        assert "過大" in size_res["error"]
+        assert calls == []
+
+        sc_file = tmp_path / "macro.ScScript"
+        sc_file.write_text("result = {'ext': 'ok'}", encoding="utf-8")
+        ok_res = controller.run_script(script_path=str(sc_file), import_design=False)
+        assert ok_res["ok"] is True
+        assert ok_res["values"] == {"ext": "ok"}
+        assert len(calls) == 1
+    finally:
+        registry.drop("geometry", "script-validate")
+
+
+def test_geometry_run_script_check_script_warn_and_strict_mode(monkeypatch, tmp_path):
+    calls = []
+    monkeypatch.setattr("ansys_unified_mcp.core.script_guard._AUDIT_LOG_DIR", tmp_path / "audit")
+
+    def fake_run_script_file(**kwargs):
+        calls.append(kwargs)
+        return ({"done": "yes"}, None)
+
+    registry.put("geometry", "script-guard-test", SimpleNamespace(run_script_file=fake_run_script_file))
+    try:
+        # 1. Valid geometry script passes in warn mode
+        monkeypatch.setattr("ansys_unified_mcp.core.script_guard._MODE", "warn")
+        ok_res = controller.run_script(script_content="result = {'done': 'yes'}", import_design=False)
+        assert ok_res["ok"] is True
+        assert len(calls) == 1
+
+        # 2. Strict mode blocks dangerous script_content and script_path before execution
+        monkeypatch.setattr("ansys_unified_mcp.core.script_guard._MODE", "strict")
+        blocked_res = controller.run_script(
+            script_content="import subprocess\nsubprocess.run(['whoami'])",
+            import_design=False,
+        )
+        assert blocked_res["ok"] is False
+        assert "blocked by security guard" in blocked_res["error"]
+        assert "subprocess" in blocked_res["error"]
+
+        bad_py = tmp_path / "evil.py"
+        bad_py.write_text("import shutil\nshutil.rmtree('/tmp')", encoding="utf-8")
+        mcp_blocked = asyncio.run(tools.geometry_run_script(script_path=str(bad_py), import_design=False))
+        assert mcp_blocked["ok"] is False
+        assert "blocked by security guard" in mcp_blocked["error"]
+        assert "shutil" in mcp_blocked["error"]
+        assert len(calls) == 1
+    finally:
+        registry.drop("geometry", "script-guard-test")
+
+
+def test_geometry_run_script_cleans_tempfile_when_write_raises(monkeypatch, tmp_path):
+    from ansys_unified_mcp.products.geometry import facade
+
+    created_paths = []
+    closed_flags = []
+
+    class FailingTempFile:
+        def __init__(self, path):
+            self.name = str(path)
+            path.write_text("", encoding="ascii")
+            created_paths.append(path)
+
+        def write(self, _data):
+            raise OSError("simulated disk full")
+
+        def close(self):
+            closed_flags.append(True)
+
+    monkeypatch.setattr(
+        facade.tempfile,
+        "NamedTemporaryFile",
+        lambda *args, **kwargs: FailingTempFile(tmp_path / "temp_wrapper.py"),
+    )
+    registry.put("geometry", "script-write-fail", SimpleNamespace(run_script_file=lambda **kw: ({}, None)))
+    try:
+        res = controller.run_script(script_content="result = {'x': 1}", import_design=False)
+        assert res["ok"] is False
+        assert "simulated disk full" in res["error"]
+        assert closed_flags == [True]
+        assert len(created_paths) == 1
+        assert not created_paths[0].exists()
+    finally:
+        registry.drop("geometry", "script-write-fail")
+
+
+def test_geometry_launch_handles_explicit_none_timeouts_and_cleanup_on_put_failure(monkeypatch):
+    import ansys.geometry.core
+    from ansys_unified_mcp.products.geometry import facade
+
+    seen = []
+
+    def make_modeler(**kwargs):
+        seen.append(dict(kwargs))
+        return SimpleNamespace(_grpc_client=SimpleNamespace(_grpc_health_timeout=kwargs["timeout"]))
+
+    monkeypatch.setattr(ansys.geometry.core, "Modeler", make_modeler)
+    monkeypatch.setattr(controller, "_find_pid", lambda port: None)
+
+    try:
+        res_native = asyncio.run(
+            call_dispatch.call_tool(
+                "geometry_launch",
+                {"port": 51248, "connect_timeout": None, "rpc_timeout": None},
+            )
+        )
+        assert "已連線" in res_native[0].text
+        assert seen[0]["timeout"] == 15
+        assert registry.get("geometry", "51248")._grpc_client._grpc_health_timeout == 180
+
+        res_facade = controller.launch(port=51249, connect_timeout=None, rpc_timeout=None)
+        assert res_facade["ok"] is True
+        assert seen[1]["timeout"] == 15
+        assert registry.get("geometry", "51249")._grpc_client._grpc_health_timeout == 180
+
+        cleaned = []
+        monkeypatch.setattr(call_dispatch, "cleanup_late_modeler", lambda m: cleaned.append(("native", m)))
+        monkeypatch.setattr(facade, "cleanup_late_modeler", lambda m: cleaned.append(("facade", m)))
+        monkeypatch.setattr(registry, "put", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("put failed")))
+
+        fail_facade = controller.launch(port=51250)
+        assert fail_facade["ok"] is False
+        assert "put failed" in fail_facade["error"]
+
+        fail_native = asyncio.run(call_dispatch.call_tool("geometry_launch", {"port": 51251}))
+        assert "put failed" in fail_native[0].text
+
+        class _ScanConn:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        monkeypatch.setattr(
+            call_dispatch.socket,
+            "create_connection",
+            lambda addr, timeout=None: _ScanConn() if addr[1] == 50051 else (_ for _ in ()).throw(OSError("closed")),
+        )
+        fail_scan = asyncio.run(call_dispatch.call_tool("geometry_launch", {}))
+        assert "未偵測到 SpaceClaim 服務" in fail_scan[0].text
+        assert [tag for tag, _ in cleaned] == ["facade", "native", "native"]
+    finally:
+        for key in ("51248", "51249", "51250", "51251"):
+            registry.drop("geometry", key)

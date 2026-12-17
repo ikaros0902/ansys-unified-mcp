@@ -27,7 +27,7 @@ logger = logging.getLogger("ansys-mcp")
 
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.products.geometry.session_state import (
-    active_record, endpoint_key, launch_lock, resolve_endpoint_key,
+    active_record, apply_rpc_timeout, cleanup_late_modeler, endpoint_key, launch_lock, resolve_endpoint_key,
 )
 
 _active_key = contextvars.ContextVar("geometry_active_key", default=None)
@@ -345,7 +345,12 @@ def _geom_run_script(script_content: str = "", script_path: str = "", import_des
         import_design=import_design,
     )
     if not res.get("ok"):
-        return json.dumps({"ok": False, "error": res.get("error", "腳本執行失敗")}, ensure_ascii=False)
+        payload: dict[str, Any] = {"ok": False, "error": res.get("error", "腳本執行失敗")}
+        if res.get("traceback"):
+            payload["traceback"] = res["traceback"]
+        if res.get("values"):
+            payload["values"] = res["values"]
+        return json.dumps(payload, ensure_ascii=False)
     values = res.get("values")
     val_str = f"\n腳本回傳值 (result): {values}" if values else ""
     return f"✓ 腳本已成功透過 PyAnsys Geometry gRPC 在 SpaceClaim 執行完成。{val_str}"
@@ -1153,10 +1158,15 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
             port = arguments.get("port")
             host = arguments.get("host", "localhost")
             transport_mode = arguments.get("transport_mode", "insecure")
-            # 解耦連線握手逾時 (connect_timeout, 預設 15s) 與 Modeler 全域 RPC 運算逾時 (rpc_timeout, 預設 180s)
-            raw_connect_timeout = int(arguments.get("connect_timeout", 15))
+            # 解耦連線握手逾時 (connect_timeout, 預設 15s) 與初始健康檢查後回寫之 _grpc_health_timeout
+            # (rpc_timeout, 預設 180s；注意 ansys-geometry-core 0.18.4 中 _grpc_health_timeout 僅用於
+            # __init__ 的 wait_until_healthy，不強制設定 post-connect gRPC stub deadline，長操作逾時
+            # 仍依賴外層 _run_geom_long / 執行預算控管)
+            raw_connect_val = arguments.get("connect_timeout")
+            raw_connect_timeout = int(15 if raw_connect_val is None else raw_connect_val)
             connect_timeout = max(3, min(raw_connect_timeout, 30))
-            rpc_timeout = int(arguments.get("rpc_timeout", 180))
+            raw_rpc_val = arguments.get("rpc_timeout")
+            rpc_timeout = int(180 if raw_rpc_val is None else raw_rpc_val)
 
             def _tcp_ping(h, p):
                 try:
@@ -1181,10 +1191,7 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
                         decision.wait()
                         if not accepted[0]:
                             try:
-                                if modeler is not None:
-                                    modeler.close(close_design=False)
-                            except Exception:
-                                logger.exception("逾時連線的 Modeler 清理失敗")
+                                cleanup_late_modeler(modeler)
                             finally:
                                 launch_lock.release()
 
@@ -1208,12 +1215,13 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
             if port is not None:
                 # 指定埠由 SDK 依 transport_mode 建立連線，不先做 insecure gRPC 探測。
                 try:
-                    modeler = await _connect_modeler(host, port, transport_mode, rpc_timeout)
+                    modeler = await _connect_modeler(host, port, transport_mode, connect_timeout)
+                    apply_rpc_timeout(modeler, rpc_timeout)
                     key = resolve_endpoint_key(host, port, transport_mode)
                     try:
                         registry.put("geometry", key, modeler, cache={"endpoint": endpoint_key(host, port, transport_mode)})
                     except Exception:
-                        modeler.close(close_design=False)
+                        cleanup_late_modeler(modeler)
                         raise
                     result = f"已連線 SpaceClaim ({host}:{port})"
                 except Exception as e:
@@ -1238,11 +1246,12 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
                     if not await loop.run_in_executor(None, _tcp_ping, host, scan_port):
                         continue
                     try:
-                        modeler = await _connect_modeler(host, scan_port, transport_mode, rpc_timeout)
+                        modeler = await _connect_modeler(host, scan_port, transport_mode, connect_timeout)
+                        apply_rpc_timeout(modeler, rpc_timeout)
                         try:
                             registry.put("geometry", key, modeler, cache={"endpoint": endpoint_key(host, scan_port, transport_mode)})
                         except Exception:
-                            modeler.close(close_design=False)
+                            cleanup_late_modeler(modeler)
                             raise
                         connected = True
                         result = f"已連線 SpaceClaim ({host}:{scan_port})"
@@ -1504,7 +1513,8 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
                         d.insert_file(path)
                         result = f"已匯入: {path}"
                 elif name == "geometry_status":
-                    result = "Geometry 建模器已連線 (Discovery v242)"
+                    from ansys_unified_mcp.products.geometry import controller
+                    result = json.dumps(controller.status(), ensure_ascii=False)
                 elif name == "geometry_close":
                     active_record.get().instance.close()
                     if not registry.drop_if_record("geometry", _active_key.get(), active_record.get()):
@@ -1524,6 +1534,11 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
 async def call_tool(name: str, arguments: dict[str, Any],
                     progress: Callable[[str], None] | None = None) -> list[TextContent]:
     """固定本次操作的連線；逾時背景工作自行保留並釋放 lease。"""
+    if name == "geometry_status":
+        from ansys_unified_mcp.products.geometry import controller
+        status_key = arguments.get("key") if isinstance(arguments, dict) else None
+        return [TextContent(type="text", text=json.dumps(controller.status(key=status_key), ensure_ascii=False))]
+
     if name == "geometry_launch":
         if not launch_lock.acquire(blocking=False):
             return [TextContent(type="text", text=json.dumps({"ok": False, "error": "Geometry connection is busy."}))]
