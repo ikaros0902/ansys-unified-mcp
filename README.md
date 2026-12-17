@@ -1,6 +1,6 @@
 # ANSYS Unified MCP Server (v3.0)
 
-[![Python 3.10+](https://img.shields.io/badge/python-3.10+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.12+](https://img.shields.io/badge/python-3.12+-blue.svg)](https://www.python.org/downloads/)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-Standard-purple.svg)](https://modelcontextprotocol.io/)
 
@@ -11,7 +11,7 @@
 
 ## 🎯 核心功能與特色
 
-- **多版本 ANSYS 自動偵測與執行期動態切換**：相容 ANSYS 2020 R2 (v202) 至 2025 R2 (v252) 及更高版本。單機安裝多個版本時，AI 可在同一對話中動態切換目標版本。
+- **多版本 ANSYS 自動偵測與執行期動態切換**：相容 ANSYS 2020 R2 (v202) 至 2026 R1 (v261)。單機安裝多個版本時，AI 可在同一對話中動態切換目標版本。
 - **雙軌架構（Dual-Track Architecture）**：
   - **Track 1（商業求解器）**：本機具備授權時，由 PyAnsys 或 ACT 外掛進行完整模擬與後處理。
   - **Track 2（數值基準引擎）**：無特定求解器授權或未安裝該模組時，系統自動啟動內建物理公式與數值積分引擎，以完全同構的 JSON 信封回傳物理指標，杜絕 AI 呼叫崩潰。
@@ -32,19 +32,22 @@ cd ansys-unified-mcp
 ```
 
 ### 步驟 2：執行一鍵部署腳本
-以一般使用者（或系統管理員）身分執行：
+預設執行安全的最小化安裝（不寫入 `ProgramData` 與專案根目錄 `mcp_config.json`）：
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\maintenance\setup.ps1
 ```
-> **腳本自動完成的項目**：
+> **預設安全最小化安裝完成的項目**：
 > 1. 建立 `.venv` 獨立虛擬環境並安裝核心 PyAnsys 套件。
 > 2. 自動掃描本機已安裝的所有 ANSYS 版本（v202 至 v261）。
 > 3. 自動設定 `.env` 環境檔與 `%LOCALAPPDATA%\ansys-unified-mcp` 跨進程佇列。
-> 4. 自動向各版本 `%APPDATA%` 部署 Workbench/Mechanical ACT 外掛。
-> 5. 自動產生連線設定檔 `mcp_config.json` 並執行環境健康檢查。
+> 4. 自動向各版本 `%APPDATA%` 部署 Workbench/Mechanical ACT 外掛並執行環境健康檢查。
+>
+> **選用旗標（Opt-in Switches）**：
+> - `-GenerateMcpConfig`：在專案根目錄產生 `mcp_config.json` 範本。
+> - `-ConfigureSpaceClaimAddin`：將 SpaceClaim 自動 gRPC 外掛清單寫入 `%ProgramData%\SpaceClaim\AddIns`（需以**系統管理員身分 (Administrator)** 執行 PowerShell）。
 
 ### 步驟 3：掛載至您的 AI 客戶端
-安裝完成後，複製自動產生的 `mcp_config.json` 內容至您的 AI 設定檔：
+若已傳入 `-GenerateMcpConfig` 產生 `mcp_config.json`，可複製其內容（或依 [DEPLOYMENT_SOP.md](docs/deployment/DEPLOYMENT_SOP.md) 範本）至您的 AI 設定檔：
 - **Claude Desktop**：`%APPDATA%\Claude\claude_desktop_config.json`
 - **Antigravity (Google AGY)**：`%USERPROFILE%\.gemini\config\mcp_config.json`
 - **Cursor**：設定中的 `Features` -> `MCP Servers`

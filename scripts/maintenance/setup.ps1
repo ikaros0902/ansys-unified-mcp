@@ -86,9 +86,15 @@ if ($OfflineWheelDir) {
         if ($LASTEXITCODE -ne 0) {
             Write-Host "uv offline install failed; falling back to pip --no-index..." -ForegroundColor Yellow
             & $pipExe install --no-index --find-links $resolvedWheelDir --no-build-isolation -e $installTarget
+            if ($LASTEXITCODE -ne 0) {
+                throw "pip offline install failed with exit code $LASTEXITCODE"
+            }
         }
     } else {
         & $pipExe install --no-index --find-links $resolvedWheelDir --no-build-isolation -e $installTarget
+        if ($LASTEXITCODE -ne 0) {
+            throw "pip offline install failed with exit code $LASTEXITCODE"
+        }
     }
 } elseif ($uvCmd) {
     Write-Host "Installing dependencies via uv sync (Profile: $InstallProfile, Offline=$Offline)..." -ForegroundColor Cyan
@@ -117,13 +123,18 @@ if ($OfflineWheelDir) {
     & $pythonVenvExe -m pip install --upgrade pip setuptools wheel
     if ($InstallProfile -eq "minimal") {
         & $pipExe install -e $RepoRoot
+        if ($LASTEXITCODE -ne 0) {
+            throw "pip install failed with exit code $LASTEXITCODE"
+        }
     } else {
-        try {
-            Write-Host "Installing package with extra [$InstallProfile]..."
-            & $pipExe install -e $installTarget
-        } catch {
-            Write-Host "Warning: Optional profile '$InstallProfile' failed. Falling back to base install..." -ForegroundColor Yellow
+        Write-Host "Installing package with extra [$InstallProfile]..."
+        & $pipExe install -e $installTarget
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "Warning: Optional profile '$InstallProfile' failed (exit code $LASTEXITCODE). Falling back to base install..." -ForegroundColor Yellow
             & $pipExe install -e $RepoRoot
+            if ($LASTEXITCODE -ne 0) {
+                throw "pip base install fallback failed with exit code $LASTEXITCODE"
+            }
         }
     }
 }
@@ -221,15 +232,23 @@ if (-Not (Test-Path $sharedQueueRoot)) {
     New-Item -ItemType Directory -Force -Path (Join-Path $sharedQueueRoot "registry") | Out-Null
 }
 
+$utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 if (-Not (Test-Path $envFile)) {
     $envExample = Join-Path $RepoRoot ".env.example"
     if (Test-Path $envExample) {
-        $envContent = Get-Content $envExample -Raw
+        $envContent = Get-Content $envExample -Raw -Encoding UTF8
         $envContent = $envContent -replace "<YOUR_ANSYS_VERSION_HERE>", $primaryVersion
         $envContent = $envContent -replace "WORKBENCH_MCP_ROOT=.*", "WORKBENCH_MCP_ROOT=$RepoRoot"
         $envContent = $envContent -replace "WORKBENCH_MCP_QUEUE_ROOT=.*", "WORKBENCH_MCP_QUEUE_ROOT=$sharedQueueRoot"
-        Set-Content -Path $envFile -Value $envContent -Encoding UTF8
-        Write-Host "Created .env configuration with ANSYS_VERSION=v$primaryVersion" -ForegroundColor Green
+        [System.IO.File]::WriteAllText($envFile, $envContent, $utf8NoBom)
+        Write-Host "Created .env configuration with ANSYS_VERSION=$primaryVersion" -ForegroundColor Green
+    }
+} else {
+    $existingEnv = Get-Content $envFile -Raw -Encoding UTF8
+    if ($existingEnv -and $existingEnv.Contains("<YOUR_ANSYS_VERSION_HERE>")) {
+        $updatedEnv = $existingEnv -replace "<YOUR_ANSYS_VERSION_HERE>", $primaryVersion
+        [System.IO.File]::WriteAllText($envFile, $updatedEnv, $utf8NoBom)
+        Write-Host "Updated .env placeholder <YOUR_ANSYS_VERSION_HERE> to $primaryVersion" -ForegroundColor Green
     }
 }
 
@@ -259,45 +278,51 @@ foreach ($ver in $ansysVersions) {
 if (-Not $ConfigureSpaceClaimAddin) {
     Write-Host "[6/7] Skipping SpaceClaim ProgramData AddIn write (pass -ConfigureSpaceClaimAddin to enable)." -ForegroundColor DarkGray
 } else {
-    Write-Host "[6/7] Configuring SpaceClaim Auto gRPC Startup..."
-    $scAddinsPath = "$env:ProgramData\SpaceClaim\AddIns"
-    if (-Not (Test-Path $scAddinsPath)) {
-        New-Item -ItemType Directory -Force -Path $scAddinsPath | Out-Null
-    }
-
-    $installRoot = $null
-    $awpRootVar = "AWP_ROOT$primaryVersion"
-    $awpRootValue = [Environment]::GetEnvironmentVariable($awpRootVar, "Machine")
-    if ($awpRootValue -and (Test-Path $awpRootValue)) {
-        $installRoot = $awpRootValue
+    $currentPrincipal = New-Object Security.Principal.WindowsPrincipal([Security.Principal.WindowsIdentity]::GetCurrent())
+    $isAdmin = $currentPrincipal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-Not $isAdmin) {
+        Write-Host "[6/7] WARNING: -ConfigureSpaceClaimAddin requires Administrator privileges to write to $env:ProgramData\SpaceClaim\AddIns." -ForegroundColor Yellow
+        Write-Host "       Re-run PowerShell as Administrator with -ConfigureSpaceClaimAddin, or manually copy ApiServerAddIn.Manifest.xml to ProgramData." -ForegroundColor Yellow
     } else {
-        $regKey = "HKLM:\SOFTWARE\ANSYS, Inc.\ANSYS\$primaryVersion"
-        if (Test-Path $regKey) {
-            $regInstallDir = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).InstallDir
-            if ($regInstallDir -and (Test-Path $regInstallDir)) {
-                $installRoot = $regInstallDir
-            }
+        Write-Host "[6/7] Configuring SpaceClaim Auto gRPC Startup..."
+        $scAddinsPath = "$env:ProgramData\SpaceClaim\AddIns"
+        if (-Not (Test-Path $scAddinsPath)) {
+            New-Item -ItemType Directory -Force -Path $scAddinsPath | Out-Null
         }
-    }
-    if (-Not $installRoot) {
-        foreach ($base in @("C:\Program Files\ANSYS Inc", "D:\ANSYS Inc", "E:\ANSYS Inc")) {
-            $candidate = Join-Path $base "v$primaryVersion"
-            if (Test-Path $candidate) {
-                $installRoot = $candidate
-                break
-            }
-        }
-    }
 
-    if (-Not $installRoot) {
-        Write-Host "WARNING: Could not resolve ANSYS v$primaryVersion install root. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
-    } else {
-        $assemblyPath = Join-Path $installRoot "Addins\ApiServer\Presentation.ApiServerAddIn.dll"
-        if (-Not (Test-Path $assemblyPath)) {
-            Write-Host "WARNING: ApiServer DLL not found at $assemblyPath. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
+        $installRoot = $null
+        $awpRootVar = "AWP_ROOT$primaryVersion"
+        $awpRootValue = [Environment]::GetEnvironmentVariable($awpRootVar, "Machine")
+        if ($awpRootValue -and (Test-Path $awpRootValue)) {
+            $installRoot = $awpRootValue
         } else {
-            $manifestPath = Join-Path $scAddinsPath "ApiServerAddIn.Manifest.xml"
-            $manifestContent = @"
+            $regKey = "HKLM:\SOFTWARE\ANSYS, Inc.\ANSYS\$primaryVersion"
+            if (Test-Path $regKey) {
+                $regInstallDir = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).InstallDir
+                if ($regInstallDir -and (Test-Path $regInstallDir)) {
+                    $installRoot = $regInstallDir
+                }
+            }
+        }
+        if (-Not $installRoot) {
+            foreach ($base in @("C:\Program Files\ANSYS Inc", "D:\ANSYS Inc", "E:\ANSYS Inc")) {
+                $candidate = Join-Path $base "v$primaryVersion"
+                if (Test-Path $candidate) {
+                    $installRoot = $candidate
+                    break
+                }
+            }
+        }
+
+        if (-Not $installRoot) {
+            Write-Host "WARNING: Could not resolve ANSYS v$primaryVersion install root. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
+        } else {
+            $assemblyPath = Join-Path $installRoot "Addins\ApiServer\Presentation.ApiServerAddIn.dll"
+            if (-Not (Test-Path $assemblyPath)) {
+                Write-Host "WARNING: ApiServer DLL not found at $assemblyPath. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
+            } else {
+                $manifestPath = Join-Path $scAddinsPath "ApiServerAddIn.Manifest.xml"
+                $manifestContent = @"
 <?xml version="1.0" encoding="utf-8" ?>
 <!-- Auto-configured by ANSYS Unified MCP Server Setup for v$primaryVersion -->
 <AddIns>
@@ -308,8 +333,9 @@ if (-Not $ConfigureSpaceClaimAddin) {
          host="SameAppDomain"/>
 </AddIns>
 "@
-            Set-Content -Path $manifestPath -Value $manifestContent -Encoding UTF8
-            Write-Host "Configured SpaceClaim auto gRPC (v$primaryVersion) at: $manifestPath" -ForegroundColor Green
+                Set-Content -Path $manifestPath -Value $manifestContent -Encoding UTF8
+                Write-Host "Configured SpaceClaim auto gRPC (v$primaryVersion) at: $manifestPath" -ForegroundColor Green
+            }
         }
     }
 }

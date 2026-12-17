@@ -12,6 +12,30 @@ from ansys_unified_mcp.analytics.apikb import validate as kb_validate
 from ansys_unified_mcp.analytics.apikb import federated_query as fed_query
 
 
+_APIKB_UNAVAILABLE_HINT = (
+    "Run scripts/api_extraction/extract_all_apis.py or build API KB first."
+)
+
+
+def _apikb_call(fn, /, *args, **kwargs):
+    """Execute an API KB backend call, degrading gracefully when local DB is absent."""
+    try:
+        return fn(*args, **kwargs), None
+    except (FileNotFoundError, RuntimeError) as exc:
+        if isinstance(exc, RuntimeError):
+            msg = str(exc).lower()
+            if "stale" in msg and "preserved" in msg:
+                raise
+        return None, _envelope(
+            {
+                "ok": False,
+                "status": "unavailable",
+                "error": str(exc),
+                "hint": _APIKB_UNAVAILABLE_HINT,
+            }
+        )
+
+
 @mcp.tool(
     annotations={
         "readOnlyHint": True,
@@ -29,7 +53,15 @@ def api_search(query: str, product: str = "", kind: str = "", top_k: int = 8) ->
         kind: Optional symbol kind: "class", "method", "property", "enum", or "keyword".
         top_k: Maximum number of results to return. Default is 8.
     """
-    results = kb_query.search(query=query, product=product or None, kind=kind or None, top_k=top_k)
+    results, err = _apikb_call(
+        kb_query.search,
+        query=query,
+        product=product or None,
+        kind=kind or None,
+        top_k=top_k,
+    )
+    if err is not None:
+        return err
     return _envelope(
         {"query": query, "product": product or "all", "count": len(results), "results": results}
     )
@@ -62,7 +94,8 @@ def api_get(
         interface: Optional source interface name for selecting a specific snapshot.
     """
     include_tuple = tuple(item.strip() for item in include.split(",") if item.strip())
-    detail = kb_query.get(
+    detail, err = _apikb_call(
+        kb_query.get,
         fqname=fqname,
         include=include_tuple,
         limit=limit,
@@ -70,6 +103,8 @@ def api_get(
         release=release,
         interface=interface,
     )
+    if err is not None:
+        return err
     if not detail:
         return _envelope(
             {"found": False, "error": f"Symbol '{fqname}' not found in API Knowledge Base."}
@@ -103,9 +138,15 @@ def api_path(from_type: str, to_type: str, product: str = "", max_depth: int = 4
         product: Optional product filter.
         max_depth: Maximum navigation depth (default: 4).
     """
-    paths = kb_query.path(
-        from_type=from_type, to_type=to_type, product=product or None, max_depth=max_depth
+    paths, err = _apikb_call(
+        kb_query.path,
+        from_type=from_type,
+        to_type=to_type,
+        product=product or None,
+        max_depth=max_depth,
     )
+    if err is not None:
+        return err
     return _envelope({"from": from_type, "to": to_type, "paths_count": len(paths), "paths": paths})
 
 
@@ -128,9 +169,15 @@ def api_validate_script(
         release: Optional exact product release filter (e.g. "v251", "v261").
         interface: Optional specific source interface filter.
     """
-    report = kb_validate.validate_script(
-        code=code, product=product, release=release or None, interface=interface or None
+    report, err = _apikb_call(
+        kb_validate.validate_script,
+        code=code,
+        product=product,
+        release=release or None,
+        interface=interface or None,
     )
+    if err is not None:
+        return err
     return _envelope(report)
 
 
@@ -243,13 +290,16 @@ def api_federated_path(
         max_hops: Maximum traversal depth between 1 and 8 hops (default: 8).
         limit: Maximum number of paths to return (default: 10).
     """
-    paths = fed_query.query_api_path(
+    paths, err = _apikb_call(
+        fed_query.query_api_path,
         from_uid=from_uid,
         to_uid=to_uid,
         path_semantics=path_semantics or None,
         max_hops=max_hops,
         limit=limit,
     )
+    if err is not None:
+        return err
     return _envelope(
         {
             "from_uid": from_uid,
@@ -285,13 +335,16 @@ def api_federated_search(
         level: Progressive card level: "L0" (~50 tokens summary), "L1" (~250 tokens signature), or "ALL".
         top_k: Maximum number of symbols to return (default: 10).
     """
-    hits = fed_query.search_symbols_federated(
+    hits, err = _apikb_call(
+        fed_query.search_symbols_federated,
         query=query,
         domain=domain or None,
         kind=kind or None,
         level=level,
         top_k=top_k,
     )
+    if err is not None:
+        return err
     return _envelope(
         {
             "query": query,
@@ -325,12 +378,15 @@ def api_cross_bridge(
         target_domain: Target physics domain name or ID.
         variable_name: Interface variable name filter (e.g. "Force", "HeatFlux", "Displacement").
     """
-    bridges = fed_query.query_cross_domain_bridge(
+    bridges, err = _apikb_call(
+        fed_query.query_cross_domain_bridge,
         coupling_type=coupling_type or None,
         source_domain=source_domain or None,
         target_domain=target_domain or None,
         variable_name=variable_name or None,
     )
+    if err is not None:
+        return err
     return _envelope(
         {
             "coupling_type": coupling_type or "all",

@@ -17,6 +17,28 @@ from ansys_unified_mcp.analytics.docsearch import index as docs_index
 from ansys_unified_mcp.analytics.docsearch.config import REPO_ROOT
 
 
+_DOCS_UNAVAILABLE_HINT = "Set ANSYS_DOCS_ROOT or build docs index first."
+
+
+def _docs_unavailable(exc_or_msg: Exception | str) -> dict:
+    return _envelope(
+        {
+            "ok": False,
+            "status": "unavailable",
+            "error": str(exc_or_msg),
+            "hint": _DOCS_UNAVAILABLE_HINT,
+        }
+    )
+
+
+def _run_docs_op(fn, /, *args, **kwargs) -> dict:
+    """Execute a docs_index operation and degrade gracefully when local docs are absent."""
+    try:
+        return _envelope(fn(*args, **kwargs))
+    except (FileNotFoundError, RuntimeError) as exc:
+        return _docs_unavailable(exc)
+
+
 @mcp.tool(
     annotations={
         "readOnlyHint": True,
@@ -44,15 +66,14 @@ def list_ansys_docs(
         summary_only: When True and no filters are provided, returns product aggregate counts.
     """
     safe_limit = max(1, min(limit, 200))
-    return _envelope(
-        docs_index.list_docs(
-            product=product or "",
-            category=category or "",
-            query=query or "",
-            limit=safe_limit,
-            offset=offset,
-            summary_only=summary_only,
-        )
+    return _run_docs_op(
+        docs_index.list_docs,
+        product=product or "",
+        category=category or "",
+        query=query or "",
+        limit=safe_limit,
+        offset=offset,
+        summary_only=summary_only,
     )
 
 
@@ -86,17 +107,16 @@ def search_ansys_docs(
         top_k: Maximum number of results to return.
         scope: "api" (default) searches only API reference docs; "all" searches every indexed doc.
     """
-    return _envelope(
-        docs_index.search(
-            query,
-            doc=doc or None,
-            top_k=top_k,
-            scope=scope,
-            product=product or None,
-            release=release or None,
-            category=category or None,
-            sdk_version=sdk_version or None,
-        )
+    return _run_docs_op(
+        docs_index.search,
+        query,
+        doc=doc or None,
+        top_k=top_k,
+        scope=scope,
+        product=product or None,
+        release=release or None,
+        category=category or None,
+        sdk_version=sdk_version or None,
     )
 
 
@@ -116,7 +136,7 @@ def get_ansys_doc_chunk(doc: str, chunk_id: int, context: int = 0) -> dict:
         chunk_id: The chunk_id from a search result.
         context: Number of neighbouring chunks to include on each side (0 = just this chunk).
     """
-    return _envelope(docs_index.get_chunk(doc, chunk_id, context=context))
+    return _run_docs_op(docs_index.get_chunk, doc, chunk_id, context=context)
 
 
 @mcp.tool(
@@ -129,7 +149,7 @@ def get_ansys_doc_chunk(doc: str, chunk_id: int, context: int = 0) -> dict:
 )
 def rebuild_ansys_docs_index() -> dict:
     """Rebuild the FTS5 index from curated documents, the product catalog, and extra roots."""
-    return _envelope(docs_index.build_index())
+    return _run_docs_op(docs_index.build_index)
 
 
 @mcp.tool(
@@ -149,7 +169,7 @@ def ans_get_knowledge_dictionary(product: str = "", topic: str = "") -> dict:
     """
     kd_root = REPO_ROOT / "docs" / "knowledge_dictionary"
     if not kd_root.is_dir():
-        return _envelope({"ok": False, "error": "Knowledge dictionary directory not found."})
+        return _docs_unavailable("Knowledge dictionary directory not found.")
 
     # If no product specified, return index of available dictionaries
     if not product:

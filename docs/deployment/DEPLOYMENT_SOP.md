@@ -12,7 +12,7 @@
 | :--- | :--- | :--- |
 | **作業系統** | Windows 10 / 11 64-bit 或 Windows Server | 結構/幾何核心需調用 Windows 本機求解器介面。 |
 | **Python** | **Python >= 3.12 (64-bit)** | 以 `pyproject.toml` 為準；建議使用 `uv` 管理獨立 `.venv`。 |
-| **ANSYS 軟體** | **ANSYS 2020 R2 (v202) ~ 2025 R1 (v251)** | 支援 Workbench, Mechanical, Fluent, SpaceClaim, optiSLang 等核心模組。 |
+| **ANSYS 軟體** | **ANSYS 2020 R2 (v202) ~ 2026 R1 (v261)** | 支援 Workbench, Mechanical, Fluent, SpaceClaim, optiSLang 等核心模組。 |
 | **授權 (License)** | 具備對應 ANSYS 求解器有效 License | 需確認本機能正常開啟 ANSYS GUI。 |
 | **版本控管** | Git for Windows | 用於拉取與同步倉庫代碼。 |
 | **AI 客戶端** | 支援 MCP 的工具 | 如 Antigravity, Claude Desktop, Cursor, Windsurf, VSCode 等。 |

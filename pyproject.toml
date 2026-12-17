@@ -73,6 +73,11 @@ dev = ["pytest", "ruff"]
 [project.scripts]
 ansys-unified-mcp = "ansys_unified_mcp.__main__:main"
 
+[tool.uv]
+# lasso-python==1.5.2.post1 依賴已棄用的 PyPI 套件 sklearn==0.0.post12（sdist 建置必敗）；
+# 排除 sklearn 並保留 scikit-learn，避免 uv lock 解析失敗。
+exclude-dependencies = ["sklearn"]
+
 [tool.hatch.build.targets.wheel]
 packages = ["src/ansys_unified_mcp"]
 # JSON request files are runtime data, not package artifacts.
