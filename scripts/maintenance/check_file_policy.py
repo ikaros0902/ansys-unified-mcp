@@ -130,16 +130,24 @@ _BINARY_EXTENSIONS = frozenset({
     ".pyc", ".pyo", ".pyd", ".so", ".dll", ".dylib", ".exe", ".bin",
     ".png", ".jpg", ".jpeg", ".gif", ".bmp", ".ico", ".webp",
     ".pdf", ".zip", ".gz", ".tar", ".7z", ".whl",
-    ".db", ".sqlite", ".sqlite3",
+    ".db", ".sqlite", ".sqlite3", ".db-shm", ".db-wal", ".shm", ".wal",
     ".pptx", ".docx", ".xlsx",
     ".fcstd", ".sldprt", ".wbpz", ".scdoc", ".dsco", ".rst", ".rdb",
 })
 
 
+def _is_binary_file(path: Path) -> bool:
+    """判斷是否為應跳過的二進位或 SQLite WAL/SHM 檔案。"""
+    name = path.name.lower()
+    return path.suffix.lower() in _BINARY_EXTENSIONS or any(
+        name.endswith(ext) for ext in _BINARY_EXTENSIONS
+    )
+
+
 def _iter_target_files(raw_path: Path) -> list[Path]:
     """將單一檔案或目錄展開為待檢查檔案清單，遞迴走訪時排除快取與二進位檔案。"""
     if raw_path.is_file():
-        if raw_path.suffix.lower() in _BINARY_EXTENSIONS:
+        if _is_binary_file(raw_path):
             return []
         return [raw_path]
     if raw_path.is_dir():
@@ -149,7 +157,7 @@ def _iter_target_files(raw_path: Path) -> list[Path]:
             base = Path(dirpath)
             for fname in sorted(filenames):
                 fpath = base / fname
-                if fpath.suffix.lower() in _BINARY_EXTENSIONS:
+                if _is_binary_file(fpath):
                     continue
                 files.append(fpath)
         return files

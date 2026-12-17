@@ -18,6 +18,7 @@ import os
 import signal
 import subprocess
 import time
+import uuid
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -307,17 +308,77 @@ class BaseDualTrackDriver(BaseSolverDriver):
     def with_backend_metadata(
         self,
         payload: Dict[str, Any],
-        force_benchmark: bool = True,
+        force_benchmark: bool = False,
+        trace_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Attach standardized backend provenance metadata (P0 / B10 rule)."""
+        """Attach standardized backend provenance and traceability metadata (P0 / B10 rule)."""
+        from ansys_unified_mcp.core.jobs.models import (
+            collect_sdk_versions,
+            resolve_ansys_version,
+        )
+
         valid, msg = self.validate_prerequisites()
-        mode = "native_solver" if (valid and not force_benchmark) else "benchmark_fallback"
         out = dict(payload)
-        out.setdefault("execution_mode", mode)
+
+        payload_mode = str(out.get("execution_mode", "")).strip()
+        payload_source = str(out.get("result_source", "")).strip().lower()
+        solver_label = str(out.get("solver", "")).lower()
+        is_benchmark_payload = (
+            payload_mode == "benchmark_fallback"
+            or out.get("is_benchmark") is True
+            or payload_source in {
+                "analytical_benchmark",
+                "estimated_analytical",
+                "internal_benchmark",
+                "benchmark",
+                "estimated",
+            }
+            or (
+                "engine)" in solver_label
+                and any(
+                    marker in solver_label
+                    for marker in (
+                        "analytical",
+                        "benchmark",
+                        "pof",
+                        "mechanics",
+                        "strip theory",
+                        "batch reactor",
+                        "digital twin",
+                        "compliance",
+                        "property",
+                        "paraxial",
+                    )
+                )
+            )
+        )
+
+        if out.get("is_synthetic") is True or payload_mode == "synthetic_mock" or payload_source == "synthetic":
+            mode = "synthetic_mock"
+        elif valid and not force_benchmark and not is_benchmark_payload:
+            mode = "native_solver"
+        else:
+            mode = "benchmark_fallback"
+
+        # Never allow benchmark or synthetic fallback to silently pose as native_solver.
+        out["execution_mode"] = mode
         out.setdefault("native_solver_available", valid)
         out.setdefault("solver_bin", self.solver_bin)
         out.setdefault("backend_status", msg)
-        if mode == "benchmark_fallback":
+        out.setdefault("trace_id", trace_id or uuid.uuid4().hex)
+        out.setdefault("ansys_version", resolve_ansys_version(self.solver_bin))
+        out.setdefault("sdk_versions", collect_sdk_versions())
+
+        if mode == "native_solver":
+            out.setdefault("result_source", "commercial_solver")
+        elif mode == "synthetic_mock":
+            out.setdefault("result_source", "synthetic")
+            out.setdefault(
+                "backend_notice",
+                "Executed in synthetic mock mode; do not sign off as commercial solver output.",
+            )
+        else:
+            out.setdefault("result_source", "analytical_benchmark")
             out.setdefault(
                 "backend_notice",
                 "Executed via internal analytical/numerical benchmark engine; do not sign off as commercial solver output.",

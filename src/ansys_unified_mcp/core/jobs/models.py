@@ -8,8 +8,11 @@
 
 from __future__ import annotations
 
+import functools
+import importlib.metadata
 import json
 import os
+import re
 import uuid
 from enum import Enum
 from pathlib import Path
@@ -108,6 +111,52 @@ class PhysicalMetrics(BaseModel):
         return self
 
 
+@functools.lru_cache(maxsize=1)
+def _cached_sdk_versions() -> Dict[str, str]:
+    """透過 importlib.metadata 收集已安裝之 ANSYS / PyAnsys / MCP SDK 版本（快取避免重複掃描）。"""
+    versions: Dict[str, str] = {}
+    try:
+        for dist in importlib.metadata.distributions():
+            name = (dist.metadata.get("Name") or "").strip()
+            if not name:
+                continue
+            lower = name.lower()
+            if lower.startswith("ansys") or lower in {"fastmcp", "pydantic", "numpy"}:
+                versions[name] = dist.version
+    except Exception:
+        pass
+    return dict(sorted(versions.items()))
+
+
+def collect_sdk_versions() -> Dict[str, str]:
+    """回傳目前執行環境之 ANSYS / PyAnsys / MCP SDK 版本字典複本。"""
+    return dict(_cached_sdk_versions())
+
+
+def resolve_ansys_version(solver_bin: Optional[str] = None) -> str:
+    """解析目前作用中或求解器路徑所屬之 ANSYS 版本（未偵測到時誠實回報 unavailable）。"""
+    if solver_bin:
+        match = re.search(r"[\\/]v(\d{3})(?:[\\/]|$)", str(solver_bin))
+        if match:
+            return f"v{match.group(1)}"
+
+    env_ver = os.environ.get("ANSYS_VERSION", "").strip()
+    if env_ver:
+        clean = env_ver.lstrip("v")
+        return f"v{clean}" if clean.isdigit() else env_ver
+
+    try:
+        from ansys_unified_mcp.config import config
+
+        if getattr(config, "available", False) and getattr(config, "version", ""):
+            ver = str(config.version).strip().lstrip("v")
+            return f"v{ver}" if ver.isdigit() else ver
+    except Exception:
+        pass
+
+    return "unavailable"
+
+
 class ExecutionMetadata(BaseModel):
     """求解作業執行細節元資料。"""
     model_config = ConfigDict(extra="allow")
@@ -118,9 +167,25 @@ class ExecutionMetadata(BaseModel):
     duration_seconds: Optional[float] = Field(default=None, description="執行總耗時 (秒)")
     solver_name: str = Field(description="求解器名稱 (MAPDL, LS-DYNA, Fluent, optiSLang)")
     solver_version: str = Field(default="2026 R1", description="求解器版本")
+    trace_id: str = Field(
+        default_factory=lambda: uuid.uuid4().hex,
+        description="全鏈路追蹤識別碼 (Trace ID)",
+    )
+    ansys_version: Optional[str] = Field(
+        default_factory=resolve_ansys_version,
+        description="本機偵測或選用之 ANSYS 發行版本（未安裝時為 unavailable）",
+    )
+    execution_mode: Optional[str] = Field(
+        default=None,
+        description="執行軌模式：native_solver、benchmark_fallback 或 synthetic_mock",
+    )
+    sdk_versions: Dict[str, str] = Field(
+        default_factory=collect_sdk_versions,
+        description="已安裝之 ANSYS / PyAnsys / MCP SDK 版本對照表",
+    )
     result_source: Optional[str] = Field(
         default=None,
-        description="結果來源：solver_result、synthetic、estimated 或 unverified",
+        description="結果來源：solver_result、analytical_benchmark、estimated_analytical、synthetic、estimated 或 unverified",
     )
     result_evidence: dict[str, Any] = Field(
         default_factory=dict,

@@ -57,6 +57,9 @@ class JobManager:
         tag: str = "default",
         solver_name: str = "ANSYS",
         init_summary: bool = True,
+        trace_id: Optional[str] = None,
+        execution_mode: Optional[str] = None,
+        result_source: Optional[str] = None,
     ) -> JobSandbox:
         """建立全新模擬作業沙盒。
 
@@ -101,6 +104,9 @@ class JobManager:
                     created_at=now.isoformat(),
                     solver_name=solver_name,
                     solver_version="2026 R1",
+                    trace_id=trace_id or uuid.uuid4().hex,
+                    execution_mode=execution_mode,
+                    result_source=result_source,
                 ),
                 artifacts={},
             )

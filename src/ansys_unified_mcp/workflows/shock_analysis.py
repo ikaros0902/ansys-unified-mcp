@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -96,7 +97,12 @@ def run_shock_analysis(
             "prescription_report": gate_report.to_dict(),
         }
 
-    # 2. 準備作業配置
+    # 2. 準備作業配置（誠實雙軌：標記為基準估算）
+    trace_id = uuid.uuid4().hex
+    backend_notice = (
+        "Executed via internal analytical/numerical benchmark engine; "
+        "no native Mechanical transient shock solver was invoked."
+    )
     config = {
         "workflow_type": "shock_analysis",
         "cad_path": cad_path,
@@ -111,24 +117,26 @@ def run_shock_analysis(
         "density_kg_m3": density_kg_m3,
         "tag": tag,
         "solver": "ANSYS Mechanical",
-        "result_source": "estimated",
+        "trace_id": trace_id,
+        "execution_mode": "benchmark_fallback",
+        "result_source": "analytical_benchmark",
+        "backend_notice": backend_notice,
     }
 
     # 3. 定義沙盒執行邏輯 (Runner Function)
     def shock_analysis_runner(sandbox: JobSandbox, cfg: Dict[str, Any]) -> None:
-        logger.info(f"開始執行衝擊響應分析: {sandbox.job_id}")
+        logger.info(f"開始執行衝擊響應基準估算: {sandbox.job_id} (trace_id={cfg['trace_id']})")
         driver = MechanicalDriver()
         driver.prepare_job(sandbox.sandbox_dir, cfg)
 
-        # 模擬計算過程與日誌產出
-        solve_out = sandbox.workspace_dir / "solve.out"
-        with open(solve_out, "w", encoding="utf-8") as f:
-            f.write("ANSYS Mechanical Transient Dynamic Shock Solution\n")
-            for sub in range(1, 11):
-                t = (sub / 10.0) * (pulse_duration_ms * 1e-3 * 3.0)
-                f.write(f" INCREMENT 1 SUBSTEP {sub} TIME= {t:.6e}\n")
-                f.write(" FORCE CONVERGENCE VALUE = 1.25E-04 CRITERION= 5.00E-03\n")
-            f.write("SOLUTION IS CONVERGED\n")
+        # 基準近似資料不得寫入 solve.out 或標示為已收斂
+        estimate_file = sandbox.workspace_dir / "estimate.txt"
+        with open(estimate_file, "w", encoding="utf-8") as f:
+            f.write("EXECUTION MODE: benchmark_fallback (no native ANSYS Mechanical solver was run)\n")
+            f.write("RESULT SOURCE: analytical_benchmark\n")
+            f.write(f"TRACE ID: {cfg['trace_id']}\n")
+            f.write(f"Pulse Shape: {pulse_shape} | Peak Accel: {peak_acceleration_g} G | Duration: {pulse_duration_ms} ms\n")
+            f.write("No solver convergence data is available.\n")
 
         # 計算動態放大係數 (DAF) 與等效應力
         # 半正弦波典型 DAF ~ 1.55 (當 t_pulse 與結構固有週期相近時)
@@ -174,26 +182,31 @@ def run_shock_analysis(
         )
 
         verdict = VerdictEnum.INCONCLUSIVE
-        failure_reasons = ["輸出為估算結果；尚未執行 Mechanical 衝擊求解。"]
+        failure_reasons = ["輸出為分析基準估算結果 (benchmark_fallback)；尚未執行 Mechanical 衝擊求解。"]
 
         # 儲存 summary.json
         summary = sandbox.get_summary()
         if summary:
             summary.metrics = metrics
             summary.verdict = verdict
-            summary.execution.result_source = "estimated"
+            summary.execution.trace_id = str(cfg["trace_id"])
+            summary.execution.execution_mode = "benchmark_fallback"
+            summary.execution.result_source = "analytical_benchmark"
+            summary.execution.backend_notice = str(cfg["backend_notice"])
             summary.failure_reasons.extend(failure_reasons)
             summary.artifacts.update({
                 "stress_contour": str(stress_png.relative_to(sandbox.sandbox_dir)),
                 "deformation_contour": str(disp_png.relative_to(sandbox.sandbox_dir)),
+                "estimate": str(estimate_file.relative_to(sandbox.sandbox_dir)),
             })
             sandbox.save_summary(summary)
 
         # 合成自包含 HTML 與 Markdown
         try:
             reporter = ReportGenerator()
-            reporter.build_overview_html(sandbox=sandbox)
-            reporter.build_markdown_summary(sandbox=sandbox)
+            reporter.build_overview_html(sandbox=sandbox, summary=summary)
+            if summary:
+                reporter.generate_dialog_summary(summary=summary, sandbox=sandbox)
         except Exception as e:
             logger.error(f"報告合成異常: {e}")
 
@@ -206,5 +219,7 @@ def run_shock_analysis(
         runner_fn=shock_analysis_runner,
         target_duration=(pulse_duration_ms * 1e-3) * 3.0,
     )
+    if resp.get("ok"):
+        resp.setdefault("backend_notice", backend_notice)
 
     return resp

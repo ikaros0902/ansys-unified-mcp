@@ -215,10 +215,35 @@ class TestReportGenerator:
         assert "PASS" in content
         assert "data:image/png;base64," in content, "應包含 Base64 內嵌雲圖"
 
+        # 檢核互動式圖表、tooltip、篩選器、縮放與表頭排序元素
+        assert "svg-data-point" in content
+        assert "data-tooltip=" in content
+        assert "chart-series" in content
+        assert "svgTooltip" in content
+        assert "sectionFilterBar" in content
+        assert "metricCategoryFilters" in content
+        assert "diagSeverityFilters" in content
+        assert "metricsTable" in content
+        assert "data-zoom-action" in content
+
         # 檢核零外部 CDN 依賴 (無外部 script 或外部 stylesheet link)
         assert "<script src=\"http" not in content
         assert "<link rel=\"stylesheet\" href=\"http" not in content
         assert "cdn" not in content.lower()
+
+    def test_svg_charts_include_interactive_data_points(self) -> None:
+        """驗證互動式 SVG 具備圖層系列群組與精確數值懸浮提示元素。"""
+        conv = render_convergence_curve_svg([1, 2, 3], [100.0, 10.0, 0.5], [1.0, 1.0, 1.0])
+        assert 'class="interactive-svg-chart"' in conv
+        assert 'class="chart-series"' in conv
+        assert 'class="svg-data-point"' in conv
+        assert "data-tooltip=" in conv
+        assert "<title>" in conv
+
+        mop = render_mop_surface_svg([1.0, 2.0], [10.0, 20.0], [[100.0, 120.0], [110.0, 140.0]])
+        assert "svg-heatmap-cell" in mop
+        assert "data-tooltip=" in mop
+        assert "<title>" in mop
 
     def test_generate_dialog_summary_markdown(self, tmp_path: Path) -> None:
         """驗證 Markdown 對話摘要高資訊密度產出。"""

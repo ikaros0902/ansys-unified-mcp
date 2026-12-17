@@ -1,0 +1,41 @@
+# Pre-commit configuration (local offline gates; no external hook repos required)
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check (src/ & tests/)
+        entry: ruff check src/ tests/
+        language: system
+        pass_filenames: false
+
+      - id: check-file-policy-unc
+        name: check_file_policy (unc-path)
+        entry: python scripts/maintenance/check_file_policy.py --check unc-path src/ansys_unified_mcp tests
+        language: system
+        pass_filenames: false
+
+      - id: check-file-policy-ascii
+        name: check_file_policy (IronPython / ACT ASCII)
+        entry: python scripts/maintenance/check_file_policy.py --check ascii src/ansys_unified_mcp/products/mechanical/plugins src/ansys_unified_mcp/products/workbench/scripts scripts/deploy/act_plugins
+        language: system
+        pass_filenames: false
+
+      - id: validate-skills-ci
+        name: validate_skills_ci
+        entry: python scripts/skill_governance/validate_skills_ci.py
+        language: system
+        pass_filenames: false
+
+      - id: pytest-offline-guardrails
+        name: pytest guardrail smoke suite
+        entry: pytest -p no:cacheprovider -q tests/unit/test_bdd_guardrails.py tests/unit/test_reporting_dashboard.py tests/unit/test_envelope_contract.py
+        language: system
+        pass_filenames: false
+        stages: [pre-commit]
+
+      - id: pytest-full-offline
+        name: pytest full offline suite (-m "not integration")
+        entry: pytest -p no:cacheprovider -m "not integration" -q
+        language: system
+        pass_filenames: false
+        stages: [pre-push]

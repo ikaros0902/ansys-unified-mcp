@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -106,7 +107,12 @@ def run_random_vibration(
             "prescription_report": gate_report.to_dict(),
         }
 
-    # 3. 準備配置
+    # 3. 準備配置（誠實雙軌：標記為基準估算）
+    trace_id = uuid.uuid4().hex
+    backend_notice = (
+        "Executed via internal analytical/numerical benchmark engine; "
+        "no native Mechanical random vibration solver was invoked."
+    )
     config = {
         "workflow_type": "random_vibration",
         "cad_path": cad_path,
@@ -120,12 +126,15 @@ def run_random_vibration(
         "cutoff_frequency_hz": f_cutoff,
         "tag": tag,
         "solver": "ANSYS Mechanical",
-        "result_source": "estimated",
+        "trace_id": trace_id,
+        "execution_mode": "benchmark_fallback",
+        "result_source": "analytical_benchmark",
+        "backend_notice": backend_notice,
     }
 
     # 4. 定義沙盒執行邏輯
     def random_vib_runner(sandbox: JobSandbox, cfg: Dict[str, Any]) -> None:
-        logger.info(f"開始執行隨機振動計算: {sandbox.job_id}")
+        logger.info(f"開始執行隨機振動基準估算: {sandbox.job_id} (trace_id={cfg['trace_id']})")
 
         # 使用 WorkbenchCellLinkEngine 產生單元鏈結腳本
         link_engine = WorkbenchCellLinkEngine()
@@ -140,17 +149,19 @@ def run_random_vibration(
         wbjn_file = sandbox.workspace_dir / "random_vibration_link.wbjn"
         link_engine.write_journal_file(wbjn_file, script_blocks=[link_block])
 
-        # 模擬模態與 PSD 計算日誌
-        solve_out = sandbox.workspace_dir / "solve.out"
-        with open(solve_out, "w", encoding="utf-8") as f:
-            f.write("ANSYS Mechanical Modal & Random Vibration Solution\n")
-            f.write(f"Excitation Direction: {direction} | Modes Extracted: {num_modes}\n")
-            f.write(f"Effective Mass Ratio: X={eff_mass.get('X', 0.9):.3f} Y={eff_mass.get('Y', 0.9):.3f} Z={eff_mass.get('Z', 0.9):.3f}\n")
-            f.write("Mode 1 Frequency = 142.8 Hz\n")
-            f.write("Mode 2 Frequency = 215.3 Hz\n")
-            f.write(f"Cutoff Frequency = {f_cutoff:.1f} Hz\n")
-            f.write("Random Vibration PSD Response Calculation Finished.\n")
-            f.write("MECHANICAL SOLUTION COMPLETED\n")
+        # 基準近似資料不得寫入 solve.out 或標示為真實求解完成
+        estimate_file = sandbox.workspace_dir / "estimate.txt"
+        with open(estimate_file, "w", encoding="utf-8") as f:
+            f.write("EXECUTION MODE: benchmark_fallback (no native ANSYS Mechanical solver was run)\n")
+            f.write("RESULT SOURCE: analytical_benchmark\n")
+            f.write(f"TRACE ID: {cfg['trace_id']}\n")
+            f.write(f"Excitation Direction: {direction} | Modes Requested: {num_modes}\n")
+            f.write(
+                f"Effective Mass Ratio: X={eff_mass.get('X', 0.9):.3f} "
+                f"Y={eff_mass.get('Y', 0.9):.3f} Z={eff_mass.get('Z', 0.9):.3f}\n"
+            )
+            f.write(f"Cutoff Frequency: {f_cutoff:.1f} Hz\n")
+            f.write("No solver convergence data is available.\n")
 
         # 統計 1-sigma, 2-sigma, 3-sigma 應力
         # 3-sigma 覆蓋 99.73% 峰值響應
@@ -197,25 +208,30 @@ def run_random_vibration(
         )
 
         verdict = VerdictEnum.INCONCLUSIVE
-        failure_reasons = ["輸出為估算結果；尚未執行 Mechanical 隨機振動求解。"]
+        failure_reasons = ["輸出為分析基準估算結果 (benchmark_fallback)；尚未執行 Mechanical 隨機振動求解。"]
 
         summary = sandbox.get_summary()
         if summary:
             summary.metrics = metrics
             summary.verdict = verdict
-            summary.execution.result_source = "estimated"
+            summary.execution.trace_id = str(cfg["trace_id"])
+            summary.execution.execution_mode = "benchmark_fallback"
+            summary.execution.result_source = "analytical_benchmark"
+            summary.execution.backend_notice = str(cfg["backend_notice"])
             summary.failure_reasons.extend(failure_reasons)
             summary.artifacts.update({
                 "stress_contour": str(stress_png.relative_to(sandbox.sandbox_dir)),
                 "deformation_contour": str(disp_png.relative_to(sandbox.sandbox_dir)),
                 "workbench_link_wbjn": str(wbjn_file.relative_to(sandbox.sandbox_dir)),
+                "estimate": str(estimate_file.relative_to(sandbox.sandbox_dir)),
             })
             sandbox.save_summary(summary)
 
         try:
             reporter = ReportGenerator()
-            reporter.build_overview_html(sandbox=sandbox)
-            reporter.build_markdown_summary(sandbox=sandbox)
+            reporter.build_overview_html(sandbox=sandbox, summary=summary)
+            if summary:
+                reporter.generate_dialog_summary(summary=summary, sandbox=sandbox)
         except Exception as e:
             logger.error(f"報告合成異常: {e}")
 
@@ -228,5 +244,7 @@ def run_random_vibration(
         runner_fn=random_vib_runner,
         target_duration=3.0,
     )
+    if resp.get("ok"):
+        resp.setdefault("backend_notice", backend_notice)
 
     return resp

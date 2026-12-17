@@ -757,7 +757,7 @@ class TokenBucketLicenseScheduler:
     def get_active_leases(self) -> List[LicenseLease]:
         """Return a snapshot of all currently active unique leases."""
         with self._lock:
-            unique = {l.lease_id: l for l in self.leases.values()}
+            unique = {lease.lease_id: lease for lease in self.leases.values()}
             return list(unique.values())
 
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -85,7 +86,12 @@ def train_surrogate_model(
             "errors": errors,
         }
 
-    # 2. 準備作業配置
+    # 2. 準備作業配置（誠實雙軌：標記為基準估算）
+    trace_id = uuid.uuid4().hex
+    backend_notice = (
+        "Executed via internal analytical/numerical benchmark engine; "
+        "no native optiSLang DOE solver was invoked."
+    )
     config = {
         "workflow_type": "train_surrogate_model",
         "workflow_config": workflow_config or {},
@@ -96,12 +102,15 @@ def train_surrogate_model(
         "cop_target": cop_target,
         "tag": tag,
         "solver": "ANSYS optiSLang",
-        "result_source": "estimated",
+        "trace_id": trace_id,
+        "execution_mode": "benchmark_fallback",
+        "result_source": "analytical_benchmark",
+        "backend_notice": backend_notice,
     }
 
     # 3. 定義沙盒執行邏輯
     def surrogate_runner(sandbox: JobSandbox, cfg: Dict[str, Any]) -> None:
-        logger.info(f"開始執行 optiSLang 代理模型訓練: {sandbox.job_id}")
+        logger.info(f"開始執行 optiSLang 代理模型基準估算: {sandbox.job_id} (trace_id={cfg['trace_id']})")
 
         # Workbench 參數集單元直通鏈結腳本
         link_engine = WorkbenchCellLinkEngine()
@@ -113,20 +122,17 @@ def train_surrogate_model(
         driver = OptislangDriver()
         driver.prepare_job(sandbox.sandbox_dir, cfg)
 
-        # 模擬取樣求解與 MOP 訓練日誌
-        log_file = sandbox.workspace_dir / "optislang.log"
+        # 基準估算記錄不得寫入 optislang.log 偽裝為已執行真實 DOE
+        estimate_file = sandbox.workspace_dir / "estimate.txt"
         achieved_cop = min(0.96, round(0.72 + 0.003 * num_samples, 3))
 
-        with open(log_file, "w", encoding="utf-8") as f:
-            f.write("ANSYS optiSLang Metamodel of Optimal Prognosis Execution\n")
+        with open(estimate_file, "w", encoding="utf-8") as f:
+            f.write("EXECUTION MODE: benchmark_fallback (no native ANSYS optiSLang solver was run)\n")
+            f.write("RESULT SOURCE: analytical_benchmark\n")
+            f.write(f"TRACE ID: {cfg['trace_id']}\n")
             f.write(f"Sampling Method: {sampling_method} | Samples: {num_samples}\n")
-            for s in range(1, num_samples + 1):
-                f.write(f"DESIGN_EVALUATION [{s}/{num_samples}] Finished.\n")
-            f.write("Metamodel Selection:\n")
-            f.write("  - Polynomial: CoP = 0.742\n")
-            f.write("  - Moving Least Squares: CoP = 0.814\n")
-            f.write(f"  - Kriging (Optimal): CoP = {achieved_cop:.3f}\n")
-            f.write(f"MOP Training Finished with Global CoP = {achieved_cop:.3f}\n")
+            f.write(f"Estimated Benchmark Global CoP: {achieved_cop:.3f}\n")
+            f.write("No solver convergence data is available.\n")
 
         # 產出 1920x1080 白底代理模型響應曲面雲圖
         images_dir = sandbox.artifacts_dir / "images"
@@ -160,25 +166,30 @@ def train_surrogate_model(
         )
 
         verdict = VerdictEnum.INCONCLUSIVE
-        failure_reasons = ["目前輸出為代理模型估值，未執行或驗證 optiSLang DOE 設計點。"]
+        failure_reasons = ["目前輸出為分析基準代理估值 (benchmark_fallback)，未執行或驗證 optiSLang DOE 設計點。"]
 
         summary = sandbox.get_summary()
         if summary:
             summary.metrics = metrics
             summary.verdict = verdict
-            summary.execution.result_source = "estimated"
+            summary.execution.trace_id = str(cfg["trace_id"])
+            summary.execution.execution_mode = "benchmark_fallback"
+            summary.execution.result_source = "analytical_benchmark"
+            summary.execution.backend_notice = str(cfg["backend_notice"])
             summary.failure_reasons.extend(failure_reasons)
             summary.artifacts.update({
                 "mop_surface": str(mop_png.relative_to(sandbox.sandbox_dir)),
                 "proxy_solver": str(proxy_file.relative_to(sandbox.sandbox_dir)),
                 "workbench_link_wbjn": str(wbjn_file.relative_to(sandbox.sandbox_dir)),
+                "estimate": str(estimate_file.relative_to(sandbox.sandbox_dir)),
             })
             sandbox.save_summary(summary)
 
         try:
             reporter = ReportGenerator()
-            reporter.build_overview_html(sandbox=sandbox)
-            reporter.build_markdown_summary(sandbox=sandbox)
+            reporter.build_overview_html(sandbox=sandbox, summary=summary)
+            if summary:
+                reporter.generate_dialog_summary(summary=summary, sandbox=sandbox)
         except Exception as e:
             logger.error(f"報告合成異常: {e}")
 
@@ -191,5 +202,7 @@ def train_surrogate_model(
         runner_fn=surrogate_runner,
         target_duration=3.0,
     )
+    if resp.get("ok"):
+        resp.setdefault("backend_notice", backend_notice)
 
     return resp

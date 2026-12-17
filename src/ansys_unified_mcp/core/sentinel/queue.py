@@ -16,6 +16,7 @@ import re
 import subprocess
 import threading
 import time
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Union
@@ -259,11 +260,17 @@ class SentinelQueue:
 
             # 1. 建立獨立作業沙盒
             solver_name = config.get("solver", "ANSYS")
+            trace_id = str(config.get("trace_id") or uuid.uuid4().hex)
+            execution_mode = config.get("execution_mode")
+            initial_result_source = config.get("result_source")
             sandbox = self.job_manager.create_job(
                 workflow_type=workflow_type,
                 tag=tag,
                 solver_name=solver_name,
                 init_summary=True,
+                trace_id=trace_id,
+                execution_mode=execution_mode,
+                result_source=initial_result_source,
             )
             job_id = sandbox.job_id
 
@@ -324,13 +331,19 @@ class SentinelQueue:
             record.thread = t
             t.start()
 
-            return {
+            resp: Dict[str, Any] = {
                 "ok": True,
                 "job_id": job_id,
+                "trace_id": trace_id,
                 "sandbox_dir": str(sandbox.root_dir),
                 "status": JobStatusEnum.QUEUED.value,
                 "message": f"模擬作業 [{job_id}] 已送入非同步執行隊列。",
             }
+            if execution_mode:
+                resp["execution_mode"] = execution_mode
+            if initial_result_source:
+                resp["result_source"] = initial_result_source
+            return resp
 
         except Exception as e:
             logger.error(f"提交模擬作業失敗: {e}", exc_info=True)
@@ -783,12 +796,36 @@ class SentinelQueue:
                     result_evidence = self._verify_solver_artifacts(record.sandbox)
                     solver_verified = record.exit_code == 0 and result_evidence["verified"]
                     result_source = "solver_result" if solver_verified else "unverified"
+                    resolved_mode = (
+                        "native_solver"
+                        if solver_verified
+                        else (record.config.get("execution_mode") or "benchmark_fallback")
+                    )
                 else:
                     solver_verified = False
+                    allowed_non_solver_sources = {
+                        "synthetic",
+                        "estimated",
+                        "analytical_benchmark",
+                        "estimated_analytical",
+                        "internal_benchmark",
+                        "unverified",
+                    }
                     result_source = (
-                        declared_source if declared_source in {"synthetic", "estimated", "unverified"}
+                        declared_source if declared_source in allowed_non_solver_sources
                         else "unverified"
                     )
+                    if result_source == "synthetic":
+                        resolved_mode = "synthetic_mock"
+                    elif result_source in {
+                        "analytical_benchmark",
+                        "estimated_analytical",
+                        "internal_benchmark",
+                        "estimated",
+                    }:
+                        resolved_mode = "benchmark_fallback"
+                    else:
+                        resolved_mode = record.config.get("execution_mode") or "benchmark_fallback"
                     result_evidence = {
                         "verified": False,
                         "reason": "尚未執行 solver 輸出與結果檔交叉驗證",
@@ -812,6 +849,9 @@ class SentinelQueue:
                     )
                     final_summary.execution.exit_code = record.exit_code
                     final_summary.execution.result_source = result_source
+                    final_summary.execution.execution_mode = resolved_mode
+                    if record.config.get("trace_id"):
+                        final_summary.execution.trace_id = str(record.config["trace_id"])
                     final_summary.execution.result_evidence = result_evidence
                     if next_status == JobStatusEnum.SOLVED:
                         # 求解成功不等於工程合格；保留工作流已做出的物理判定。

@@ -35,6 +35,31 @@ def _format_sci(val: float) -> str:
     return f"{val:.2f}"
 
 
+def _point_marker(
+    cx: float,
+    cy: float,
+    color: str,
+    series_id: str,
+    series_label: str,
+    x_text: str,
+    y_text: str,
+    tooltip: str,
+    radius: float = 4.0,
+) -> str:
+    """建立含精確數值 tooltip 元資料的互動式 SVG 資料點。"""
+    safe_label = _escape_xml(series_label)
+    safe_x = _escape_xml(x_text)
+    safe_y = _escape_xml(y_text)
+    safe_tip = _escape_xml(tooltip)
+    return (
+        f'<circle class="svg-data-point" cx="{cx:.1f}" cy="{cy:.1f}" r="{radius:.1f}" '
+        f'fill="{color}" stroke="#0F172A" stroke-width="1.5" '
+        f'data-series="{_escape_xml(series_id)}" data-series-label="{safe_label}" '
+        f'data-x="{safe_x}" data-y="{safe_y}" data-tooltip="{safe_tip}">'
+        f"<title>{safe_tip}</title></circle>"
+    )
+
+
 def render_convergence_curve_svg(
     iterations: List[int],
     residuals: List[float],
@@ -115,33 +140,69 @@ def render_convergence_curve_svg(
             f'<text x="{x}" y="{height - pad_bottom + 20}" fill="#94A3B8" font-size="11" text-anchor="middle" font-family="monospace">{int(it_val)}</text>'
         )
 
-    # 繪製殘差線
+    # 繪製殘差線與互動式資料點
     pts_res: List[str] = []
+    res_markers: List[str] = []
     for it, r in zip(iterations, residuals):
         if r is not None and r > 0:
-            pts_res.append(f"{to_x(it):.1f},{to_y(r):.1f}")
+            px, py = to_x(it), to_y(r)
+            pts_res.append(f"{px:.1f},{py:.1f}")
+            res_markers.append(
+                _point_marker(
+                    cx=px,
+                    cy=py,
+                    color="#38BDF8",
+                    series_id="residual",
+                    series_label="殘差 (Residual)",
+                    x_text=str(it),
+                    y_text=_format_sci(r),
+                    tooltip=f"殘差 (Residual) | Iter {it}: {_format_sci(r)}",
+                )
+            )
     polyline_res = " ".join(pts_res)
 
     # 繪製收斂準則線 (若提供)
-    polyline_crit = ""
+    series_crit = ""
     if criteria and len(criteria) == len(iterations):
-        pts_crit = [
-            f"{to_x(it):.1f},{to_y(c):.1f}"
-            for it, c in zip(iterations, criteria)
-            if c is not None and c > 0
-        ]
+        pts_crit: List[str] = []
+        crit_markers: List[str] = []
+        for it, c in zip(iterations, criteria):
+            if c is not None and c > 0:
+                px, py = to_x(it), to_y(c)
+                pts_crit.append(f"{px:.1f},{py:.1f}")
+                crit_markers.append(
+                    _point_marker(
+                        cx=px,
+                        cy=py,
+                        color="#10B981",
+                        series_id="criterion",
+                        series_label="準則 (Criterion)",
+                        x_text=str(it),
+                        y_text=_format_sci(c),
+                        tooltip=f"準則 (Criterion) | Iter {it}: {_format_sci(c)}",
+                        radius=3.5,
+                    )
+                )
         if pts_crit:
-            polyline_crit = f'<polyline points="{" ".join(pts_crit)}" fill="none" stroke="#10B981" stroke-width="2" stroke-dasharray="4,2"/>'
+            series_crit = (
+                '<g class="chart-series" data-series="criterion" data-label="準則 (Criterion)" data-color="#10B981">'
+                f'<polyline points="{" ".join(pts_crit)}" fill="none" stroke="#10B981" stroke-width="2" stroke-dasharray="4,2"/>'
+                f'{"".join(crit_markers)}'
+                "</g>"
+            )
 
-    svg = f"""<svg viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
+    svg = f"""<svg class="interactive-svg-chart" data-chart-type="convergence" data-orig-viewbox="0 0 {width} {height}" viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
   <text x="{width // 2}" y="28" fill="#F8FAFC" font-size="14" font-weight="bold" text-anchor="middle" font-family="sans-serif">{_escape_xml(title)}</text>
   {''.join(grid_lines)}
   {''.join(y_labels)}
   {''.join(x_labels)}
   <text x="{width // 2}" y="{height - 15}" fill="#64748B" font-size="12" text-anchor="middle">累積平衡迭代 (Cumulative Iteration)</text>
   <text transform="rotate(-90)" x="{-height // 2}" y="24" fill="#64748B" font-size="12" text-anchor="middle">力殘差 / 準則 (L2 Norm)</text>
-  {polyline_crit}
-  <polyline points="{polyline_res}" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
+  {series_crit}
+  <g class="chart-series" data-series="residual" data-label="殘差 (Residual)" data-color="#38BDF8">
+    <polyline points="{polyline_res}" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
+    {''.join(res_markers)}
+  </g>
   <!-- 圖例 -->
   <g transform="translate({width - 240}, 15)">
     <line x1="0" y1="10" x2="25" y2="10" stroke="#38BDF8" stroke-width="2.5"/>
@@ -220,24 +281,67 @@ def render_psd_response_svg(
             f'<text x="{x}" y="{height - pad_bottom + 20}" fill="#94A3B8" font-size="11" text-anchor="middle" font-family="monospace">{10**exp} Hz</text>'
         )
 
-    pts_resp = [f"{to_x(f):.1f},{to_y(r):.1f}" for f, r in zip(frequencies, response_g2_hz) if f > 0 and r > 0]
+    pts_resp: List[str] = []
+    resp_markers: List[str] = []
+    for f, r in zip(frequencies, response_g2_hz):
+        if f > 0 and r > 0:
+            px, py = to_x(f), to_y(r)
+            pts_resp.append(f"{px:.1f},{py:.1f}")
+            resp_markers.append(
+                _point_marker(
+                    cx=px,
+                    cy=py,
+                    color="#EC4899",
+                    series_id="response",
+                    series_label="結構響應 (Response)",
+                    x_text=f"{f:.1f} Hz",
+                    y_text=f"{_format_sci(r)} G²/Hz",
+                    tooltip=f"結構響應 | {f:.1f} Hz: {_format_sci(r)} G²/Hz",
+                )
+            )
     polyline_resp = " ".join(pts_resp)
 
-    polyline_in = ""
+    series_in = ""
     if input_psd and len(input_psd) == len(frequencies):
-        pts_in = [f"{to_x(f):.1f},{to_y(p):.1f}" for f, p in zip(frequencies, input_psd) if f > 0 and p > 0]
+        pts_in: List[str] = []
+        in_markers: List[str] = []
+        for f, p in zip(frequencies, input_psd):
+            if f > 0 and p > 0:
+                px, py = to_x(f), to_y(p)
+                pts_in.append(f"{px:.1f},{py:.1f}")
+                in_markers.append(
+                    _point_marker(
+                        cx=px,
+                        cy=py,
+                        color="#F59E0B",
+                        series_id="input_psd",
+                        series_label="輸入譜 (Input)",
+                        x_text=f"{f:.1f} Hz",
+                        y_text=f"{_format_sci(p)} G²/Hz",
+                        tooltip=f"輸入譜 | {f:.1f} Hz: {_format_sci(p)} G²/Hz",
+                        radius=3.5,
+                    )
+                )
         if pts_in:
-            polyline_in = f'<polyline points="{" ".join(pts_in)}" fill="none" stroke="#F59E0B" stroke-width="2" stroke-dasharray="3,3"/>'
+            series_in = (
+                '<g class="chart-series" data-series="input_psd" data-label="輸入譜 (Input)" data-color="#F59E0B">'
+                f'<polyline points="{" ".join(pts_in)}" fill="none" stroke="#F59E0B" stroke-width="2" stroke-dasharray="3,3"/>'
+                f'{"".join(in_markers)}'
+                "</g>"
+            )
 
-    svg = f"""<svg viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
+    svg = f"""<svg class="interactive-svg-chart" data-chart-type="psd" data-orig-viewbox="0 0 {width} {height}" viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
   <text x="{width // 2}" y="28" fill="#F8FAFC" font-size="14" font-weight="bold" text-anchor="middle" font-family="sans-serif">{_escape_xml(title)}</text>
   {''.join(grid_lines)}
   {''.join(y_labels)}
   {''.join(x_labels)}
   <text x="{width // 2}" y="{height - 15}" fill="#64748B" font-size="12" text-anchor="middle">頻率 Frequency (Hz)</text>
   <text transform="rotate(-90)" x="{-height // 2}" y="24" fill="#64748B" font-size="12" text-anchor="middle">加速度 PSD (G²/Hz)</text>
-  {polyline_in}
-  <polyline points="{polyline_resp}" fill="none" stroke="#EC4899" stroke-width="2.5"/>
+  {series_in}
+  <g class="chart-series" data-series="response" data-label="結構響應 (Response)" data-color="#EC4899">
+    <polyline points="{polyline_resp}" fill="none" stroke="#EC4899" stroke-width="2.5"/>
+    {''.join(resp_markers)}
+  </g>
   <g transform="translate({width - 240}, 15)">
     <line x1="0" y1="10" x2="25" y2="10" stroke="#EC4899" stroke-width="2.5"/>
     <text x="32" y="14" fill="#E2E8F0" font-size="11">結構響應 (Response)</text>
@@ -318,7 +422,23 @@ def render_drop_acceleration_svg(
             f'<text x="{x}" y="{height - pad_bottom + 20}" fill="#94A3B8" font-size="11" text-anchor="middle">{t_val:.2f} ms</text>'
         )
 
-    pts = [f"{to_x(t):.1f},{to_y(a):.1f}" for t, a in zip(time_ms, acceleration_g)]
+    pts: List[str] = []
+    acc_markers: List[str] = []
+    for t, a in zip(time_ms, acceleration_g):
+        px, py = to_x(t), to_y(a)
+        pts.append(f"{px:.1f},{py:.1f}")
+        acc_markers.append(
+            _point_marker(
+                cx=px,
+                cy=py,
+                color="#38BDF8",
+                series_id="acceleration",
+                series_label="加速度脈衝 (G)",
+                x_text=f"{t:.2f} ms",
+                y_text=f"{a:.2f} G",
+                tooltip=f"加速度脈衝 | t={t:.2f} ms: {a:.2f} G",
+            )
+        )
     polyline_str = " ".join(pts)
 
     # 漸變填色區塊
@@ -326,7 +446,7 @@ def render_drop_acceleration_svg(
     last_pt = f"{to_x(time_ms[-1]):.1f},{to_y(0.0):.1f}"
     area_pts = f"{first_pt} {polyline_str} {last_pt}"
 
-    svg = f"""<svg viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
+    svg = f"""<svg class="interactive-svg-chart" data-chart-type="drop_acceleration" data-orig-viewbox="0 0 {width} {height}" viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
   <defs>
     <linearGradient id="dropGrad" x1="0" y1="0" x2="0" y2="1">
       <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.5"/>
@@ -339,12 +459,15 @@ def render_drop_acceleration_svg(
   {''.join(x_labels)}
   <text x="{width // 2}" y="{height - 15}" fill="#64748B" font-size="12" text-anchor="middle">時間 Time (ms)</text>
   <text transform="rotate(-90)" x="{-height // 2}" y="22" fill="#64748B" font-size="12" text-anchor="middle">加速度 Acceleration (G)</text>
-  <polygon points="{area_pts}" fill="url(#dropGrad)"/>
-  <polyline points="{polyline_str}" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
-  <!-- 峰值加速度標籤 -->
-  <circle cx="{peak_x:.1f}" cy="{peak_y:.1f}" r="5" fill="#EF4444" stroke="#FFFFFF" stroke-width="2"/>
-  <rect x="{peak_x + 8}" y="{peak_y - 20}" width="100" height="24" rx="4" fill="#1E293B" stroke="#EF4444" stroke-width="1"/>
-  <text x="{peak_x + 14}" y="{peak_y - 4}" fill="#F8FAFC" font-size="11" font-weight="bold">峰值: {peak_g:.1f}G</text>
+  <g class="chart-series" data-series="acceleration" data-label="加速度脈衝 (G)" data-color="#38BDF8">
+    <polygon points="{area_pts}" fill="url(#dropGrad)"/>
+    <polyline points="{polyline_str}" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
+    {''.join(acc_markers)}
+    <!-- 峰值加速度標籤 -->
+    <circle class="svg-data-point" cx="{peak_x:.1f}" cy="{peak_y:.1f}" r="5.5" fill="#EF4444" stroke="#FFFFFF" stroke-width="2" data-series="acceleration" data-series-label="加速度峰值" data-x="{peak_t:.2f} ms" data-y="{peak_g:.2f} G" data-tooltip="峰值加速度 | t={peak_t:.2f} ms: {peak_g:.1f} G"><title>峰值: {peak_g:.1f} G @ {peak_t:.2f} ms</title></circle>
+    <rect x="{peak_x + 8}" y="{peak_y - 20}" width="100" height="24" rx="4" fill="#1E293B" stroke="#EF4444" stroke-width="1"/>
+    <text x="{peak_x + 14}" y="{peak_y - 4}" fill="#F8FAFC" font-size="11" font-weight="bold">峰值: {peak_g:.1f}G</text>
+  </g>
 </svg>"""
     return svg
 
@@ -415,24 +538,58 @@ def render_energy_balance_svg(
             f'<text x="{x}" y="{height - pad_bottom + 20}" fill="#94A3B8" font-size="11" text-anchor="middle">{t_val*1000:.2f} ms</text>'
         )
 
-    poly_ke = " ".join([f"{to_x(t):.1f},{to_y(v):.1f}" for t, v in zip(time_s, kinetic_e)])
-    poly_ie = " ".join([f"{to_x(t):.1f},{to_y(v):.1f}" for t, v in zip(time_s, internal_e)])
-    poly_hg = " ".join([f"{to_x(t):.1f},{to_y(v):.1f}" for t, v in zip(time_s, hourglass_e)])
-    poly_tot = ""
-    if total_e and len(total_e) == len(time_s):
-        poly_tot = f'<polyline points="{" ".join([f"{to_x(t):.1f},{to_y(v):.1f}" for t, v in zip(time_s, total_e)])}" fill="none" stroke="#FFFFFF" stroke-width="2"/>'
+    def _build_energy_series(
+        series_id: str,
+        label: str,
+        color: str,
+        values: List[float],
+        stroke_width: str = "2.5",
+        dash: str = "",
+    ) -> str:
+        pts: List[str] = []
+        markers: List[str] = []
+        for t, v in zip(time_s, values):
+            px, py = to_x(t), to_y(v)
+            pts.append(f"{px:.1f},{py:.1f}")
+            markers.append(
+                _point_marker(
+                    cx=px,
+                    cy=py,
+                    color=color,
+                    series_id=series_id,
+                    series_label=label,
+                    x_text=f"{t * 1000:.2f} ms",
+                    y_text=f"{_format_sci(v)} J",
+                    tooltip=f"{label} | t={t * 1000:.2f} ms: {_format_sci(v)} J",
+                    radius=3.5,
+                )
+            )
+        dash_attr = f' stroke-dasharray="{dash}"' if dash else ""
+        return (
+            f'<g class="chart-series" data-series="{series_id}" data-label="{_escape_xml(label)}" data-color="{color}">'
+            f'<polyline points="{" ".join(pts)}" fill="none" stroke="{color}" stroke-width="{stroke_width}"{dash_attr}/>'
+            f'{"".join(markers)}'
+            "</g>"
+        )
 
-    svg = f"""<svg viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
+    series_ke = _build_energy_series("ke", "動能 (KE)", "#38BDF8", kinetic_e)
+    series_ie = _build_energy_series("ie", "內能 (IE)", "#10B981", internal_e)
+    series_hg = _build_energy_series("hg", "沙漏能 (HG)", "#EF4444", hourglass_e, stroke_width="2", dash="4,2")
+    series_tot = ""
+    if total_e and len(total_e) == len(time_s):
+        series_tot = _build_energy_series("total", "總能 (Total)", "#FFFFFF", total_e, stroke_width="2")
+
+    svg = f"""<svg class="interactive-svg-chart" data-chart-type="energy_balance" data-orig-viewbox="0 0 {width} {height}" viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
   <text x="{width // 2}" y="28" fill="#F8FAFC" font-size="14" font-weight="bold" text-anchor="middle" font-family="sans-serif">{_escape_xml(title)}</text>
   {''.join(grid_lines)}
   {''.join(y_labels)}
   {''.join(x_labels)}
   <text x="{width // 2}" y="{height - 15}" fill="#64748B" font-size="12" text-anchor="middle">模擬時間 (ms)</text>
   <text transform="rotate(-90)" x="{-height // 2}" y="22" fill="#64748B" font-size="12" text-anchor="middle">能量 (Joules)</text>
-  {poly_tot}
-  <polyline points="{poly_ke}" fill="none" stroke="#38BDF8" stroke-width="2.5"/>
-  <polyline points="{poly_ie}" fill="none" stroke="#10B981" stroke-width="2.5"/>
-  <polyline points="{poly_hg}" fill="none" stroke="#EF4444" stroke-width="2" stroke-dasharray="4,2"/>
+  {series_tot}
+  {series_ke}
+  {series_ie}
+  {series_hg}
   <!-- 圖例 -->
   <g transform="translate({width - 340}, 15)">
     <line x1="0" y1="10" x2="20" y2="10" stroke="#38BDF8" stroke-width="2.5"/>
@@ -511,6 +668,9 @@ def render_mop_surface_svg(
     cell_h = plot_h / (ny - 1)
 
     cells: List[str] = []
+    safe_xl = _escape_xml(x_label)
+    safe_yl = _escape_xml(y_label)
+    safe_zl = _escape_xml(z_label)
     for j in range(ny - 1):
         for i in range(nx - 1):
             z_val = (
@@ -519,11 +679,18 @@ def render_mop_surface_svg(
                 + z_matrix[j + 1][i]
                 + z_matrix[j + 1][i + 1]
             ) / 4.0
+            x_mid = (x_grid[i] + x_grid[i + 1]) / 2.0
+            y_mid = (y_grid[j] + y_grid[j + 1]) / 2.0
             color = get_color(z_val)
             x = pad_left + i * cell_w
             y = pad_top + (ny - 2 - j) * cell_h
+            tip = f"{safe_xl}={x_mid:.2f}, {safe_yl}={y_mid:.2f} | {safe_zl}={z_val:.2f}"
             cells.append(
-                f'<rect x="{x:.1f}" y="{y:.1f}" width="{cell_w + 0.5:.1f}" height="{cell_h + 0.5:.1f}" fill="{color}" stroke="none"/>'
+                f'<rect class="svg-data-point svg-heatmap-cell" x="{x:.1f}" y="{y:.1f}" '
+                f'width="{cell_w + 0.5:.1f}" height="{cell_h + 0.5:.1f}" fill="{color}" stroke="none" '
+                f'data-series="mop_surface" data-series-label="{safe_zl}" '
+                f'data-x="{x_mid:.3f}" data-y="{y_mid:.3f}" data-tooltip="{tip}">'
+                f"<title>{tip}</title></rect>"
             )
 
     # 軸標籤與刻度
@@ -562,11 +729,11 @@ def render_mop_surface_svg(
         color_b = "#10B981" if cop_score >= 0.80 else "#EF4444"
         cop_badge = f'<text x="{width - pad_right}" y="35" fill="{color_b}" font-size="13" font-weight="bold" text-anchor="end">CoP = {cop_score * 100:.1f}%</text>'
 
-    svg = f"""<svg viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
+    svg = f"""<svg class="interactive-svg-chart" data-chart-type="mop_surface" data-orig-viewbox="0 0 {width} {height}" viewBox="0 0 {width} {height}" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" style="background: #0F172A; border-radius: 8px;">
   <text x="{width // 2}" y="28" fill="#F8FAFC" font-size="14" font-weight="bold" text-anchor="middle" font-family="sans-serif">{_escape_xml(title)}</text>
   {cop_badge}
   <!-- 熱力單元格 -->
-  <g>{''.join(cells)}</g>
+  <g class="chart-series" data-series="mop_surface" data-label="響應熱力網格" data-color="#F59E0B">{''.join(cells)}</g>
   <!-- 座標軸外框 -->
   <rect x="{pad_left}" y="{pad_top}" width="{plot_w}" height="{plot_h}" fill="none" stroke="#475569" stroke-width="1.5"/>
   {''.join(x_ticks)}

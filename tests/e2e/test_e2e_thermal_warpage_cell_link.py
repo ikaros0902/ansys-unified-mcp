@@ -11,7 +11,7 @@
    - WorkbenchCellLinkEngine 生成原生 .wbjn 腳本，包含 Solution -> Setup 的 TransferData 原生單元鏈結
    - 求解完成後提取最大等效應力與 Z 軸翹曲位移
    - 三位一體標準產出完整生成：
-     * artifacts/summary.json: estimated 輸出須為 verdict=INCONCLUSIVE, status=COMPLETED
+     * artifacts/summary.json: analytical_benchmark 輸出須為 verdict=INCONCLUSIVE, status=COMPLETED
      * artifacts/overview.html: 自包含免外網連線，明確標記結果來源
      * artifacts/report_summary.md: 高資訊密度 Markdown 對話引用摘要
      * artifacts/images/: 包含白底高解析度等效應力雲圖與翹曲雲圖 PNG
@@ -76,6 +76,9 @@ class TestE2EThermalWarpageCellLinkWorkflow:
         )
 
         assert result["ok"] is True, f"提交作業失敗: {result.get('error')}"
+        assert result.get("execution_mode") == "benchmark_fallback"
+        assert result.get("result_source") == "analytical_benchmark"
+        assert result.get("trace_id")
         job_id = result["job_id"]
 
         # 輪詢非同步排程隊列等待計算完成
@@ -103,12 +106,14 @@ class TestE2EThermalWarpageCellLinkWorkflow:
         assert 'GetCell(Name="Setup")' in wbjn_text
         assert "thermal_sol.TransferData(TargetCell=struct_setup)" in wbjn_text
 
-        # 2. 驗證估算被保留為未確認，絕不偽裝成真實求解。
+        # 2. 驗證分析基準估算被保留為未確認，絕不偽裝成真實求解。
         summary = sandbox.get_summary()
         assert summary is not None
         assert summary.status == JobStatusEnum.COMPLETED
         assert summary.verdict == VerdictEnum.INCONCLUSIVE
-        assert summary.execution.result_source == "estimated"
+        assert summary.execution.execution_mode == "benchmark_fallback"
+        assert summary.execution.result_source == "analytical_benchmark"
+        assert summary.execution.trace_id == result["trace_id"]
         assert not (sandbox.workspace_dir / "solve.out").exists()
         assert (sandbox.workspace_dir / "estimate.txt").exists()
         assert summary.metrics.max_warpage_z_um is not None
@@ -123,14 +128,18 @@ class TestE2EThermalWarpageCellLinkWorkflow:
         # 零 CDN 斷言
         assert "http://" not in html_content and "https://" not in html_content
         assert "INCONCLUSIVE" in html_content
-        assert "estimated" in html_content
+        assert "analytical_benchmark" in html_content
+        assert "benchmark_fallback" in html_content
+        assert result["trace_id"] in html_content
         assert "NOT VERIFIED" in html_content
 
         # 4. 檢驗 report_summary.md 高資訊密度對話摘要
         summary_md = sandbox.artifacts_dir / "report_summary.md"
         assert summary_md.exists(), "必須產出 report_summary.md"
         md_text = summary_md.read_text(encoding="utf-8")
-        assert "estimated" in md_text
+        assert "analytical_benchmark" in md_text
+        assert "benchmark_fallback" in md_text
+        assert result["trace_id"] in md_text
         assert "INCONCLUSIVE" in md_text
 
         # 5. 檢驗白底高清雲圖 PNG (應力與 Z 翹曲)

@@ -127,27 +127,33 @@ def test_unc_path_ignores_named_pipe_and_drive_letter_strings(tmp_path: Path):
 
 
 def test_cli_main_recursively_scans_directory_and_skips_excluded_dirs(tmp_path: Path, capsys):
-    nested = tmp_path / "pkg" / "sub"
+    scan_root = tmp_path / "scan_root"
+    nested = scan_root / "pkg" / "sub"
     nested.mkdir(parents=True)
     bad_file = nested / "bad_unc.py"
     bad_file.write_text('LOG_DIR = r"\\\\Twtrkei017\\e\\shared"\n', encoding="utf-8")
 
-    # 應排除 __pycache__、.venv、.git 及二進位副檔名（如 .pyc、.png）
-    pycache = tmp_path / "__pycache__"
+    # 應排除 __pycache__、.venv、.git 及二進位/SQLite WAL/SHM 副檔名
+    pycache = scan_root / "__pycache__"
     pycache.mkdir()
     (pycache / "ignored.pyc").write_bytes(b"\\\\Twtrkei017\\e\\shared\xff\xfe")
 
-    venv_dir = tmp_path / ".venv"
+    venv_dir = scan_root / ".venv"
     venv_dir.mkdir()
     (venv_dir / "ignored.py").write_text('LOG_DIR = r"\\\\Twtrkei017\\e\\shared"\n', encoding="utf-8")
 
-    git_dir = tmp_path / ".git"
+    git_dir = scan_root / ".git"
     git_dir.mkdir()
     (git_dir / "config").write_text('path = \\\\Twtrkei017\\e\\shared\n', encoding="utf-8")
 
-    (tmp_path / "chart.png").write_bytes(b"\x89PNG\\\\Twtrkei017\\e\\shared\x80")
+    (scan_root / "chart.png").write_bytes(b"\x89PNG\\\\Twtrkei017\\e\\shared\x80")
 
-    rc = cfp.main(["--check", "unc-path", str(tmp_path)])
+    jobs_dir = scan_root / "jobs"
+    jobs_dir.mkdir()
+    for fname in ("queue_state.db", "queue_state.db-shm", "queue_state.db-wal"):
+        (jobs_dir / fname).write_bytes(b"SQLite format 3\x00\\\\Twtrkei017\\e\\shared\xff\xfe")
+
+    rc = cfp.main(["--check", "unc-path", str(scan_root)])
     out = capsys.readouterr().out
     assert rc == 1
     assert "bad_unc.py:1:" in out
@@ -155,12 +161,13 @@ def test_cli_main_recursively_scans_directory_and_skips_excluded_dirs(tmp_path: 
     assert ".venv" not in out
     assert ".git" not in out
     assert "chart.png" not in out
+    assert "queue_state.db" not in out
 
-    # 移除違規檔後，ascii 掃描也必須忽略 .pyc / 二進位檔並通過
+    # 移除違規檔後，ascii 掃描也必須忽略 .pyc / 二進位 / SQLite WAL/SHM 檔並通過
     bad_file.unlink()
     clean_file = nested / "clean.py"
     clean_file.write_text("x = 1  # ascii only\n", encoding="utf-8")
-    assert cfp.main(["--check", "ascii", str(tmp_path)]) == 0
+    assert cfp.main(["--check", "ascii", str(scan_root)]) == 0
 
 
 def test_cli_main_fails_on_nonexistent_path(tmp_path: Path, capsys):

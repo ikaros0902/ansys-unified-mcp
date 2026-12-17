@@ -47,7 +47,9 @@
       display: flex;
       justify-content: space-between;
       align-items: center;
-      margin-bottom: 24px;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
       box-shadow: 0 4px 20px rgba(0, 0, 0, 0.3);
     }
 
@@ -55,7 +57,7 @@
       font-size: 24px;
       font-weight: 700;
       color: var(--text-main);
-      margin-bottom: 6px;
+      margin-bottom: 8px;
       display: flex;
       align-items: center;
       gap: 12px;
@@ -65,7 +67,7 @@
       font-size: 13px;
       color: var(--text-muted);
       display: flex;
-      gap: 16px;
+      gap: 10px;
       flex-wrap: wrap;
     }
 
@@ -106,6 +108,75 @@
       color: #FBBF24;
       border: 1px solid #F59E0B;
       box-shadow: 0 0 15px rgba(245, 158, 11, 0.2);
+    }
+
+    /* 互動式篩選工具列 */
+    .filter-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 10px;
+      background: var(--bg-card);
+      border: 1px solid var(--border-color);
+      border-radius: 10px;
+      padding: 12px 18px;
+      margin-bottom: 22px;
+    }
+
+    .filter-group {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+    }
+
+    .filter-label {
+      font-size: 12px;
+      color: var(--text-muted);
+      font-weight: 600;
+      margin-right: 4px;
+    }
+
+    .filter-btn,
+    .chart-ctrl-btn {
+      background: #0F172A;
+      color: var(--text-muted);
+      border: 1px solid var(--border-color);
+      border-radius: 6px;
+      padding: 5px 11px;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      transition: background 0.15s, color 0.15s, border-color 0.15s;
+    }
+
+    .filter-btn:hover,
+    .chart-ctrl-btn:hover {
+      background: var(--bg-card-hover);
+      color: var(--text-main);
+      border-color: var(--color-primary);
+    }
+
+    .filter-btn.is-active,
+    .chart-ctrl-btn.is-active {
+      background: rgba(56, 189, 248, 0.18);
+      color: #E0F2FE;
+      border-color: var(--color-primary);
+    }
+
+    .series-dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      display: inline-block;
+    }
+
+    .is-hidden-section {
+      display: none !important;
     }
 
     /* KPI 卡片陣列 */
@@ -166,13 +237,15 @@
       margin-bottom: 18px;
       display: flex;
       align-items: center;
-      gap: 10px;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 12px;
       color: var(--text-main);
       border-bottom: 1px solid var(--border-color);
       padding-bottom: 12px;
     }
 
-    /* 向量圖表網格 */
+    /* 向量圖表網格與互動工具列 */
     .charts-grid {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(550px, 1fr));
@@ -186,8 +259,133 @@
       overflow: hidden;
       min-height: 380px;
       display: flex;
+      flex-direction: column;
+      justify-content: center;
+      align-items: stretch;
+      position: relative;
+    }
+
+    .chart-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px;
+      padding: 8px 12px;
+      background: #162032;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .chart-series-controls,
+    .chart-zoom-controls {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .chart-zoom-badge {
+      font-size: 11px;
+      font-family: monospace;
+      color: var(--text-muted);
+      padding: 0 4px;
+    }
+
+    .chart-svg-stage {
+      width: 100%;
+      flex: 1;
+      display: flex;
       justify-content: center;
       align-items: center;
+      overflow: hidden;
+    }
+
+    svg.interactive-svg-chart {
+      user-select: none;
+      touch-action: none;
+    }
+
+    svg.interactive-svg-chart.is-zoomed {
+      cursor: grab;
+    }
+
+    svg.interactive-svg-chart.is-panning {
+      cursor: grabbing;
+    }
+
+    .svg-data-point {
+      cursor: pointer;
+      transition: r 0.12s ease, opacity 0.12s ease;
+    }
+
+    .svg-data-point:hover {
+      opacity: 0.95;
+      stroke: #FFFFFF;
+      stroke-width: 2;
+    }
+
+    .svg-tooltip {
+      position: fixed;
+      z-index: 1500;
+      display: none;
+      pointer-events: none;
+      background: rgba(15, 23, 42, 0.96);
+      color: #F8FAFC;
+      border: 1px solid #38BDF8;
+      border-radius: 6px;
+      padding: 6px 10px;
+      font-size: 12px;
+      font-family: monospace;
+      box-shadow: 0 6px 20px rgba(0, 0, 0, 0.45);
+      max-width: 340px;
+      white-space: nowrap;
+    }
+
+    /* 可排序工程指標明細表 */
+    .table-wrap {
+      overflow-x: auto;
+    }
+
+    .metrics-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 13px;
+    }
+
+    .metrics-table th,
+    .metrics-table td {
+      text-align: left;
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border-color);
+    }
+
+    .metrics-table th {
+      background: #0F172A;
+      color: var(--text-muted);
+      font-weight: 700;
+      cursor: pointer;
+      user-select: none;
+      white-space: nowrap;
+    }
+
+    .metrics-table th:hover {
+      color: var(--color-primary);
+    }
+
+    .sort-arrow {
+      font-size: 11px;
+      margin-left: 4px;
+      opacity: 0.7;
+    }
+
+    .metrics-table tbody tr:hover {
+      background: rgba(56, 189, 248, 0.08);
+    }
+
+    .metric-val-cell {
+      font-family: monospace;
+      font-weight: 700;
+      color: var(--color-primary);
     }
 
     /* 雲圖相簿 (白底 PNG) */
@@ -360,6 +558,10 @@
           <span>🆔 作業 ID: <strong>{{JOB_ID}}</strong></span>
           <span>⚙️ 工作流: <strong>{{WORKFLOW_TYPE}}</strong></span>
           <span>🏷️ 標籤: <strong>{{TAG}}</strong></span>
+          <span>🧭 執行模式: <strong>{{EXECUTION_MODE}}</strong></span>
+          <span>🔎 來源: <strong>{{RESULT_SOURCE}}</strong></span>
+          <span>🧬 Trace ID: <strong>{{TRACE_ID}}</strong></span>
+          <span>🧩 ANSYS: <strong>{{ANSYS_VERSION}}</strong></span>
           <span>⏱️ 計算耗時: <strong>{{DURATION_SECONDS}} 秒</strong></span>
           <span>📅 完成時間: <strong>{{FINISHED_AT}}</strong></span>
         </div>
@@ -371,8 +573,22 @@
       </div>
     </header>
 
+    <!-- 全域區塊檢視篩選 -->
+    <nav id="sectionFilterBar" class="filter-toolbar" aria-label="Dashboard Section Filters">
+      <div class="filter-group">
+        <span class="filter-label">模組視圖篩選：</span>
+        <button type="button" class="filter-btn is-active" data-section-filter="all">全部顯示</button>
+        <button type="button" class="filter-btn" data-section-filter="kpi">KPI 指標</button>
+        <button type="button" class="filter-btn" data-section-filter="charts">互動圖表</button>
+        <button type="button" class="filter-btn" data-section-filter="table">指標明細表</button>
+        <button type="button" class="filter-btn" data-section-filter="gallery">雲圖相簿</button>
+        <button type="button" class="filter-btn" data-section-filter="diagnostics">診斷日誌</button>
+      </div>
+      <span class="filter-label">離線自包含互動式報告（支援圖表縮放、懸浮讀值、序列切換與表頭排序）</span>
+    </nav>
+
     <!-- KPI 關鍵指標卡陣列 -->
-    <section class="kpi-grid">
+    <section class="kpi-grid" data-section="kpi">
       <div class="kpi-card">
         <div class="kpi-title">最大 von-Mises 等效應力</div>
         <div class="kpi-value">{{MAX_STRESS_MPA}}</div>
@@ -406,19 +622,95 @@
     </section>
 
     <!-- 向量圖表區塊 -->
-    <section class="section-box">
+    <section class="section-box" data-section="charts">
       <div class="section-title">
-        📈 物理響應與收斂歷史 (Interactive Vector Charts)
+        <span>📈 物理響應與收斂歷史 (Interactive Vector Charts)</span>
       </div>
       <div class="charts-grid">
         {{CHARTS_HTML}}
       </div>
     </section>
 
-    <!-- 高解析度白底雲圖相簿 -->
-    <section class="section-box">
+    <!-- 互動式可排序工程指標表 -->
+    <section class="section-box" data-section="table">
       <div class="section-title">
-        🖼️ 模擬場結果雲圖 (High-Resolution Contours)
+        <span>📋 工程指標明細與排序表 (Sortable Metrics)</span>
+        <div id="metricCategoryFilters" class="filter-group">
+          <button type="button" class="filter-btn is-active" data-metric-cat="all">全部領域</button>
+          <button type="button" class="filter-btn" data-metric-cat="structural">結構應力</button>
+          <button type="button" class="filter-btn" data-metric-cat="dynamics">動力振動</button>
+          <button type="button" class="filter-btn" data-metric-cat="explicit">顯式能量</button>
+          <button type="button" class="filter-btn" data-metric-cat="surrogate">代理收斂</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table id="metricsTable" class="metrics-table">
+          <thead>
+            <tr>
+              <th data-sort-col="0" data-sort-type="text">指標名稱 <span class="sort-arrow">↕</span></th>
+              <th data-sort-col="1" data-sort-type="text">分析領域 <span class="sort-arrow">↕</span></th>
+              <th data-sort-col="2" data-sort-type="number">量測數值 <span class="sort-arrow">↕</span></th>
+              <th data-sort-col="3" data-sort-type="text">基準 / 備註 <span class="sort-arrow">↕</span></th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr data-category="structural">
+              <td>最大 von-Mises 等效應力</td>
+              <td>結構應力</td>
+              <td class="metric-val-cell">{{MAX_STRESS_MPA}}</td>
+              <td>降伏強度: {{YIELD_STRENGTH_MPA}}</td>
+            </tr>
+            <tr data-category="structural">
+              <td>最小結構安全係數 (SF)</td>
+              <td>結構應力</td>
+              <td class="metric-val-cell">{{SAFETY_FACTOR}}</td>
+              <td>{{SAFETY_FACTOR_STATUS}}</td>
+            </tr>
+            <tr data-category="structural">
+              <td>最大總變形量 / 翹曲</td>
+              <td>結構應力</td>
+              <td class="metric-val-cell">{{MAX_DISPLACEMENT}}</td>
+              <td>{{DISPLACEMENT_SUB}}</td>
+            </tr>
+            <tr data-category="dynamics">
+              <td>一階固有頻率</td>
+              <td>動力振動</td>
+              <td class="metric-val-cell">{{FIRST_MODE_FREQ}}</td>
+              <td>{{MODAL_MASS_SUB}}</td>
+            </tr>
+            <tr data-category="explicit">
+              <td>沙漏能佔總能量比率</td>
+              <td>顯式能量</td>
+              <td class="metric-val-cell">{{HOURGLASS_RATIO}}</td>
+              <td>建議門檻 &lt; 5.0%</td>
+            </tr>
+            <tr data-category="explicit">
+              <td>質量縮放增量比率</td>
+              <td>顯式能量</td>
+              <td class="metric-val-cell">{{MASS_SCALING}}</td>
+              <td>建議門檻 &lt; 2.0%</td>
+            </tr>
+            <tr data-category="surrogate">
+              <td>optiSLang MOP CoP</td>
+              <td>代理收斂</td>
+              <td class="metric-val-cell">{{COP_SCORE}}</td>
+              <td>代理預測吻合度</td>
+            </tr>
+            <tr data-category="surrogate">
+              <td>最終力平衡收斂殘差</td>
+              <td>代理收斂</td>
+              <td class="metric-val-cell">{{CONV_RESIDUAL}}</td>
+              <td>L2 Norm 收斂指標</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 高解析度白底雲圖相簿 -->
+    <section class="section-box" data-section="gallery">
+      <div class="section-title">
+        <span>🖼️ 模擬場結果雲圖 (High-Resolution Contours)</span>
       </div>
       <div class="gallery-grid">
         {{GALLERY_HTML}}
@@ -426,9 +718,15 @@
     </section>
 
     <!-- 前置檢查與物理守護診斷報告 -->
-    <section class="section-box">
+    <section class="section-box" data-section="diagnostics">
       <div class="section-title">
-        🛡️ 前置物理閘門檢核與 Sentinel 守護日誌
+        <span>🛡️ 前置物理閘門檢核與 Sentinel 守護日誌</span>
+        <div id="diagSeverityFilters" class="filter-group">
+          <button type="button" class="filter-btn is-active" data-diag-filter="all">全部狀態</button>
+          <button type="button" class="filter-btn" data-diag-filter="pass">PASS</button>
+          <button type="button" class="filter-btn" data-diag-filter="warn">WARN</button>
+          <button type="button" class="filter-btn" data-diag-filter="fatal">FATAL</button>
+        </div>
       </div>
       <div class="diagnostics-box">
         {{DIAGNOSTICS_HTML}}
@@ -439,6 +737,9 @@
       ANSYS Unified MCP 2.0 系統級自動化求解架構 | 自包含離線報告儀表板 | 生成時間: {{GENERATED_AT}}
     </footer>
   </div>
+
+  <!-- 互動式 SVG 懸浮數值提示 -->
+  <div id="svgTooltip" class="svg-tooltip" role="status" aria-live="polite"></div>
 
   <!-- 燈箱 Modal -->
   <div id="imageModal" class="modal" onclick="closeModal()">
@@ -459,6 +760,272 @@
     document.addEventListener('keydown', function(e) {
       if (e.key === 'Escape') closeModal();
     });
+
+    (function initInteractiveDashboard() {
+      // 1. 全域模組區塊篩選
+      var sectionButtons = document.querySelectorAll('#sectionFilterBar [data-section-filter]');
+      var sections = document.querySelectorAll('[data-section]');
+      sectionButtons.forEach(function(btn) {
+        btn.addEventListener('click', function() {
+          var target = btn.getAttribute('data-section-filter');
+          sectionButtons.forEach(function(b) { b.classList.remove('is-active'); });
+          btn.classList.add('is-active');
+          sections.forEach(function(sec) {
+            var name = sec.getAttribute('data-section');
+            if (target === 'all' || name === target) {
+              sec.classList.remove('is-hidden-section');
+            } else {
+              sec.classList.add('is-hidden-section');
+            }
+          });
+        });
+      });
+
+      // 2. 診斷嚴重度篩選
+      var diagButtons = document.querySelectorAll('#diagSeverityFilters [data-diag-filter]');
+      var diagItems = document.querySelectorAll('.diag-item[data-severity]');
+      diagButtons.forEach(function(btn) {
+        btn.addEventListener('click', function() {
+          var sev = btn.getAttribute('data-diag-filter');
+          diagButtons.forEach(function(b) { b.classList.remove('is-active'); });
+          btn.classList.add('is-active');
+          diagItems.forEach(function(item) {
+            item.style.display = (sev === 'all' || item.getAttribute('data-severity') === sev) ? '' : 'none';
+          });
+        });
+      });
+
+      // 3. 工程指標明細表分類篩選與欄位排序
+      var metricCatBtns = document.querySelectorAll('#metricCategoryFilters [data-metric-cat]');
+      var metricsTable = document.getElementById('metricsTable');
+      if (metricsTable) {
+        var tbody = metricsTable.querySelector('tbody');
+        metricCatBtns.forEach(function(btn) {
+          btn.addEventListener('click', function() {
+            var cat = btn.getAttribute('data-metric-cat');
+            metricCatBtns.forEach(function(b) { b.classList.remove('is-active'); });
+            btn.classList.add('is-active');
+            Array.from(tbody.querySelectorAll('tr')).forEach(function(row) {
+              row.style.display = (cat === 'all' || row.getAttribute('data-category') === cat) ? '' : 'none';
+            });
+          });
+        });
+
+        var sortState = { col: -1, asc: true };
+        metricsTable.querySelectorAll('th[data-sort-col]').forEach(function(th) {
+          th.addEventListener('click', function() {
+            var colIdx = parseInt(th.getAttribute('data-sort-col'), 10);
+            var sortType = th.getAttribute('data-sort-type') || 'text';
+            sortState.asc = (sortState.col === colIdx) ? !sortState.asc : true;
+            sortState.col = colIdx;
+
+            metricsTable.querySelectorAll('th .sort-arrow').forEach(function(el) { el.textContent = '↕'; });
+            var arrow = th.querySelector('.sort-arrow');
+            if (arrow) arrow.textContent = sortState.asc ? '▲' : '▼';
+
+            var rows = Array.from(tbody.querySelectorAll('tr'));
+            rows.sort(function(a, b) {
+              var aText = (a.children[colIdx] && a.children[colIdx].textContent || '').trim();
+              var bText = (b.children[colIdx] && b.children[colIdx].textContent || '').trim();
+              if (sortType === 'number') {
+                var aNum = parseFloat(aText.replace(/[^0-9eE.+\-]/g, ''));
+                var bNum = parseFloat(bText.replace(/[^0-9eE.+\-]/g, ''));
+                var aMissing = isNaN(aNum);
+                var bMissing = isNaN(bNum);
+                if (aMissing && bMissing) return 0;
+                if (aMissing) return 1;
+                if (bMissing) return -1;
+                return sortState.asc ? (aNum - bNum) : (bNum - aNum);
+              }
+              return sortState.asc ? aText.localeCompare(bText) : bText.localeCompare(aText);
+            });
+            rows.forEach(function(r) { tbody.appendChild(r); });
+          });
+        });
+      }
+
+      // 4. SVG 懸浮數值 Tooltip、序列切換按鈕與 Zoom/Pan/Reset 控制
+      var tooltipEl = document.getElementById('svgTooltip');
+      function showTooltip(evt, text) {
+        if (!tooltipEl || !text) return;
+        tooltipEl.textContent = text;
+        tooltipEl.style.display = 'block';
+        var pad = 12;
+        var maxX = window.innerWidth - tooltipEl.offsetWidth - pad;
+        var maxY = window.innerHeight - tooltipEl.offsetHeight - pad;
+        var left = Math.min(evt.clientX + pad, Math.max(pad, maxX));
+        var top = Math.min(evt.clientY - 28, Math.max(pad, maxY));
+        tooltipEl.style.left = left + 'px';
+        tooltipEl.style.top = Math.max(pad, top) + 'px';
+      }
+      function hideTooltip() {
+        if (tooltipEl) tooltipEl.style.display = 'none';
+      }
+
+      document.querySelectorAll('.chart-container').forEach(function(container) {
+        var svg = container.querySelector('svg.interactive-svg-chart');
+        if (!svg) return;
+
+        // 包裹 SVG 舞台以隔離上方工具列
+        var stage = document.createElement('div');
+        stage.className = 'chart-svg-stage';
+        svg.parentNode.insertBefore(stage, svg);
+        stage.appendChild(svg);
+
+        var toolbar = document.createElement('div');
+        toolbar.className = 'chart-toolbar';
+
+        var seriesGroup = document.createElement('div');
+        seriesGroup.className = 'chart-series-controls';
+
+        var seriesEls = Array.from(svg.querySelectorAll('g.chart-series[data-series]'));
+        if (seriesEls.length > 1) {
+          var allBtn = document.createElement('button');
+          allBtn.type = 'button';
+          allBtn.className = 'chart-ctrl-btn is-active';
+          allBtn.textContent = '全部序列';
+          allBtn.addEventListener('click', function() {
+            seriesEls.forEach(function(g) { g.style.display = ''; });
+            seriesGroup.querySelectorAll('[data-series-toggle]').forEach(function(b) {
+              b.classList.add('is-active');
+            });
+            allBtn.classList.add('is-active');
+          });
+          seriesGroup.appendChild(allBtn);
+
+          seriesEls.forEach(function(g) {
+            var sid = g.getAttribute('data-series');
+            var slabel = g.getAttribute('data-label') || sid;
+            var scolor = g.getAttribute('data-color') || '#38BDF8';
+            var btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'chart-ctrl-btn is-active';
+            btn.setAttribute('data-series-toggle', sid);
+
+            var dot = document.createElement('span');
+            dot.className = 'series-dot';
+            dot.style.backgroundColor = scolor;
+            btn.appendChild(dot);
+            btn.appendChild(document.createTextNode(slabel));
+
+            btn.addEventListener('click', function() {
+              var visible = g.style.display !== 'none';
+              g.style.display = visible ? 'none' : '';
+              btn.classList.toggle('is-active', !visible);
+              var anyHidden = seriesEls.some(function(el) { return el.style.display === 'none'; });
+              allBtn.classList.toggle('is-active', !anyHidden);
+            });
+            seriesGroup.appendChild(btn);
+          });
+        }
+
+        // ViewBox Zoom / Pan / Reset 控制
+        var rawVb = (svg.getAttribute('data-orig-viewbox') || svg.getAttribute('viewBox') || '0 0 750 400').trim().split(/\s+/).map(Number);
+        var origVb = { x: rawVb[0] || 0, y: rawVb[1] || 0, w: rawVb[2] || 750, h: rawVb[3] || 400 };
+        var curVb = { x: origVb.x, y: origVb.y, w: origVb.w, h: origVb.h };
+
+        var zoomGroup = document.createElement('div');
+        zoomGroup.className = 'chart-zoom-controls';
+        var zoomReadout = document.createElement('span');
+        zoomReadout.className = 'chart-zoom-badge';
+        zoomReadout.textContent = '100%';
+
+        function applyViewBox() {
+          svg.setAttribute('viewBox', curVb.x.toFixed(2) + ' ' + curVb.y.toFixed(2) + ' ' + curVb.w.toFixed(2) + ' ' + curVb.h.toFixed(2));
+          var pct = Math.round((origVb.w / curVb.w) * 100);
+          zoomReadout.textContent = pct + '%';
+          svg.classList.toggle('is-zoomed', pct > 101);
+        }
+
+        function zoomBy(factor, cxRatio, cyRatio) {
+          var newW = Math.max(origVb.w * 0.2, Math.min(origVb.w, curVb.w * factor));
+          var newH = Math.max(origVb.h * 0.2, Math.min(origVb.h, curVb.h * factor));
+          var fx = (typeof cxRatio === 'number') ? cxRatio : 0.5;
+          var fy = (typeof cyRatio === 'number') ? cyRatio : 0.5;
+          curVb.x = Math.max(origVb.x, Math.min(origVb.x + origVb.w - newW, curVb.x + (curVb.w - newW) * fx));
+          curVb.y = Math.max(origVb.y, Math.min(origVb.y + origVb.h - newH, curVb.y + (curVb.h - newH) * fy));
+          curVb.w = newW;
+          curVb.h = newH;
+          applyViewBox();
+        }
+
+        function resetZoom() {
+          curVb = { x: origVb.x, y: origVb.y, w: origVb.w, h: origVb.h };
+          applyViewBox();
+        }
+
+        var btnIn = document.createElement('button');
+        btnIn.type = 'button';
+        btnIn.className = 'chart-ctrl-btn';
+        btnIn.setAttribute('data-zoom-action', 'in');
+        btnIn.textContent = '放大 +';
+        btnIn.addEventListener('click', function() { zoomBy(0.75); });
+
+        var btnOut = document.createElement('button');
+        btnOut.type = 'button';
+        btnOut.className = 'chart-ctrl-btn';
+        btnOut.setAttribute('data-zoom-action', 'out');
+        btnOut.textContent = '縮小 -';
+        btnOut.addEventListener('click', function() { zoomBy(1.3333); });
+
+        var btnReset = document.createElement('button');
+        btnReset.type = 'button';
+        btnReset.className = 'chart-ctrl-btn';
+        btnReset.setAttribute('data-zoom-action', 'reset');
+        btnReset.textContent = '重設 1:1';
+        btnReset.addEventListener('click', resetZoom);
+
+        zoomGroup.appendChild(zoomReadout);
+        zoomGroup.appendChild(btnIn);
+        zoomGroup.appendChild(btnOut);
+        zoomGroup.appendChild(btnReset);
+
+        toolbar.appendChild(seriesGroup);
+        toolbar.appendChild(zoomGroup);
+        container.insertBefore(toolbar, stage);
+
+        svg.addEventListener('wheel', function(evt) {
+          evt.preventDefault();
+          var rect = svg.getBoundingClientRect();
+          var rx = rect.width > 0 ? (evt.clientX - rect.left) / rect.width : 0.5;
+          var ry = rect.height > 0 ? (evt.clientY - rect.top) / rect.height : 0.5;
+          zoomBy(evt.deltaY < 0 ? 0.85 : 1.18, rx, ry);
+        }, { passive: false });
+
+        var dragStart = null;
+        svg.addEventListener('mousedown', function(evt) {
+          if (curVb.w >= origVb.w * 0.99) return;
+          dragStart = { clientX: evt.clientX, clientY: evt.clientY, vx: curVb.x, vy: curVb.y };
+          svg.classList.add('is-panning');
+        });
+        window.addEventListener('mousemove', function(evt) {
+          if (!dragStart) return;
+          var rect = svg.getBoundingClientRect();
+          if (rect.width <= 0 || rect.height <= 0) return;
+          var dx = (evt.clientX - dragStart.clientX) * (curVb.w / rect.width);
+          var dy = (evt.clientY - dragStart.clientY) * (curVb.h / rect.height);
+          curVb.x = Math.max(origVb.x, Math.min(origVb.x + origVb.w - curVb.w, dragStart.vx - dx));
+          curVb.y = Math.max(origVb.y, Math.min(origVb.y + origVb.h - curVb.h, dragStart.vy - dy));
+          applyViewBox();
+        });
+        window.addEventListener('mouseup', function() {
+          if (dragStart) {
+            dragStart = null;
+            svg.classList.remove('is-panning');
+          }
+        });
+
+        svg.querySelectorAll('.svg-data-point').forEach(function(pt) {
+          pt.addEventListener('mouseenter', function(evt) {
+            showTooltip(evt, pt.getAttribute('data-tooltip'));
+          });
+          pt.addEventListener('mousemove', function(evt) {
+            showTooltip(evt, pt.getAttribute('data-tooltip'));
+          });
+          pt.addEventListener('mouseleave', hideTooltip);
+        });
+      });
+    })();
   </script>
 </body>
 </html>

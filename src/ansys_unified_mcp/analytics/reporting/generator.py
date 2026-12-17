@@ -169,12 +169,23 @@ class ReportGenerator:
         # 渲染診斷日誌
         diagnostics_html = self._build_diagnostics_html(summary)
 
+        resolved_mode = execution.execution_mode or (
+            "native_solver" if source_verified else "benchmark_fallback"
+        )
+        resolved_source = execution.result_source or "unverified"
+        resolved_trace = execution.trace_id or "N/A"
+        resolved_ansys_ver = execution.ansys_version or "unavailable"
+
         # 模板標籤替換
         replacements = {
             "{{JOB_ID}}": summary.job_id,
             "{{TITLE}}": f"{summary.workflow_type.upper()} 模擬分析工程儀表板",
             "{{WORKFLOW_TYPE}}": summary.workflow_type,
             "{{TAG}}": summary.tag,
+            "{{TRACE_ID}}": escape(resolved_trace),
+            "{{EXECUTION_MODE}}": escape(resolved_mode),
+            "{{RESULT_SOURCE}}": escape(resolved_source),
+            "{{ANSYS_VERSION}}": escape(resolved_ansys_ver),
             "{{DURATION_SECONDS}}": f"{execution.duration_seconds or 0.0:.1f}",
             "{{FINISHED_AT}}": execution.finished_at or execution.created_at,
             "{{VERDICT_CLASS}}": verdict_class,
@@ -265,12 +276,18 @@ class ReportGenerator:
         overview_path = summary.artifacts.get("overview_html", "未生成")
         summary_path = summary.artifacts.get("summary_json", "未生成")
         contour_path = summary.artifacts.get("contour_image", "未生成")
+        resolved_mode = execution.execution_mode or (
+            "native_solver" if source_verified else "benchmark_fallback"
+        )
+        resolved_trace = execution.trace_id or "N/A"
+        resolved_ansys_ver = execution.ansys_version or "unavailable"
 
         md_content = f"""### 📊 ANSYS CAE 模擬分析報告：[{summary.job_id}]
 - **分析工況**：{summary.workflow_type.upper()}（標籤：`{summary.tag}`）
 - **最終判定**：{status_emoji} **{effective_verdict.value}**（狀態：`{summary.status.value}`）
 - **計算耗時**：`{execution.duration_seconds or 0.0:.2f} 秒`（求解器：`{execution.solver_name}`）
 - **結果來源**：`{execution.result_source or 'unverified'}`
+- **執行模式**：`{resolved_mode}`（Trace ID：`{resolved_trace}` | ANSYS：`{resolved_ansys_ver}`）
 - **核心工程指標**：
   - 最大等效應力：{stress_text}（安全係數：{sf_text}）
   - 最大翹曲/變形：{disp_text}
@@ -419,6 +436,11 @@ class ReportGenerator:
         items: List[str] = []
         result_source = escape(summary.execution.result_source or "unverified")
         source_verified = self._has_verified_solver_result(summary)
+        execution_mode = escape(
+            summary.execution.execution_mode or ("native_solver" if source_verified else "benchmark_fallback")
+        )
+        trace_id = escape(summary.execution.trace_id or "N/A")
+        ansys_version = escape(summary.execution.ansys_version or "unavailable")
         effective_verdict = (
             summary.verdict
             if source_verified or summary.status in {JobStatusEnum.FAILED, JobStatusEnum.ABORTED}
@@ -426,30 +448,30 @@ class ReportGenerator:
         )
         evidence_reason = escape(str(summary.execution.result_evidence.get("reason", "")))
         items.append(f"""
-          <div class="diag-item">
-            <span class="diag-badge diag-warn">RESULT SOURCE</span>
-            <strong>結果來源：{result_source}</strong>
-            <p style="color: #94A3B8; margin-top: 4px;">驗證狀態：{'product_reader verified' if source_verified else '尚未通過產品專屬結果讀回驗證'}。{evidence_reason}</p>
+          <div class="diag-item" data-severity="{'pass' if source_verified else 'warn'}">
+            <span class="diag-badge {'diag-pass' if source_verified else 'diag-warn'}">RESULT SOURCE</span>
+            <strong>結果來源：{result_source}（執行模式：{execution_mode}）</strong>
+            <p style="color: #94A3B8; margin-top: 4px;">驗證狀態：{'product_reader verified' if source_verified else '尚未通過產品專屬結果讀回驗證'} | Trace ID：<code>{trace_id}</code> | ANSYS：<code>{ansys_version}</code>。{evidence_reason}</p>
           </div>""")
 
         # 熔斷狀態
         if summary.execution.circuit_breaker_triggered:
             items.append(f"""
-          <div class="diag-item">
+          <div class="diag-item" data-severity="fatal">
             <span class="diag-badge diag-fatal">CIRCUIT BREAKER TRIGGERED</span>
             <strong>早期物理發散熔斷攔截</strong>
             <p style="color: #F87171; margin-top: 4px;">{summary.execution.circuit_breaker_reason or '未知熔斷原因'}</p>
           </div>""")
         elif effective_verdict == VerdictEnum.INCONCLUSIVE:
             items.append("""
-          <div class="diag-item">
+          <div class="diag-item" data-severity="warn">
             <span class="diag-badge diag-warn">NOT VERIFIED</span>
             <strong>未確認求解器結果</strong>
             <p style="color: #94A3B8; margin-top: 4px;">Sentinel 狀態不代表工程求解成功；需檢查下方結果來源與診斷。</p>
           </div>""")
         else:
             items.append("""
-          <div class="diag-item">
+          <div class="diag-item" data-severity="pass">
             <span class="diag-badge diag-pass">PASS</span>
             <strong>Sentinel 物理健康守護正常</strong>
             <p style="color: #94A3B8; margin-top: 4px;">未偵測到沙漏能超標 (>5%)、質量縮放暴增、數值 NaN/Inf 或嚴重負滑移能。</p>
@@ -459,9 +481,9 @@ class ReportGenerator:
         if summary.failure_reasons:
             for r in summary.failure_reasons:
                 items.append(f"""
-          <div class="diag-item">
+          <div class="diag-item" data-severity="warn">
             <span class="diag-badge diag-warn">ISSUE</span>
-            <span>{r}</span>
+            <span>{escape(r)}</span>
           </div>""")
 
         # 若無異常
@@ -471,7 +493,7 @@ class ReportGenerator:
             and effective_verdict != VerdictEnum.INCONCLUSIVE
         ):
             items.append("""
-          <div class="diag-item">
+          <div class="diag-item" data-severity="pass">
             <span class="diag-badge diag-pass">READY</span>
             <span>前置安全閘門核驗通過，無阻斷性物理衝突。</span>
           </div>""")

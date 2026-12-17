@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -88,7 +89,12 @@ def run_thermal_warpage(
             "prescription_report": gate_report.to_dict(),
         }
 
-    # 2. 準備作業配置
+    # 2. 準備作業配置（誠實雙軌：標記為基準估算）
+    trace_id = uuid.uuid4().hex
+    backend_notice = (
+        "Executed via internal analytical/numerical benchmark engine; "
+        "no native ANSYS thermal-structural solver was invoked."
+    )
     config = {
         "workflow_type": "thermal_warpage",
         "cad_or_stackup_file": cad_or_stackup_file,
@@ -101,12 +107,15 @@ def run_thermal_warpage(
         "youngs_modulus_pa": youngs_modulus_pa,
         "tag": tag,
         "solver": "ANSYS Mechanical",
-        "result_source": "estimated",
+        "trace_id": trace_id,
+        "execution_mode": "benchmark_fallback",
+        "result_source": "analytical_benchmark",
+        "backend_notice": backend_notice,
     }
 
     # 3. 定義沙盒執行邏輯
     def thermal_warpage_runner(sandbox: JobSandbox, cfg: Dict[str, Any]) -> None:
-        logger.info(f"開始執行熱翹曲沙盒計算: {sandbox.job_id}")
+        logger.info(f"開始執行熱翹曲基準估算: {sandbox.job_id} (trace_id={cfg['trace_id']})")
 
         # 利用 WorkbenchCellLinkEngine 建立熱-結構拓撲鏈結
         link_engine = WorkbenchCellLinkEngine()
@@ -133,7 +142,9 @@ def run_thermal_warpage(
         # 估算資料不得放入 solver log 或標示為已收斂。
         estimate_file = sandbox.workspace_dir / "estimate.txt"
         with open(estimate_file, "w", encoding="utf-8") as f:
-            f.write("RESULT SOURCE: ESTIMATED (no ANSYS solver was run)\n")
+            f.write("EXECUTION MODE: benchmark_fallback (no ANSYS solver was run)\n")
+            f.write("RESULT SOURCE: analytical_benchmark\n")
+            f.write(f"TRACE ID: {cfg['trace_id']}\n")
             f.write(f"Reference Temperature: {temperature_ref_c} C, Operating: {temperature_operating_c} C, Delta-T: {delta_t} C\n")
             f.write(f"Boundary Condition: {support_type} Isostatic Restraints\n")
             f.write(f"Max Z-Warpage: {max_warpage_um:.2f} um\n")
@@ -176,13 +187,16 @@ def run_thermal_warpage(
         )
 
         verdict = VerdictEnum.INCONCLUSIVE
-        failure_reasons = ["目前輸出為估算值；尚未執行 ANSYS 求解，不能作為工程驗收結果。"]
+        failure_reasons = ["目前輸出為分析基準估算值 (benchmark_fallback)；尚未執行 ANSYS 求解，不能作為工程驗收結果。"]
 
         summary = sandbox.get_summary()
         if summary:
             summary.metrics = metrics
             summary.verdict = verdict
-            summary.execution.result_source = "estimated"
+            summary.execution.trace_id = str(cfg["trace_id"])
+            summary.execution.execution_mode = "benchmark_fallback"
+            summary.execution.result_source = "analytical_benchmark"
+            summary.execution.backend_notice = str(cfg["backend_notice"])
             summary.failure_reasons.extend(failure_reasons)
             summary.artifacts.update({
                 "warpage_contour": str(warpage_png.relative_to(sandbox.sandbox_dir)),
@@ -194,8 +208,9 @@ def run_thermal_warpage(
 
         try:
             reporter = ReportGenerator()
-            reporter.build_overview_html(sandbox=sandbox)
-            reporter.build_markdown_summary(sandbox=sandbox)
+            reporter.build_overview_html(sandbox=sandbox, summary=summary)
+            if summary:
+                reporter.generate_dialog_summary(summary=summary, sandbox=sandbox)
         except Exception as e:
             logger.error(f"報告合成異常: {e}")
 
@@ -208,5 +223,7 @@ def run_thermal_warpage(
         runner_fn=thermal_warpage_runner,
         target_duration=3.0,
     )
+    if resp.get("ok"):
+        resp.setdefault("backend_notice", backend_notice)
 
     return resp

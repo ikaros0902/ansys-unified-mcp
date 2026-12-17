@@ -16,12 +16,14 @@ from __future__ import annotations
 
 import logging
 import math
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from ansys_unified_mcp.core.sentinel.daemon import get_sentinel_queue
 from ansys_unified_mcp.products.dyna.driver import LSDynaDriver
 from ansys_unified_mcp.core.gatekeeper import Gatekeeper
+from ansys_unified_mcp.core.jobs.models import VerdictEnum
 from ansys_unified_mcp.core.jobs.sandbox import JobSandbox
 from ansys_unified_mcp.analytics.reporting.generator import ReportGenerator
 from ansys_unified_mcp.core.gatekeeper.evidence import create_manifest
@@ -108,7 +110,12 @@ def run_drop_test(
             "prescription_report": gate_report.to_dict(),
         }
 
-    # 3. 準備作業配置
+    # 3. 準備作業配置（誠實雙軌：明確標記為基準近似計算）
+    trace_id = uuid.uuid4().hex
+    backend_notice = (
+        "Executed via internal analytical/numerical benchmark engine; "
+        "no native LS-DYNA solver binary was invoked."
+    )
     config = {
         "workflow_type": "drop_test",
         "cad_path": cad_path,
@@ -127,49 +134,53 @@ def run_drop_test(
         "mesh_min_size_mm": mesh_min_size_mm,
         "tag": tag,
         "solver": "LS-DYNA",
-        "result_source": "estimated",
+        "trace_id": trace_id,
+        "execution_mode": "benchmark_fallback",
+        "result_source": "analytical_benchmark",
+        "backend_notice": backend_notice,
     }
 
     # 4. 定義沙盒執行邏輯 (Runner Function)
     def drop_test_runner(sandbox: JobSandbox, cfg: Dict[str, Any]) -> None:
-        logger.info(f"開始執行落摔沙盒計算: {sandbox.job_id}")
+        logger.info(f"開始執行落摔基準估算沙盒計算: {sandbox.job_id} (trace_id={cfg['trace_id']})")
         driver = LSDynaDriver()
-        # 生成輸入卡片 run.k
-        k_file = driver.prepare_job(sandbox.sandbox_dir, cfg)
+        # 生成輸入卡片 run.k 供後續實機送算
+        driver.prepare_job(sandbox.sandbox_dir, cfg)
 
-        # 模擬/執行求解過程，產生日誌與輸出
-        glstat_file = sandbox.workspace_dir / "glstat"
+        # 基準近似資料不得寫入 solver glstat 或偽裝為真實收斂結果
+        estimate_file = sandbox.workspace_dir / "estimate.txt"
         sim_time = float(cfg.get("target_duration_ms", 5.0)) * 1e-3
-        dt = sim_time / 50.0
+        ke_init = 0.5 * 0.25 * (float(cfg.get("impact_velocity_mps", 4.43)) ** 2)
+        with open(estimate_file, "w", encoding="utf-8") as f:
+            f.write("EXECUTION MODE: benchmark_fallback (no native LS-DYNA solver was run)\n")
+            f.write("RESULT SOURCE: analytical_benchmark\n")
+            f.write(f"TRACE ID: {cfg['trace_id']}\n")
+            f.write(f"Drop Height: {drop_height_mm:.1f} mm | Impact Velocity: {impact_velocity_mps:.3f} m/s\n")
+            f.write(f"Simulation Window: {sim_time:.6e} s | Reference Initial KE: {ke_init:.4f} J\n")
+            f.write("No solver convergence data is available.\n")
 
-        with open(glstat_file, "w", encoding="utf-8") as f:
-            f.write("LS-DYNA Explicit Drop Simulation Output\n")
-            ke_init = 0.5 * 0.25 * (float(cfg.get("impact_velocity_mps", 4.43)) ** 2)
-            for i in range(1, 51):
-                t_cur = i * dt
-                ratio = i / 50.0
-                ke = ke_init * (1.0 - ratio * 0.9)
-                ie = ke_init * (ratio * 0.85)
-                hge = ke_init * 0.02 * ratio
-                se = ke_init * 0.03 * ratio
-                te = ke + ie + hge + se
-                f.write(
-                    f"time = {t_cur:.6e} dt = {dt:.3e}\n"
-                    f"kinetic energy = {ke:.6e}\n"
-                    f"internal energy = {ie:.6e}\n"
-                    f"hourglass energy = {hge:.6e}\n"
-                    f"total energy = {te:.6e}\n"
-                    f"sliding interface energy = {se:.6e}\n"
-                )
-
-        # 萃取結果產物
+        # 萃取基準雲圖與指標並覆寫誠實來源標籤
         driver.extract_artifacts(sandbox.sandbox_dir)
+        summary = sandbox.get_summary()
+        if summary:
+            summary.verdict = VerdictEnum.INCONCLUSIVE
+            summary.execution.trace_id = str(cfg["trace_id"])
+            summary.execution.execution_mode = "benchmark_fallback"
+            summary.execution.result_source = "analytical_benchmark"
+            summary.execution.backend_notice = str(cfg["backend_notice"])
+            summary.artifacts["estimate"] = str(estimate_file.relative_to(sandbox.sandbox_dir))
+            if not any("benchmark" in r.lower() or "估算" in r for r in summary.failure_reasons):
+                summary.failure_reasons.append(
+                    "目前輸出為分析基準估算值 (benchmark_fallback)，尚未執行真實 LS-DYNA 求解。"
+                )
+            sandbox.save_summary(summary)
 
         # 合成自包含 HTML 報告與 Markdown 摘要
         try:
             reporter = ReportGenerator()
-            reporter.build_overview_html(sandbox=sandbox)
-            reporter.build_markdown_summary(sandbox=sandbox)
+            reporter.build_overview_html(sandbox=sandbox, summary=summary)
+            if summary:
+                reporter.generate_dialog_summary(summary=summary, sandbox=sandbox)
         except Exception as e:
             logger.error(f"報告合成異常: {e}")
 
@@ -182,5 +193,7 @@ def run_drop_test(
         runner_fn=drop_test_runner,
         target_duration=target_duration_ms * 1e-3,
     )
+    if resp.get("ok"):
+        resp.setdefault("backend_notice", backend_notice)
 
     return resp
