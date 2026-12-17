@@ -13,13 +13,11 @@ from ansys_unified_mcp.products.dpf import controller
 
 @mcp.tool()
 def dpf_extract_structural_results(rst_path: str, copy_to_sandbox: bool = True) -> dict:
-    """從 Mechanical .rst 結果檔抽取結構化關鍵指標（節點/單元數、最大變形、
-    最大等效應力、時間/頻率步清單）。
+    """Extract key structural metrics and step lists from a Mechanical RST result file.
 
     Args:
-        rst_path: .rst 結果檔絕對路徑。
-        copy_to_sandbox: True（預設）時先複製至獨立暫存目錄再讀取，避免與
-            求解器爭搶檔案鎖。
+        rst_path: Absolute path to the .rst result file.
+        copy_to_sandbox: If True, copy the file to a temporary directory before reading.
     """
     result = controller.extract_structural_results(rst_path, copy_to_sandbox=copy_to_sandbox)
     return _envelope(result)
@@ -27,10 +25,10 @@ def dpf_extract_structural_results(rst_path: str, copy_to_sandbox: bool = True) 
 
 @mcp.tool()
 def dpf_get_model_summary(rst_path: str) -> dict:
-    """回傳 .rst 結果檔的模型摘要：節點/單元數與可用結果資訊。
+    """Get node counts, element counts, and available results from an RST file.
 
     Args:
-        rst_path: .rst 結果檔絕對路徑。
+        rst_path: Absolute path to the .rst result file.
     """
     result = controller.get_model_summary(rst_path)
     return _envelope(result)
@@ -44,14 +42,14 @@ def dpf_screenshot(
     copy_to_sandbox: bool = True,
     return_image: bool = True,
 ) -> dict:
-    """從 Mechanical .rst 結果檔抽取真實物理極值並渲染標準白底 1920x1080 雲圖 PNG。
+    """Render a contour PNG screenshot of an RST result field via DPF.
 
     Args:
-        rst_path: .rst 結果檔絕對路徑。
-        file_path: 輸出 PNG 影像路徑。
-        result_type: 結果類型（'stress' 或 'deformation'）。
-        copy_to_sandbox: True 時先複製至獨立暫存目錄再讀取，避免檔案鎖衝突。
-        return_image: 是否檢查本機影像存在並回傳可讀狀態。
+        rst_path: Absolute path to the .rst result file.
+        file_path: Output PNG file path.
+        result_type: Result field type ('stress' or 'deformation').
+        copy_to_sandbox: If True, copy the file to a temporary directory before reading.
+        return_image: If True, check local image file presence and return status.
     """
     from ansys_unified_mcp.core.screenshot_helper import finalize_screenshot_response
 

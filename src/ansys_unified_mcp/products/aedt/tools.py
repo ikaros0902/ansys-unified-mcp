@@ -11,7 +11,7 @@ from ansys_unified_mcp.products.aedt.driver import AEDTDriver
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def aedt_check_connection() -> dict:
-    """檢查本機 ANSYS Electronics Desktop (AEDT: HFSS / Maxwell / Q3D) 安裝與執行環境可用性。"""
+    """Check local ANSYS Electronics Desktop installation and solver availability."""
     driver = AEDTDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -33,16 +33,16 @@ def aedt_solve_hfss(
     f_stop_ghz: float = 3.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS HFSS 求解微帶貼片天線諧振頻率、S11 回波損耗與 -10dB 頻寬。
+    """Solve microstrip patch antenna resonant frequency, S11 return loss, and bandwidth in HFSS.
 
     Args:
-        antenna_length_mm: 貼片長度 L (mm)。
-        antenna_width_mm: 貼片寬度 W (mm)。
-        substrate_h_mm: 介質基板厚度 h (mm)。
-        er: 基板相對介電常數 epsilon_r (預設 FR4 4.4)。
-        f_start_ghz: 頻率掃描起始 (GHz)。
-        f_stop_ghz: 頻率掃描終止 (GHz)。
-        dry_run: 若為 True 則僅驗證幾何與頻率範圍，不執行求解。
+        antenna_length_mm: Patch length L in mm.
+        antenna_width_mm: Patch width W in mm.
+        substrate_h_mm: Dielectric substrate thickness h in mm.
+        er: Substrate relative permittivity (default 4.4 for FR4).
+        f_start_ghz: Frequency sweep start in GHz.
+        f_stop_ghz: Frequency sweep stop in GHz.
+        dry_run: If True, check geometry and frequency inputs without solving.
     """
     if dry_run:
         return _envelope({
@@ -81,15 +81,15 @@ def aedt_solve_maxwell(
     core_ur: float = 2000.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Maxwell 求解低頻電磁鐵磁動勢、磁通量、磁感應強度與電磁吸力。
+    """Solve electromagnet magnetomotive force, magnetic flux, and attractive force in Maxwell.
 
     Args:
-        current_a: 線圈激磁電流 (Amperes)。
-        turns: 線圈匝數。
-        air_gap_mm: 氣隙長度 (mm)。
-        core_area_cm2: 鐵芯截面積 (cm^2)。
-        core_ur: 鐵芯相對導磁率 mu_r。
-        dry_run: 若為 True 則僅驗證參數。
+        current_a: Coil excitation current in A.
+        turns: Number of coil turns.
+        air_gap_mm: Air gap length in mm.
+        core_area_cm2: Core cross-sectional area in cm^2.
+        core_ur: Core relative permeability.
+        dry_run: If True, check input parameters without solving.
     """
     if dry_run:
         return _envelope({
@@ -121,15 +121,15 @@ def aedt_extract_rlcg(
     length_mm: float = 25.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Q3D Extractor 提取微帶傳輸線之 RLCG 寄生參數與特徵阻抗 Z0。
+    """Extract microstrip RLCG parasitic parameters and characteristic impedance in Q3D Extractor.
 
     Args:
-        trace_width_um: 走線寬度 (um)。
-        trace_thickness_um: 走線銅厚 (um, 如 1oz 銅約 35um)。
-        dielectric_height_um: 介質層厚度 (um)。
-        er: 介質介電常數。
-        length_mm: 走線總長度 (mm)。
-        dry_run: 僅回傳幾何配置。
+        trace_width_um: Trace width in um.
+        trace_thickness_um: Trace copper thickness in um.
+        dielectric_height_um: Dielectric layer thickness in um.
+        er: Dielectric relative permittivity.
+        length_mm: Total trace length in mm.
+        dry_run: If True, return geometry configuration without solving.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "trace_w_h_ratio": trace_width_um / dielectric_height_um})

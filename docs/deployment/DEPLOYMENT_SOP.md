@@ -11,7 +11,7 @@
 | 項目 | 最低規格需求 | 備註說明 |
 | :--- | :--- | :--- |
 | **作業系統** | Windows 10 / 11 64-bit 或 Windows Server | 結構/幾何核心需調用 Windows 本機求解器介面。 |
-| **Python** | **Python >= 3.10 (支援 3.10 ~ 3.14, 64-bit)** | 安裝時**務必勾選**「Add Python to PATH」；亦可透過 `uv` 管理。 |
+| **Python** | **Python >= 3.12 (64-bit)** | 以 `pyproject.toml` 為準；建議使用 `uv` 管理獨立 `.venv`。 |
 | **ANSYS 軟體** | **ANSYS 2020 R2 (v202) ~ 2025 R1 (v251)** | 支援 Workbench, Mechanical, Fluent, SpaceClaim, optiSLang 等核心模組。 |
 | **授權 (License)** | 具備對應 ANSYS 求解器有效 License | 需確認本機能正常開啟 ANSYS GUI。 |
 | **版本控管** | Git for Windows | 用於拉取與同步倉庫代碼。 |
@@ -33,6 +33,14 @@ cd ansys-unified-mcp
 ### 步驟 2：建立獨立虛擬環境並安裝相依套件
 為避免干擾全域 Python 環境，必須使用獨立的 `.venv`：
 
+#### 方式 A：使用 `uv`（推薦，鎖定 `uv.lock` 可重現環境）
+```powershell
+# 1. 建立虛擬環境並依 uv.lock 同步核心與標準 PyAnsys 套件
+uv venv .venv
+uv sync --frozen --extra standard
+```
+
+#### 方式 B：使用標準 `python -m venv` 與 `pip`
 ```powershell
 # 1. 建立虛擬環境
 python -m venv .venv
@@ -46,6 +54,22 @@ python -m pip install --upgrade pip setuptools wheel
 # 4. 安裝專案核心與 PyAnsys 官方套件（推薦安裝標準互動核心）
 pip install -e ".[standard]"
 ```
+
+#### 方式 C：內網氣隙／離線 Wheelhouse 安裝（無外部網路環境）
+1. **在有網路的預備機打包離線套件庫**（產出 `wheelhouse/*.whl` 與 SHA-256 `manifest.json`）：
+   ```powershell
+   .\scripts\deploy\build_wheelhouse.ps1 -InstallProfile standard
+   ```
+2. **將 `wheelhouse/` 複製至目標離線機後執行離線安裝**：
+   ```powershell
+   # 使用 setup.ps1 指定離線目錄（不發起任何 PyPI 請求）
+   .\scripts\maintenance\setup.ps1 -OfflineWheelDir .\wheelhouse -InstallProfile standard
+
+   # 或直接使用 uv 離線同步 / 離線 wheel 安裝
+   uv sync --offline --frozen --extra standard
+   # 或：
+   uv pip install --python .\.venv\Scripts\python.exe --offline --no-index --find-links .\wheelhouse --no-build-isolation -e ".[standard]"
+   ```
 
 ---
 
@@ -83,14 +107,17 @@ pip install -e ".[standard]"
 # 放行 PowerShell 執行權限
 Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope Process
 
-# 執行自動化配置
+# 執行自動化配置（預設不寫入 ProgramData 與 repo 根目錄 mcp_config.json）
 .\scripts\maintenance\setup.ps1
+
+# 若需一併寫入 SpaceClaim ProgramData AddIn 或於 repo 根目錄產生 mcp_config.json，請明確加旗標：
+# .\scripts\maintenance\setup.ps1 -ConfigureSpaceClaimAddin -GenerateMcpConfig
 ```
 
 此腳本會自動完成：
 1. **掃描本機登錄檔**：自動比對抓取電腦中所有已安裝的 ANSYS 版本。
 2. **安裝 Workbench ACT 外掛**：將 repo 來源 `scripts/deploy/act_plugins/` 自動複製至 `%APPDATA%\Ansys\v<版本>\ACT\extensions\WorkbenchMCP`。
-3. **註冊 SpaceClaim 常駐 gRPC 服務**：在 `%ProgramData%\SpaceClaim\AddIns\ApiServerAddIn.Manifest.xml` 建立清單，**讓使用者日後每次開啟 SpaceClaim 時，背景自動啟動 50051 埠 gRPC 服務**，AI 可隨時連線。
+3. **（選用）註冊 SpaceClaim 常駐 gRPC 服務**：加上 `-ConfigureSpaceClaimAddin` 時，才會在 `%ProgramData%\SpaceClaim\AddIns\ApiServerAddIn.Manifest.xml` 建立清單，**讓使用者日後每次開啟 SpaceClaim 時，背景自動啟動 50051 埠 gRPC 服務**。
 
 ---
 

@@ -1,7 +1,31 @@
-# ANSYS Unified MCP Server Setup Script
+<#
+.SYNOPSIS
+    ANSYS Unified MCP Server Setup Script.
+.DESCRIPTION
+    Sets up the Python virtual environment, installs dependencies (via uv or pip,
+    supporting offline wheelhouse and air-gapped uv sync --offline --frozen),
+    detects ANSYS installations, configures .env, deploys the Workbench ACT plugin,
+    and optionally configures SpaceClaim ProgramData AddIn or repo-root mcp_config.json.
+.PARAMETER AnsysVersion
+    Explicit ANSYS version (e.g. 251, 242). Auto-detected if omitted.
+.PARAMETER InstallProfile
+    Dependency profile: standard (default), all, or minimal.
+.PARAMETER OfflineWheelDir
+    Path to a pre-built offline wheelhouse directory for air-gapped installation.
+.PARAMETER Offline
+    Run uv sync in --offline --frozen mode without network access.
+.PARAMETER ConfigureSpaceClaimAddin
+    Explicitly write SpaceClaim ApiServerAddIn.Manifest.xml into ProgramData.
+.PARAMETER GenerateMcpConfig
+    Explicitly generate mcp_config.json in the repository root.
+#>
 param(
     [string]$AnsysVersion = "",
-    [ValidateSet("standard", "all", "minimal")][string]$InstallProfile = "standard"
+    [ValidateSet("standard", "all", "minimal")][string]$InstallProfile = "standard",
+    [Alias("OfflineWheelhouse")][string]$OfflineWheelDir = "",
+    [switch]$Offline,
+    [switch]$ConfigureSpaceClaimAddin,
+    [switch]$GenerateMcpConfig
 )
 
 $ErrorActionPreference = "Stop"
@@ -14,39 +38,93 @@ Write-Host "==========================================" -ForegroundColor Cyan
 Write-Host "Target Repository: $RepoRoot" -ForegroundColor DarkGray
 Write-Host ""
 
-# 1. Check Python
-Write-Host "[1/7] Checking Python environment..."
+# 1. Check Python & uv
+Write-Host "[1/7] Checking Python and uv environment..."
+$uvCmd = Get-Command uv -ErrorAction SilentlyContinue
 $pythonExe = "python"
 try {
     $pythonVer = & $pythonExe --version 2>&1
     Write-Host "Found Python: $pythonVer" -ForegroundColor Green
 } catch {
-    Write-Host "ERROR: Python not found. Ensure Python >= 3.10 is installed and in PATH." -ForegroundColor Red
-    exit 1
+    if (-not $uvCmd) {
+        Write-Host "ERROR: Neither Python nor uv found. Ensure Python >= 3.12 or uv is installed and in PATH." -ForegroundColor Red
+        exit 1
+    }
+    Write-Host "System python not in PATH; will rely on uv-managed Python." -ForegroundColor Yellow
+}
+if ($uvCmd) {
+    $uvVer = & uv --version 2>&1
+    Write-Host "Found uv: $uvVer" -ForegroundColor Green
 }
 
-# 2. Virtualenv
+# 2. Virtualenv & Dependencies
 Write-Host "[2/7] Setting up virtual environment..."
 $venvDir = Join-Path $RepoRoot ".venv"
-if (-Not (Test-Path $venvDir)) {
-    Write-Host "Creating virtual environment (.venv)..."
-    & $pythonExe -m venv $venvDir
-}
-
 $pipExe = Join-Path $venvDir "Scripts\pip.exe"
 $pythonVenvExe = Join-Path $venvDir "Scripts\python.exe"
+$installTarget = if ($InstallProfile -eq "minimal") { $RepoRoot } else { "${RepoRoot}[$InstallProfile]" }
 
-Write-Host "Installing dependencies (Profile: $InstallProfile)..."
-& $pythonVenvExe -m pip install --upgrade pip setuptools wheel
-if ($InstallProfile -eq "minimal") {
-    & $pipExe install -e $RepoRoot
-} else {
+if ($OfflineWheelDir) {
+    if (-Not (Test-Path $OfflineWheelDir)) {
+        Write-Host "ERROR: OfflineWheelDir not found: $OfflineWheelDir" -ForegroundColor Red
+        exit 1
+    }
+    $resolvedWheelDir = (Resolve-Path $OfflineWheelDir).Path
+    Write-Host "Installing dependencies offline from wheelhouse: $resolvedWheelDir (Profile: $InstallProfile)..." -ForegroundColor Cyan
+
+    if (-Not (Test-Path $venvDir)) {
+        Write-Host "Creating virtual environment (.venv)..."
+        if ($uvCmd) {
+            & uv venv $venvDir
+        } else {
+            & $pythonExe -m venv $venvDir
+        }
+    }
+
+    if ($uvCmd) {
+        & uv pip install --python $pythonVenvExe --offline --no-index --find-links $resolvedWheelDir --no-build-isolation -e $installTarget
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host "uv offline install failed; falling back to pip --no-index..." -ForegroundColor Yellow
+            & $pipExe install --no-index --find-links $resolvedWheelDir --no-build-isolation -e $installTarget
+        }
+    } else {
+        & $pipExe install --no-index --find-links $resolvedWheelDir --no-build-isolation -e $installTarget
+    }
+} elseif ($uvCmd) {
+    Write-Host "Installing dependencies via uv sync (Profile: $InstallProfile, Offline=$Offline)..." -ForegroundColor Cyan
+    $uvSyncArgs = @("sync", "--frozen")
+    if ($Offline) {
+        $uvSyncArgs += "--offline"
+    }
+    if ($InstallProfile -ne "minimal") {
+        $uvSyncArgs += @("--extra", $InstallProfile)
+    }
+    Push-Location $RepoRoot
     try {
-        Write-Host "Installing package with extra [$InstallProfile]..."
-        & $pipExe install -e "$RepoRoot[$InstallProfile]"
-    } catch {
-        Write-Host "Warning: Optional profile '$InstallProfile' failed. Falling back to base install..." -ForegroundColor Yellow
+        & uv @uvSyncArgs
+        if ($LASTEXITCODE -ne 0) {
+            throw "uv sync failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Pop-Location
+    }
+} else {
+    if (-Not (Test-Path $venvDir)) {
+        Write-Host "Creating virtual environment (.venv)..."
+        & $pythonExe -m venv $venvDir
+    }
+    Write-Host "Installing dependencies via pip (Profile: $InstallProfile)..."
+    & $pythonVenvExe -m pip install --upgrade pip setuptools wheel
+    if ($InstallProfile -eq "minimal") {
         & $pipExe install -e $RepoRoot
+    } else {
+        try {
+            Write-Host "Installing package with extra [$InstallProfile]..."
+            & $pipExe install -e $installTarget
+        } catch {
+            Write-Host "Warning: Optional profile '$InstallProfile' failed. Falling back to base install..." -ForegroundColor Yellow
+            & $pipExe install -e $RepoRoot
+        }
     }
 }
 
@@ -177,46 +255,49 @@ foreach ($ver in $ansysVersions) {
     Write-Host "Installed ACT Plugin to: $targetDir" -ForegroundColor Green
 }
 
-# 6. Configure SpaceClaim Auto gRPC Startup
-Write-Host "[6/7] Configuring SpaceClaim Auto gRPC Startup..."
-$scAddinsPath = "$env:ProgramData\SpaceClaim\AddIns"
-if (-Not (Test-Path $scAddinsPath)) {
-    New-Item -ItemType Directory -Force -Path $scAddinsPath | Out-Null
-}
-
-$installRoot = $null
-$awpRootVar = "AWP_ROOT$primaryVersion"
-$awpRootValue = [Environment]::GetEnvironmentVariable($awpRootVar, "Machine")
-if ($awpRootValue -and (Test-Path $awpRootValue)) {
-    $installRoot = $awpRootValue
+# 6. Configure SpaceClaim Auto gRPC Startup (opt-in only to avoid modifying ProgramData unexpectedly)
+if (-Not $ConfigureSpaceClaimAddin) {
+    Write-Host "[6/7] Skipping SpaceClaim ProgramData AddIn write (pass -ConfigureSpaceClaimAddin to enable)." -ForegroundColor DarkGray
 } else {
-    $regKey = "HKLM:\SOFTWARE\ANSYS, Inc.\ANSYS\$primaryVersion"
-    if (Test-Path $regKey) {
-        $regInstallDir = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).InstallDir
-        if ($regInstallDir -and (Test-Path $regInstallDir)) {
-            $installRoot = $regInstallDir
-        }
+    Write-Host "[6/7] Configuring SpaceClaim Auto gRPC Startup..."
+    $scAddinsPath = "$env:ProgramData\SpaceClaim\AddIns"
+    if (-Not (Test-Path $scAddinsPath)) {
+        New-Item -ItemType Directory -Force -Path $scAddinsPath | Out-Null
     }
-}
-if (-Not $installRoot) {
-    foreach ($base in @("C:\Program Files\ANSYS Inc", "D:\ANSYS Inc", "E:\ANSYS Inc")) {
-        $candidate = Join-Path $base "v$primaryVersion"
-        if (Test-Path $candidate) {
-            $installRoot = $candidate
-            break
-        }
-    }
-}
 
-if (-Not $installRoot) {
-    Write-Host "WARNING: Could not resolve ANSYS v$primaryVersion install root. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
-} else {
-    $assemblyPath = Join-Path $installRoot "Addins\ApiServer\Presentation.ApiServerAddIn.dll"
-    if (-Not (Test-Path $assemblyPath)) {
-        Write-Host "WARNING: ApiServer DLL not found at $assemblyPath. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
+    $installRoot = $null
+    $awpRootVar = "AWP_ROOT$primaryVersion"
+    $awpRootValue = [Environment]::GetEnvironmentVariable($awpRootVar, "Machine")
+    if ($awpRootValue -and (Test-Path $awpRootValue)) {
+        $installRoot = $awpRootValue
     } else {
-        $manifestPath = Join-Path $scAddinsPath "ApiServerAddIn.Manifest.xml"
-        $manifestContent = @"
+        $regKey = "HKLM:\SOFTWARE\ANSYS, Inc.\ANSYS\$primaryVersion"
+        if (Test-Path $regKey) {
+            $regInstallDir = (Get-ItemProperty -Path $regKey -ErrorAction SilentlyContinue).InstallDir
+            if ($regInstallDir -and (Test-Path $regInstallDir)) {
+                $installRoot = $regInstallDir
+            }
+        }
+    }
+    if (-Not $installRoot) {
+        foreach ($base in @("C:\Program Files\ANSYS Inc", "D:\ANSYS Inc", "E:\ANSYS Inc")) {
+            $candidate = Join-Path $base "v$primaryVersion"
+            if (Test-Path $candidate) {
+                $installRoot = $candidate
+                break
+            }
+        }
+    }
+
+    if (-Not $installRoot) {
+        Write-Host "WARNING: Could not resolve ANSYS v$primaryVersion install root. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
+    } else {
+        $assemblyPath = Join-Path $installRoot "Addins\ApiServer\Presentation.ApiServerAddIn.dll"
+        if (-Not (Test-Path $assemblyPath)) {
+            Write-Host "WARNING: ApiServer DLL not found at $assemblyPath. Skipping SpaceClaim gRPC config." -ForegroundColor Yellow
+        } else {
+            $manifestPath = Join-Path $scAddinsPath "ApiServerAddIn.Manifest.xml"
+            $manifestContent = @"
 <?xml version="1.0" encoding="utf-8" ?>
 <!-- Auto-configured by ANSYS Unified MCP Server Setup for v$primaryVersion -->
 <AddIns>
@@ -227,29 +308,34 @@ if (-Not $installRoot) {
          host="SameAppDomain"/>
 </AddIns>
 "@
-        Set-Content -Path $manifestPath -Value $manifestContent -Encoding UTF8
-        Write-Host "Configured SpaceClaim auto gRPC (v$primaryVersion) at: $manifestPath" -ForegroundColor Green
-    }
-}
-
-# 7. Generate MCP Config & Run Doctor
-Write-Host "[7/7] Generating Client Config & Verifying System Health..."
-$mcpConfigPath = Join-Path $RepoRoot "mcp_config.json"
-$configObject = @{
-    mcpServers = @{
-        "ansys-unified-mcp" = @{
-            command = $pythonVenvExe
-            args = @("-m", "ansys_unified_mcp")
-            cwd = $RepoRoot
-            env = @{
-                PYTHONUTF8 = "1"
-            }
+            Set-Content -Path $manifestPath -Value $manifestContent -Encoding UTF8
+            Write-Host "Configured SpaceClaim auto gRPC (v$primaryVersion) at: $manifestPath" -ForegroundColor Green
         }
     }
 }
-$configJson = $configObject | ConvertTo-Json -Depth 5
-Set-Content -Path $mcpConfigPath -Value $configJson -Encoding UTF8
-Write-Host "Generated client config file: $mcpConfigPath" -ForegroundColor Green
+
+# 7. Generate MCP Config (opt-in) & Run Doctor
+Write-Host "[7/7] Verifying System Health..."
+$mcpConfigPath = Join-Path $RepoRoot "mcp_config.json"
+if ($GenerateMcpConfig) {
+    $configObject = @{
+        mcpServers = @{
+            "ansys-unified-mcp" = @{
+                command = $pythonVenvExe
+                args = @("-m", "ansys_unified_mcp")
+                cwd = $RepoRoot
+                env = @{
+                    PYTHONUTF8 = "1"
+                }
+            }
+        }
+    }
+    $configJson = $configObject | ConvertTo-Json -Depth 5
+    Set-Content -Path $mcpConfigPath -Value $configJson -Encoding UTF8
+    Write-Host "Generated client config file: $mcpConfigPath" -ForegroundColor Green
+} else {
+    Write-Host "Skipping mcp_config.json generation in repo root (pass -GenerateMcpConfig to generate)." -ForegroundColor DarkGray
+}
 
 Write-Host ""
 Write-Host "Running Doctor Diagnostic Check..." -ForegroundColor Cyan
@@ -259,5 +345,7 @@ Write-Host ""
 Write-Host "===========================================" -ForegroundColor Cyan
 Write-Host "Setup Completed Successfully!" -ForegroundColor Green
 Write-Host "Active Version: v$primaryVersion" -ForegroundColor Green
-Write-Host "Copy $mcpConfigPath into your Claude/Cursor/Antigravity configuration." -ForegroundColor Green
+if ($GenerateMcpConfig) {
+    Write-Host "Copy $mcpConfigPath into your Claude/Cursor/Antigravity configuration." -ForegroundColor Green
+}
 Write-Host "===========================================" -ForegroundColor Cyan

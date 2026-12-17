@@ -37,7 +37,14 @@ def run_workbench_journal(
     batch: bool = True,
     timeout_seconds: int = 600,
 ) -> dict:
-    """Run an Ansys Workbench journal through RunWB2 as a direct batch job."""
+    """Run an Ansys Workbench journal through RunWB2 as a direct batch job.
+
+    Args:
+        journal_path: Path to the .wbjn journal file.
+        workdir: Working directory path (defaults to journal parent directory).
+        batch: If True, run Workbench in batch mode without GUI.
+        timeout_seconds: Process timeout in seconds (default 600).
+    """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     if not runwb2.exists():
         return _envelope({"ok": False, "error": f"RunWB2 not found: {runwb2}"})
@@ -75,7 +82,15 @@ def create_workbench_analysis_system(
 ) -> dict:
     """Create a Workbench analysis system through a direct batch journal.
 
-    This one-shot tool does not require the bridge to be running.
+    Args:
+        analysis_type: Analysis type key (for example, static_structural or modal).
+        project_dir: Directory where project and journal files are created.
+        project_name: Project base name (auto-generated if empty).
+        geometry_file: Optional CAD geometry file path to attach.
+        refresh_model: If True, refresh the Mechanical model cell.
+        template_name: Optional Workbench template name override.
+        solver: Optional solver name override.
+        timeout_seconds: Process timeout in seconds (default 600).
     """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     if not runwb2.exists():
@@ -148,9 +163,14 @@ def create_steady_state_thermal_system(
     refresh_model: bool = False,
     timeout_seconds: int = 600,
 ) -> dict:
-    """Create a Workbench Steady-State Thermal system using a direct batch journal.
+    """Create a Workbench Steady-State Thermal system through a direct batch journal.
 
-    This one-shot tool does not require the bridge to be running.
+    Args:
+        project_dir: Directory where project and journal files are created.
+        project_name: Project base name (default 'steady_state_thermal').
+        geometry_file: Optional CAD geometry file path to attach.
+        refresh_model: If True, refresh the Mechanical model cell.
+        timeout_seconds: Process timeout in seconds (default 600).
     """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     if not runwb2.exists():
@@ -216,7 +236,14 @@ def run_mapdl_input(
     job_name: str = "ansys_mcp_job",
     timeout_seconds: int = 600,
 ) -> dict:
-    """Run a Mechanical APDL input file with MAPDL."""
+    """Run a Mechanical APDL input file with MAPDL.
+
+    Args:
+        input_file: Path to the APDL input file.
+        workdir: Working directory path (defaults to input file parent directory).
+        job_name: MAPDL job name prefix (default 'ansys_mcp_job').
+        timeout_seconds: Process timeout in seconds (default 600).
+    """
     mapdl = resolve_tools_attr("MAPDL", _transport.get_mapdl)
     if not mapdl.exists():
         return _envelope({"ok": False, "error": f"MAPDL not found: {mapdl}"})
@@ -262,8 +289,15 @@ def run_fluent_journal(
 ) -> dict:
     """Run an Ansys Fluent journal directly with fluent.exe.
 
-    dimension is 2d or 3d. precision is single or double.
-    extra_args is appended to the Fluent command line for advanced cases.
+    Args:
+        journal_path: Path to the Fluent journal file.
+        workdir: Working directory path (defaults to journal parent directory).
+        dimension: Solver dimension ('2d' or '3d').
+        precision: Solver precision ('single' or 'double').
+        processors: Number of parallel CPU cores (default 1).
+        gui: If True, show the Fluent GUI window.
+        extra_args: Additional command-line flags appended to fluent.exe.
+        timeout_seconds: Process timeout in seconds (default 3600).
     """
     fluent = resolve_tools_attr("FLUENT", _transport.get_fluent)
     if not fluent.exists():
@@ -323,7 +357,17 @@ def run_cfx_solver(
     extra_args: str = "",
     timeout_seconds: int = 3600,
 ) -> dict:
-    """Run an Ansys CFX solver input file directly with cfx5solve.exe."""
+    """Run an Ansys CFX solver input file directly with cfx5solve.exe.
+
+    Args:
+        definition_file: Path to the CFX .def input file.
+        workdir: Working directory path (defaults to definition file directory).
+        run_name: Optional CFX run name.
+        processors: Number of local parallel partitions (default 1).
+        double_precision: If True, run CFX in double precision.
+        extra_args: Additional command-line flags appended to cfx5solve.exe.
+        timeout_seconds: Process timeout in seconds (default 3600).
+    """
     cfx_solve = resolve_tools_attr("CFX_SOLVE", _transport.get_cfx_solve)
     if not cfx_solve.exists():
         return _envelope({"ok": False, "error": f"CFX solver not found: {cfx_solve}"})
@@ -367,7 +411,12 @@ def create_and_run_thermal_bar_demo(
     project_dir: str = "",
     timeout_seconds: int = 600,
 ) -> dict:
-    """Create and solve a small steady thermal bar demo through direct Workbench batch."""
+    """Create and solve a steady thermal bar demo through Workbench batch.
+
+    Args:
+        project_dir: Target output directory (defaults to runs/thermal_bar_demo).
+        timeout_seconds: Process timeout in seconds (default 600).
+    """
     runs_dir = resolve_tools_attr("RUNS_DIR", lambda: _transport.RUNS_DIR)
     resolved_dir = project_dir.strip() if project_dir and project_dir.strip() else str(runs_dir / "thermal_bar_demo")
     try:
@@ -430,7 +479,14 @@ def workbench_run_journal_tool(
     batch: bool = True,
     extra_args: list[str] | None = None,
 ) -> dict:
-    """Launch a Workbench journal asynchronously."""
+    """Start a Workbench journal asynchronously.
+
+    Args:
+        journal_path: Path to the .wbjn journal file.
+        cwd: Working directory path.
+        batch: If True, run Workbench in batch mode without GUI.
+        extra_args: Additional command-line arguments for RunWB2.exe.
+    """
     return launch_workbench_journal(journal_path=journal_path, cwd=cwd, batch=batch, extra_args=extra_args)
 
 
@@ -442,7 +498,15 @@ def mechanical_run_script_tool(
     project_file: str | None = None,
     script_args: str | None = None,
 ) -> dict:
-    """Launch ansys-mechanical.exe for a Mechanical Python script (headless batch)."""
+    """Start ansys-mechanical.exe in headless batch mode for a Python script.
+
+    Args:
+        script_path: Path to the Mechanical Python script.
+        revision: Ansys release revision number (default 261).
+        graphical: If True, start Mechanical with GUI enabled.
+        project_file: Optional .mechdb or .mechdat project file path.
+        script_args: Optional argument string passed to the script.
+    """
     return launch_mechanical_script(
         script_path=script_path,
         revision=revision,
@@ -454,17 +518,31 @@ def mechanical_run_script_tool(
 
 @aliased_tool(name="workbench_get_job_status", alias="workbench_job_status_tool")
 def workbench_job_status_tool(job_id: str) -> dict:
-    """Return status for a Workbench or Mechanical job launched by this MCP."""
+    """Get status for a Workbench or Mechanical batch job.
+
+    Args:
+        job_id: Batch job identifier.
+    """
     return get_workbench_job_status(job_id)
 
 
 @aliased_tool(name="workbench_get_job_log", alias="workbench_job_log_tool")
 def workbench_job_log_tool(job_id: str, stream: str = "stdout", tail_chars: int = 12000) -> dict:
-    """Read stdout or stderr for a Workbench or Mechanical job."""
+    """Read stdout or stderr for a Workbench or Mechanical batch job.
+
+    Args:
+        job_id: Batch job identifier.
+        stream: Log stream name ('stdout' or 'stderr').
+        tail_chars: Maximum trailing characters to read (default 12000).
+    """
     return read_workbench_job_log(job_id=job_id, stream=stream, tail_chars=tail_chars)
 
 
 @aliased_tool(name="workbench_list_jobs", alias="workbench_list_jobs_tool")
 def workbench_list_jobs_tool(limit: int = 20) -> dict:
-    """List recent Workbench or Mechanical jobs."""
+    """List recent Workbench or Mechanical batch jobs.
+
+    Args:
+        limit: Maximum number of jobs to list (default 20).
+    """
     return list_workbench_jobs(limit=limit)

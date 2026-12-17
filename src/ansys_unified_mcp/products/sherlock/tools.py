@@ -11,7 +11,7 @@ from ansys_unified_mcp.products.sherlock.driver import SherlockDriver
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def sherlock_check_connection() -> dict:
-    """檢查本機 ANSYS Sherlock 電子可靠度分析環境可用性。"""
+    """Check local ANSYS Sherlock reliability solver availability."""
     driver = SherlockDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -33,16 +33,16 @@ def sherlock_run_thermal_fatigue_life(
     dwell_time_minutes: float = 15.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Sherlock 評估 BGA 焊點在溫度循環工況下的熱疲勞壽命 (Engelmaier-Wild PoF 模型)。
+    """Calculate BGA solder thermal fatigue life under temperature cycling in Sherlock.
 
     Args:
-        delta_t_c: 溫度循環溫差 Delta-T (攝氏度 C，如 -40C 至 125C 則傳 165)。
-        t_mean_c: 平均環境溫度 (攝氏度 C)。
-        package_diagonal_mm: 晶片封裝對角線尺寸 (mm)。
-        solder_joint_height_mm: 焊球/焊柱間隙高度 (mm, 預設 0.25mm)。
-        delta_cte_ppm: 晶片與 PCB 之熱膨脹係數差 Delta-CTE (ppm/C)。
-        dwell_time_minutes: 高溫持溫時間 (分鐘)。
-        dry_run: 僅驗證參數。
+        delta_t_c: Temperature cycle range in degrees Celsius.
+        t_mean_c: Mean ambient temperature in degrees Celsius.
+        package_diagonal_mm: Chip package diagonal size in mm.
+        solder_joint_height_mm: Solder ball standoff height in mm.
+        delta_cte_ppm: CTE mismatch between chip and PCB in ppm/C.
+        dwell_time_minutes: High-temperature dwell duration in minutes.
+        dry_run: If True, check input parameters without calculating.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "package": package_diagonal_mm})
@@ -70,14 +70,14 @@ def sherlock_run_vibration_life(
     lead_wire_diameter_mm: float = 0.5,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Sherlock 評估隨機振動下 PCB 元件引腳疲勞壽命 (Steinberg 3-Band 模型)。
+    """Calculate PCB component lead fatigue life under random vibration in Sherlock.
 
     Args:
-        g_rms: 隨機振動輸入均方根加速度 (G_rms)。
-        pcb_natural_freq_hz: PCB 板一階固有振動頻率 (Hz)。
-        transmissibility_q: 諧振傳遞放大倍數 Q (通常 10 ~ 20)。
-        lead_wire_diameter_mm: 元件引腳直徑 (mm)。
-        dry_run: 僅驗證參數。
+        g_rms: Input random vibration root-mean-square acceleration in G_rms.
+        pcb_natural_freq_hz: First natural frequency of the PCB in Hz.
+        transmissibility_q: Resonance transmissibility amplification factor Q.
+        lead_wire_diameter_mm: Component lead wire diameter in mm.
+        dry_run: If True, check input parameters without calculating.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "g_rms": g_rms})

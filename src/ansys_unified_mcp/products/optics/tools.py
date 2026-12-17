@@ -12,7 +12,7 @@ from ansys_unified_mcp.products.optics.driver import OpticsDriver
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def optics_check_connection() -> dict:
-    """檢查本機 ANSYS 光學家族 (Lumerical / Zemax OpticStudio / Speos) 求解器可用性。"""
+    """Check local ANSYS optics solver availability for Lumerical, Zemax, and Speos."""
     driver = OpticsDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -32,14 +32,14 @@ def optics_solve_lumerical_waveguide(
     wavelength_um: float = 1.55,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Lumerical 求解光波導 TE0 基模特徵值、有效折射率與光場限制因子。
+    """Solve waveguide TE0 eigenvalue, effective index, and confinement factor in Lumerical.
 
     Args:
-        core_index: 芯層折射率 n1 (預設 1.50)。
-        cladding_index: 包層折射率 n2 (預設 1.45)。
-        core_half_thickness_um: 波導芯層半厚度 a (um)。
-        wavelength_um: 自由空間光波長 lambda0 (um, 預設 1.55um 通訊波段)。
-        dry_run: 若為 True 則僅驗證光學參數。
+        core_index: Core refractive index n1.
+        cladding_index: Cladding refractive index n2.
+        core_half_thickness_um: Waveguide core half-thickness in um.
+        wavelength_um: Free-space optical wavelength in um.
+        dry_run: If True, check optical parameters without solving.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "na": (core_index**2 - cladding_index**2)**0.5})
@@ -65,14 +65,14 @@ def optics_trace_zemax_lens(
     beam_radius_mm: float = 5.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Zemax OpticStudio 執行 ABCD 矩陣近軸射線追蹤，求解系統有效焦距 (EFL)。
+    """Run paraxial ABCD ray tracing in Zemax OpticStudio to calculate effective focal length.
 
     Args:
-        radii_mm: 各光學透鏡表面曲率半徑列表 (mm, 平面傳 0.0)。
-        thicknesses_mm: 透鏡介質中心厚度列表 (mm)。
-        refractive_indices: 包含物方、各透鏡材料與像方的折射率列表 (長度 = 曲率半徑數 + 1)。
-        beam_radius_mm: 入射邊緣光線半徑 (mm)。
-        dry_run: 若為 True 則僅驗證曲率。
+        radii_mm: Surface curvature radii in mm (use 0.0 for flat surfaces).
+        thicknesses_mm: Center thicknesses between optical surfaces in mm.
+        refractive_indices: Refractive indices for object, media, and image spaces.
+        beam_radius_mm: Marginal incident ray radius in mm.
+        dry_run: If True, check surface curvatures without tracing.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "surface_count": len(radii_mm)})
@@ -97,13 +97,13 @@ def optics_evaluate_speos_photometry(
     beam_angle_deg: float = 60.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Speos 評估光源光通量、發光強度 (cd) 與目標平面照度 (lux)。
+    """Evaluate luminous flux, intensity, and target-plane illuminance in ANSYS Speos.
 
     Args:
-        luminous_flux_lumen: 光源總光通量 (流明 lm)。
-        distance_m: 投射距離 (公尺 m)。
-        beam_angle_deg: 光束角 (全角 degrees)。
-        dry_run: 僅驗證參數。
+        luminous_flux_lumen: Total source luminous flux in lm.
+        distance_m: Projection distance in m.
+        beam_angle_deg: Full beam angle in degrees.
+        dry_run: If True, check input parameters without evaluating.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "flux": luminous_flux_lumen})

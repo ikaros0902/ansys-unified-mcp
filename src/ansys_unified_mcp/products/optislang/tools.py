@@ -18,21 +18,18 @@ from ansys_unified_mcp.products.optislang import controller
 
 @aliased_tool(name="optislang_connect", alias="connect_optislang")
 def connect_optislang(project_path: str = "", ini_timeout: float = 60.0) -> dict:
-    """啟動並連線 optiSLang。
+    """Start and connect to an optiSLang server.
 
     Args:
-        project_path: 既有 .opf 專案路徑；留空則開新專案。
-        ini_timeout: 啟動連線逾時秒數（optiSLang 冷啟動較慢，預設 60）。
-
-    Returns:
-        JSON：連線結果與 optiSLang 版本字串。
+        project_path: Path to an existing .opf project file (creates new if empty).
+        ini_timeout: Startup connection timeout in seconds (default 60).
     """
     return _envelope(controller.connect(project_path=project_path, ini_timeout=ini_timeout))
 
 
 @aliased_tool(name="optislang_get_version", alias="optislang_version")
 def optislang_version() -> dict:
-    """回報目前連線 optiSLang 的已驗證版本字串（P1 冒煙用）。"""
+    """Get the connected optiSLang server version string."""
     if not controller.is_connected():
         return _envelope({"ok": False, "error": "尚未連線 optiSLang，請先呼叫 connect_optislang。"})
     return _envelope({"ok": True, "version": controller.version_string()})
@@ -40,32 +37,26 @@ def optislang_version() -> dict:
 
 @aliased_tool(name="optislang_run_script", alias="run_optislang_script")
 def run_optislang_script(script: str) -> dict:
-    """在連線的 optiSLang server 執行一段 optiSLang 原生 Python 腳本。
-
-    這是最泛用原語：建立 solver chain 節點、設定參數/響應、觸發 DoE 與
-    sensitivity/MOP，皆可用 optiSLang server command 腳本達成。
+    """Run an optiSLang native Python script on the connected server.
 
     Args:
-        script: optiSLang 原生 Python 腳本字串。
-
-    Returns:
-        JSON：執行輸出（原樣字串化）。
+        script: Native optiSLang Python script string.
     """
     return _envelope(controller.run_script(script))
 
 
 @aliased_tool(name="optislang_start_project", alias="start_optislang_project")
 def start_optislang_project() -> dict:
-    """執行（求解）目前 optiSLang 專案，阻塞至完成。"""
+    """Run the active optiSLang project and wait until completion."""
     return _envelope(controller.start_project())
 
 
 @aliased_tool(name="optislang_disconnect", alias="disconnect_optislang")
 def disconnect_optislang(shutdown: bool = True) -> dict:
-    """關閉 optiSLang 連線並釋放資源。
+    """Disconnect from optiSLang and release session resources.
 
     Args:
-        shutdown: True 則一併關閉 optiSLang 進程（dispose）。
+        shutdown: If True, also shut down the optiSLang server process.
     """
     return _envelope(controller.disconnect(shutdown=shutdown))
 
@@ -77,13 +68,13 @@ def optislang_setup_mop(
     samples: int = 100,
     execute_now: bool = False,
 ) -> dict:
-    """建立或產生 optiSLang MOP (Metamodel of Optimal Prognosis) 最佳預測元模型設定腳本。
+    """Create an optiSLang MOP setup script for design exploration.
 
     Args:
-        input_parameters: 參數清單，例如 [{"name": "thick", "min": 1.0, "max": 5.0, "default": 2.5}]。
-        output_responses: 響應量清單，例如 ["max_stress", "max_disp"]。
-        samples: DOE 抽樣點數量 (預設 100)。
-        execute_now: 若為 True 且目前已連線 optiSLang，則直接在伺服器上執行生成的設定腳本；否則僅回傳生成之 Python 腳本。
+        input_parameters: List of parameter dictionaries with name, min, max, and default.
+        output_responses: List of response names to evaluate.
+        samples: Number of DOE sample points (default 100).
+        execute_now: If True and connected, run the generated script on the server.
     """
     return _envelope(
         controller.setup_mop(

@@ -11,7 +11,7 @@ from ansys_unified_mcp.products.rocky.driver import RockyDriver
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def rocky_check_connection() -> dict:
-    """檢查本機 ANSYS Rocky DEM 求解器與環境狀態。"""
+    """Check local ANSYS Rocky DEM solver availability."""
     driver = RockyDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -34,17 +34,17 @@ def rocky_solve(
     dt_s: float = 0.001,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Rocky DEM 求解離散顆粒自由落體、衝擊碰撞與沉降能量耗散。
+    """Solve discrete-element particle fall, impact, and deposition energy dissipation in Rocky DEM.
 
     Args:
-        particle_radius_mm: 顆粒平均半徑 (mm)。
-        density_kg_m3: 顆粒材料密度 (kg/m^3, 預設 2500 kg/m^3 碎石/玻璃)。
-        restitution_coeff: 法向恢復係數 e (0 < e < 1.0)。
-        num_particles: 顆粒總數。
-        drop_height_m: 初始落料高度 (m)。
-        sim_time_s: 總模擬時長 (s)。
-        dt_s: 時間步長 (s)。
-        dry_run: 僅驗證參數。
+        particle_radius_mm: Mean particle radius in mm.
+        density_kg_m3: Particle material density in kg/m^3.
+        restitution_coeff: Normal restitution coefficient between 0 and 1.
+        num_particles: Total number of particles.
+        drop_height_m: Initial particle drop height in m.
+        sim_time_s: Total simulation duration in s.
+        dt_s: Integration time step in s.
+        dry_run: If True, check input parameters without solving.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "estimated_steps": int(sim_time_s / dt_s)})

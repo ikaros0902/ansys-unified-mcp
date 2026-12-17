@@ -11,7 +11,7 @@ from ansys_unified_mcp.products.aqwa.driver import AqwaDriver
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def aqwa_check_connection() -> dict:
-    """檢查本機 ANSYS Aqwa 海洋流體水動力學求解器可用性。"""
+    """Check local ANSYS Aqwa hydrodynamic solver availability."""
     driver = AqwaDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -34,17 +34,17 @@ def aqwa_solve_heave_oscillation(
     simulation_time_s: float = 20.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Aqwa 求解駁船/浮式結構物垂盪自由衰減振盪、附加質量與固有週期。
+    """Solve floating structure heave decay oscillation, added mass, and natural period in Aqwa.
 
     Args:
-        length_m: 浮體水線長度 L (m, 預設 20.0m)。
-        beam_m: 浮體水線寬度 B (m, 預設 10.0m)。
-        draft_m: 吃水深度 T (m, 預設 2.0m)。
-        added_mass_ratio: 垂盪水動力附加質量比 a_33 / m (通常 0.7 ~ 1.0)。
-        damping_ratio: 水動力輻射阻尼比 zeta。
-        initial_displacement_m: 初始垂盪擾動位移 (m)。
-        simulation_time_s: 時域動態模擬時長 (s)。
-        dry_run: 僅驗證浮體幾何參數。
+        length_m: Waterline length L in m.
+        beam_m: Waterline beam B in m.
+        draft_m: Draft depth T in m.
+        added_mass_ratio: Heave hydrodynamic added-mass ratio a_33 / m.
+        damping_ratio: Hydrodynamic radiation damping ratio.
+        initial_displacement_m: Initial heave perturbation displacement in m.
+        simulation_time_s: Time-domain simulation duration in s.
+        dry_run: If True, check floating-body geometry without solving.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "displaced_volume_m3": length_m * beam_m * draft_m})

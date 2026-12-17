@@ -74,7 +74,7 @@ def mechanical_materials_resource() -> str:
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def list_instances() -> dict:
-    """List all running and registered ANSYS instances (Mechanical, Workbench, etc.) and their ports."""
+    """List all running and registered ANSYS instances and their ports."""
     return as_envelope(mechanical_api.list_instances())
 
 
@@ -88,9 +88,10 @@ def connect_to_mechanical(
     pid: Annotated[object, WithJsonSchema({"anyOf": [{"type": "integer"}, {"type": "null"}]})] = None,
 ) -> dict:
     """Connect to ANSYS Mechanical via gRPC.
+
     Args:
-    port: gRPC connection port. If omitted, connects to the first running instance.
-    pid: gRPC connection PID. Connects to the Mechanical instance with this PID.
+        port: gRPC connection port (connects to the first running instance if omitted).
+        pid: Process ID of the target Mechanical instance.
     """
     return as_envelope(mechanical_api.connect_to_mechanical(port=port, pid=pid))
 
@@ -101,9 +102,10 @@ def connect_to_mechanical(
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True}
 )
 def launch_mechanical(batch: bool = True) -> dict:
-    """Launch a new headless Mechanical instance via PyMechanical (no pre-running instance needed).
+    """Start a new Mechanical instance via PyMechanical.
+
     Args:
-    batch: Launch in batch (headless) mode. Set False for a visible session.
+        batch: If True, run in headless batch mode (set False for GUI).
     """
     return as_envelope(mechanical_api.launch_mechanical(batch=batch))
 
@@ -124,7 +126,7 @@ def disconnect_from_mechanical() -> dict:
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def check_mechanical_connection() -> dict:
-    """Check connection status (lists all bound Mechanical sessions)."""
+    """Check connection status for all bound Mechanical sessions."""
     return as_envelope(mechanical_api.check_mechanical_connection())
 
 
@@ -134,7 +136,7 @@ def check_mechanical_connection() -> dict:
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def get_model_info() -> dict:
-    """Get model info: bodies, named selections, analyses."""
+    """Get model bodies, named selections, and analyses."""
     return as_envelope(mechanical_api.get_model_info())
 
 
@@ -154,7 +156,12 @@ def list_materials() -> dict:
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def assign_material(body_name: str, material_name: str) -> dict:
-    """Assign material to a body. Args: body_name, material_name"""
+    """Assign a material to a body.
+
+    Args:
+        body_name: Target body name.
+        material_name: Engineering Data material name.
+    """
     return as_envelope(mechanical_api.assign_material(body_name=body_name, material_name=material_name))
 
 
@@ -164,7 +171,11 @@ def assign_material(body_name: str, material_name: str) -> dict:
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def set_mesh_element_size(element_size_mm: float) -> dict:
-    """Set global mesh element size in mm. Args: element_size_mm"""
+    """Set the global mesh element size in millimeters.
+
+    Args:
+        element_size_mm: Global mesh element size in mm.
+    """
     return as_envelope(mechanical_api.set_mesh_element_size(element_size_mm=element_size_mm))
 
 
@@ -174,7 +185,7 @@ def set_mesh_element_size(element_size_mm: float) -> dict:
     annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": False}
 )
 def generate_mesh() -> dict:
-    """Generate mesh. Visible live in Mechanical GUI."""
+    """Generate the mesh in the active Mechanical session."""
     return as_envelope(mechanical_api.generate_mesh())
 
 
@@ -190,7 +201,12 @@ def get_mesh_statistics() -> dict:
 
 @aliased_tool(name="mechanical_add_fixed_support", alias="add_fixed_support")
 def add_fixed_support(named_selection: str, analysis_index: int = 0) -> dict:
-    """Add Fixed Support to a named selection. Args: named_selection, analysis_index"""
+    """Add a Fixed Support boundary condition to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_fixed_support(named_selection=named_selection, analysis_index=analysis_index))
 
 
@@ -202,98 +218,157 @@ def add_force(
     fz_n: float = 0.0,
     analysis_index: int = 0,
 ) -> dict:
-    """Add Force load in Newtons. Args: named_selection, fx_n, fy_n, fz_n, analysis_index"""
+    """Add a Force load in Newtons to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        fx_n: Force X component in N.
+        fy_n: Force Y component in N.
+        fz_n: Force Z component in N.
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_force(named_selection=named_selection, fx_n=fx_n, fy_n=fy_n, fz_n=fz_n, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_add_pressure", alias="add_pressure")
 def add_pressure(named_selection: str, magnitude_pa: float, analysis_index: int = 0) -> dict:
-    """Add Pressure load in Pascals. Args: named_selection, magnitude_pa, analysis_index"""
+    """Add a Pressure load in Pascals to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        magnitude_pa: Pressure magnitude in Pa.
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_pressure(named_selection=named_selection, magnitude_pa=magnitude_pa, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_list_boundary_conditions", alias="list_boundary_conditions")
 def list_boundary_conditions(analysis_index: int = 0) -> dict:
-    """List all boundary conditions. Args: analysis_index"""
+    """List all boundary conditions in an analysis.
+
+    Args:
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.list_boundary_conditions(analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_solve_analysis", alias="solve_analysis")
 def solve_analysis(analysis_index: int = 0, timeout_seconds: float = 3600.0) -> dict:
-    """Solve the analysis. Progress visible in GUI. Args: analysis_index, timeout_seconds (default 3600s)"""
+    """Solve the selected Mechanical analysis.
+
+    Args:
+        analysis_index: Zero-based analysis index (default 0).
+        timeout_seconds: Solver timeout in seconds (default 3600).
+    """
     return as_envelope(mechanical_api.solve_analysis(analysis_index=analysis_index, timeout_seconds=timeout_seconds))
 
 
 @aliased_tool(name="mechanical_get_solve_status", alias="get_solve_status")
 def get_solve_status(analysis_index: int = 0) -> dict:
-    """Get solve status. Args: analysis_index"""
+    """Get the solve status of an analysis.
+
+    Args:
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.get_solve_status(analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_add_total_deformation_all_modes", alias="add_total_deformation_all_modes")
 def add_total_deformation_all_modes(num_modes: int = 6, analysis_index: int = 0) -> dict:
-    """Add Total Deformation for all modal modes. Args: num_modes, analysis_index"""
+    """Add Total Deformation results for all modal modes.
+
+    Args:
+        num_modes: Number of modal modes to add (default 6).
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_total_deformation_all_modes(num_modes=num_modes, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_add_total_deformation", alias="add_total_deformation")
 def add_total_deformation(mode: int = 0, analysis_index: int = 0) -> dict:
-    """Add Total Deformation result. Args: mode (0=not modal), analysis_index"""
+    """Add a Total Deformation result object.
+
+    Args:
+        mode: Modal mode number (0 for non-modal analysis).
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_total_deformation(mode=mode, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_get_modal_frequencies", alias="get_modal_frequencies")
 def get_modal_frequencies(analysis_index: int = 0) -> dict:
-    """Get natural frequencies from modal analysis. Args: analysis_index"""
+    """Get natural frequencies from a modal analysis.
+
+    Args:
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.get_modal_frequencies(analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_generate_report", alias="generate_report")
 def generate_report(output_path: str, analysis_index: int = 0, fmt: str = "docx") -> dict:
-    """Generate simulation report. Args: output_path, analysis_index, fmt (docx or txt)"""
+    """Create a simulation report file.
+
+    Args:
+        output_path: Output report file path.
+        analysis_index: Zero-based analysis index (default 0).
+        fmt: Report format ('docx' or 'txt').
+    """
     return as_envelope(mechanical_api.generate_report(output_path=output_path, analysis_index=analysis_index, fmt=fmt))
 
 
 @aliased_tool(name="mechanical_run_script", alias="run_mechanical_script")
 def run_mechanical_script(script: str, timeout_seconds: Optional[Annotated[float, Field(strict=True)]] = None) -> dict:
-    """Run a script inside Mechanical ACT API.
+    """Run an ACT script inside ANSYS Mechanical.
 
-    Validate timeout_seconds before serialization. FastMCP clients may serialize
-    NaN or infinity as null, which uses the default timeout. The server rejects
-    nonfinite values received directly. None uses the default; zero disables
-    the timeout.
+    Args:
+        script: Mechanical ACT Python script text.
+        timeout_seconds: Timeout in seconds (None uses default, 0 disables timeout, clients may serialize NaN or infinity as null).
     """
     return as_envelope(mechanical_api.run_mechanical_script(script=script, timeout_seconds=timeout_seconds))
 
 
 @aliased_tool(name="mechanical_list_named_selections", alias="list_named_selections")
 def list_named_selections() -> dict:
-    """List all named selections with face/body counts."""
+    """List all named selections with face and body counts."""
     return as_envelope(mechanical_api.list_named_selections())
 
 
 @aliased_tool(name="mechanical_delete_named_selection", alias="delete_named_selection")
 def delete_named_selection(name: str) -> dict:
-    """Delete a named selection by name. Args: name"""
+    """Delete a named selection by name.
+
+    Args:
+        name: Named selection name to delete.
+    """
     return as_envelope(mechanical_api.delete_named_selection(name=name))
 
 
 @aliased_tool(name="mechanical_suppress_bodies", alias="suppress_bodies")
 def suppress_bodies(name_prefix: str = "", suppress: bool = True) -> dict:
-    """Suppress or unsuppress bodies by name prefix (empty = all bodies).
-    Args: name_prefix, suppress (True=suppress, False=unsuppress)"""
+    """Suppress or unsuppress bodies by name prefix.
+
+    Args:
+        name_prefix: Body name prefix filter (empty matches all bodies).
+        suppress: If True, suppress bodies (False unsuppresses them).
+    """
     return as_envelope(mechanical_api.suppress_bodies(name_prefix=name_prefix, suppress=suppress))
 
 
 @aliased_tool(name="mechanical_list_point_masses", alias="list_point_masses")
 def list_point_masses() -> dict:
-    """List all Point Masses with CG, mass, pinball and scoped named selection."""
+    """List all Point Masses with CG, mass, pinball, and named selection."""
     return as_envelope(mechanical_api.list_point_masses())
 
 
 @aliased_tool(name="mechanical_add_frictionless_support", alias="add_frictionless_support")
 def add_frictionless_support(named_selection: str, analysis_index: int = 0) -> dict:
-    """Add Frictionless Support. Args: named_selection, analysis_index"""
+    """Add a Frictionless Support boundary condition to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_frictionless_support(named_selection=named_selection, analysis_index=analysis_index))
 
 
@@ -305,8 +380,15 @@ def add_displacement(
     z_mm: float | None = None,
     analysis_index: int = 0,
 ) -> dict:
-    """Add Displacement BC. Pass None for a DOF to leave it free.
-    Args: named_selection, x_mm, y_mm, z_mm (None=free), analysis_index"""
+    """Add a Displacement boundary condition to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        x_mm: X displacement in mm (None leaves DOF free).
+        y_mm: Y displacement in mm (None leaves DOF free).
+        z_mm: Z displacement in mm (None leaves DOF free).
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_displacement(named_selection=named_selection, x_mm=x_mm, y_mm=y_mm, z_mm=z_mm, analysis_index=analysis_index))
 
 
@@ -321,8 +403,18 @@ def add_remote_displacement(
     rot_z_deg: float | None = None,
     analysis_index: int = 0,
 ) -> dict:
-    """Add Remote Displacement BC. Pass None for a DOF to leave it free.
-    Args: named_selection, x_mm, y_mm, z_mm, rot_x_deg, rot_y_deg, rot_z_deg, analysis_index"""
+    """Add a Remote Displacement boundary condition to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        x_mm: X displacement in mm (None leaves DOF free).
+        y_mm: Y displacement in mm (None leaves DOF free).
+        z_mm: Z displacement in mm (None leaves DOF free).
+        rot_x_deg: X rotation in degrees (None leaves DOF free).
+        rot_y_deg: Y rotation in degrees (None leaves DOF free).
+        rot_z_deg: Z rotation in degrees (None leaves DOF free).
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_remote_displacement(named_selection=named_selection, x_mm=x_mm, y_mm=y_mm, z_mm=z_mm, rot_x_deg=rot_x_deg, rot_y_deg=rot_y_deg, rot_z_deg=rot_z_deg, analysis_index=analysis_index))
 
 
@@ -333,8 +425,14 @@ def add_standard_gravity(
     y_component: float = -1.0,
     z_component: float = 0.0,
 ) -> dict:
-    """Add Standard Earth Gravity. Direction vector defaults to -Y (down).
-    Args: analysis_index, x_component, y_component, z_component (unit vector)"""
+    """Add Standard Earth Gravity to an analysis.
+
+    Args:
+        analysis_index: Zero-based analysis index (default 0).
+        x_component: Gravity direction X unit component.
+        y_component: Gravity direction Y unit component (default -1.0).
+        z_component: Gravity direction Z unit component.
+    """
     return as_envelope(mechanical_api.add_standard_gravity(analysis_index=analysis_index, x_component=x_component, y_component=y_component, z_component=z_component))
 
 
@@ -346,7 +444,15 @@ def add_remote_force(
     fz_n: float = 0.0,
     analysis_index: int = 0,
 ) -> dict:
-    """Add Remote Force load. Args: named_selection, fx_n, fy_n, fz_n, analysis_index"""
+    """Add a Remote Force load to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        fx_n: Force X component in N.
+        fy_n: Force Y component in N.
+        fz_n: Force Z component in N.
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_remote_force(named_selection=named_selection, fx_n=fx_n, fy_n=fy_n, fz_n=fz_n, analysis_index=analysis_index))
 
 
@@ -358,14 +464,26 @@ def add_moment(
     mz_nm: float = 0.0,
     analysis_index: int = 0,
 ) -> dict:
-    """Add Moment load in N·m. Args: named_selection, mx_nm, my_nm, mz_nm, analysis_index"""
+    """Add a Moment load in N*m to a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        mx_nm: Moment X component in N*m.
+        my_nm: Moment Y component in N*m.
+        mz_nm: Moment Z component in N*m.
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_moment(named_selection=named_selection, mx_nm=mx_nm, my_nm=my_nm, mz_nm=mz_nm, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_add_equivalent_stress", alias="add_equivalent_stress")
 def add_equivalent_stress(named_selection: str = "", analysis_index: int = 0) -> dict:
-    """Add Equivalent (von Mises) Stress result, optionally scoped to a named selection.
-    Args: named_selection (empty = whole model), analysis_index"""
+    """Add an Equivalent Stress result object.
+
+    Args:
+        named_selection: Optional scoping named selection (empty scopes whole model).
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_equivalent_stress(named_selection=named_selection, analysis_index=analysis_index))
 
 
@@ -373,43 +491,67 @@ def add_equivalent_stress(named_selection: str = "", analysis_index: int = 0) ->
 def add_directional_deformation(
     axis: str = "Y", named_selection: str = "", analysis_index: int = 0
 ) -> dict:
-    """Add Directional Deformation result. Args: axis (X/Y/Z), named_selection, analysis_index"""
+    """Add a Directional Deformation result object.
+
+    Args:
+        axis: Deformation axis ('X', 'Y', or 'Z').
+        named_selection: Optional scoping named selection (empty scopes whole model).
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_directional_deformation(axis=axis, named_selection=named_selection, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_add_principal_stress", alias="add_principal_stress")
 def add_principal_stress(which: str = "max", analysis_index: int = 0) -> dict:
-    """Add Principal Stress result. Args: which (max/mid/min), analysis_index"""
+    """Add a Principal Stress result object.
+
+    Args:
+        which: Principal stress type ('max', 'mid', or 'min').
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_principal_stress(which=which, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_add_stress_tool", alias="add_stress_tool")
 def add_stress_tool(analysis_index: int = 0) -> dict:
-    """Add Stress Tool (safety factor, stress ratio) using material limits. Args: analysis_index"""
+    """Add a Stress Tool result object using material limits.
+
+    Args:
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_stress_tool(analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_add_reaction_force", alias="add_reaction_force")
 def add_reaction_force(named_selection: str, analysis_index: int = 0) -> dict:
-    """Add Force Reaction probe at a named selection. Args: named_selection, analysis_index"""
+    """Add a Force Reaction probe at a named selection.
+
+    Args:
+        named_selection: Target named selection name.
+        analysis_index: Zero-based analysis index (default 0).
+    """
     return as_envelope(mechanical_api.add_reaction_force(named_selection=named_selection, analysis_index=analysis_index))
 
 
 @aliased_tool(name="mechanical_convert_prefix_to_point_mass", alias="convert_prefix_to_point_mass")
 def convert_prefix_to_point_mass(body_name_prefix: str, proximity_multiplier: float = 3.0) -> dict:
-    """Convert all unsuppressed bodies whose name starts with body_name_prefix to a
-    combined Point Mass, then create a Named Selection of all coplanar attachment
-    faces on the nearest structural surface. No ACT extensions required.
-    Args: body_name_prefix, proximity_multiplier (default 3.0)"""
+    """Convert prefix-matched bodies into a Point Mass and attachment named selection.
+
+    Args:
+        body_name_prefix: Prefix matching unsuppressed target body names.
+        proximity_multiplier: Search radius multiplier for nearest attachment faces (default 3.0).
+    """
     return as_envelope(mechanical_api.convert_prefix_to_point_mass(body_name_prefix=body_name_prefix, proximity_multiplier=proximity_multiplier))
 
 
 @aliased_tool(name="mechanical_convert_part_to_point_mass", alias="convert_part_to_point_mass")
 def convert_part_to_point_mass(part_name: str, proximity_multiplier: float = 3.0) -> dict:
-    """Convert all unsuppressed bodies inside a named Part to a combined Point Mass,
-    then create a Named Selection of all coplanar attachment faces on the nearest
-    structural surface. No ACT extensions required.
-    Args: part_name, proximity_multiplier (default 3.0)"""
+    """Convert bodies in a named Part into a Point Mass and attachment named selection.
+
+    Args:
+        part_name: Target Part name containing unsuppressed bodies.
+        proximity_multiplier: Search radius multiplier for nearest attachment faces (default 3.0).
+    """
     return as_envelope(mechanical_api.convert_part_to_point_mass(part_name=part_name, proximity_multiplier=proximity_multiplier))
 
 
@@ -437,23 +579,17 @@ def setup_and_solve_static_structural(
     mesh_element_size_mm: float = 5.0,
     analysis_index: int = 0,
 ) -> dict:
-    """一鍵式靜態結構分析 (組合式工作流)。
-
-    依序自動完成：指派材料 → 設定網格尺寸 → 劃分網格 → 施加固定支撐 → 施加力載荷 → 
-    插入等效應力與總變形結果項 → 求解 → 提取極值報告並執行反力平衡檢查。
+    """Run a complete static structural analysis workflow in Mechanical.
 
     Args:
-        body_name: 待分析本體名稱（如 "Solid" 或具名選擇）
-        material_name: 工程材料名稱（如 "Structural Steel" 或 "Aluminum Alloy"）
-        fixed_support_ns: 固定約束之具名選擇名稱 (Named Selection)
-        load_ns: 施力面之具名選擇名稱 (Named Selection)
-        force_magnitude_n: 施加力大小 (牛頓, N)
-        force_direction: 施力方向向量 [X, Y, Z]（預設向下 [0, -1, 0]）
-        mesh_element_size_mm: 全域網格單元大小 (mm)
-        analysis_index: 分析項目索引 (預設 0 為首個靜態分析)
-
-    Returns:
-        JSON 格式之統整分析報告，包含 ok、求解狀態、最大變形、最大等效應力與平衡性檢核。
+        body_name: Target body name.
+        material_name: Engineering material name to assign.
+        fixed_support_ns: Named selection for the fixed support.
+        load_ns: Named selection for the force load.
+        force_magnitude_n: Applied force magnitude in N.
+        force_direction: Force direction vector [X, Y, Z].
+        mesh_element_size_mm: Global mesh element size in mm.
+        analysis_index: Zero-based analysis index (default 0).
     """
     err = _check_connection()
     if err:
@@ -552,18 +688,13 @@ def setup_and_solve_modal(
     mesh_element_size_mm: float = 5.0,
     analysis_index: int = 0,
 ) -> dict:
-    """一鍵式模態分析 (組合式工作流)。
-
-    依序自動完成：設定邊界約束 → 劃分網格 → 設定提取階數 → 求解 → 提取前 N 階固有頻率表格。
+    """Run a complete modal analysis workflow in Mechanical.
 
     Args:
-        fixed_support_ns: 固定約束之具名選擇名稱
-        num_modes: 模態提取階數 (預設 6)
-        mesh_element_size_mm: 全域網格尺寸 (mm)
-        analysis_index: 分析項目索引 (預設 0)
-
-    Returns:
-        包含固有頻率列表、網格資訊與求解狀態的結構化 JSON 報告。
+        fixed_support_ns: Named selection for the fixed support.
+        num_modes: Number of modal frequencies to extract (default 6).
+        mesh_element_size_mm: Global mesh element size in mm.
+        analysis_index: Zero-based analysis index (default 0).
     """
     err = _check_connection()
     if err:
@@ -629,13 +760,7 @@ else:
 
 @aliased_tool(name="mechanical_diagnose_model_health", alias="diagnose_model_health")
 def diagnose_model_health() -> dict:
-    """診斷目前 Mechanical 模型的工程健康度與潛在奇異點。
-
-    快速盤點幾何實體、材料指派完整性、接觸面狀態、網格單元品質與未約束剛體風險。
-
-    Returns:
-        JSON 格式之工程健康度診斷報告與自愈建議。
-    """
+    """Check Mechanical model health, material assignments, contacts, mesh, and constraints."""
     err = _check_connection()
     if err:
         return err
@@ -681,10 +806,10 @@ print(json.dumps(report))
 
 @aliased_tool(name="mechanical_get_tree_hierarchy", alias="get_model_tree_hierarchy")
 def mechanical_get_tree_hierarchy(max_depth: int = 5) -> dict:
-    """遞迴遍歷 Mechanical DataModel 樹狀階層結構，提取各節點名稱、類別、抑制狀態與健全度。
+    """Get the Mechanical DataModel tree hierarchy and object states.
 
     Args:
-        max_depth: 遍歷最大深度 (預設 5 層)。
+        max_depth: Maximum traversal depth (default 5).
     """
     from ansys_unified_mcp.products.mechanical.api import get_model_tree_hierarchy
     return _envelope(get_model_tree_hierarchy(max_depth=max_depth))
@@ -695,11 +820,11 @@ def mechanical_assign_materials_from_bom(
     bom_items: Optional[List[Dict[str, Any]]] = None,
     csv_path: str = "",
 ) -> dict:
-    """依據 BOM 表格或 CSV 檔案，批次將材料與等效密度指派給 Mechanical 中的各幾何體 (Bodies)。
+    """Assign materials and equivalent densities to bodies from a BOM or CSV.
 
     Args:
-        bom_items: BOM 對應字典清單 (包含 body_name, material_name, 選填 density)。
-        csv_path: 包含 BodyName 與 Material 欄位之 CSV 檔案絕對路徑。
+        bom_items: List of BOM dicts containing body_name, material_name, and optional density.
+        csv_path: Absolute path to a CSV file with BodyName and Material columns.
     """
     from ansys_unified_mcp.products.mechanical.api import assign_materials_from_bom
     return _envelope(assign_materials_from_bom(bom_items=bom_items, csv_path=csv_path))
@@ -710,11 +835,11 @@ def mechanical_create_joints_from_groups(
     connection_type: str = "Fixed",
     group_prefix: str = "Joint_",
 ) -> dict:
-    """根據 Named Selection 命名選擇群組前綴，批次在 Mechanical 中建立 Joint 接頭連接元件。
+    """Create Mechanical Joint connections in batch from named selection prefixes.
 
     Args:
-        connection_type: 接頭類型 ('Fixed', 'Revolute', 'Bush')。
-        group_prefix: 命名選擇前綴字串 (預設 'Joint_')。
+        connection_type: Joint type ('Fixed', 'Revolute', or 'Bush').
+        group_prefix: Named selection prefix filter (default 'Joint_').
     """
     from ansys_unified_mcp.products.mechanical.api import create_joints_from_groups
     return _envelope(create_joints_from_groups(connection_type=connection_type, group_prefix=group_prefix))
@@ -725,11 +850,11 @@ def mechanical_tune_cfl_mesh(
     target_timestep: float = 1e-7,
     max_iterations: int = 3,
 ) -> dict:
-    """診斷並調優 Mechanical / LS-DYNA 顯式動力學網格之臨界 CFL 時間步長。
+    """Tune the explicit dynamics mesh to meet a target CFL time step.
 
     Args:
-        target_timestep: 目標臨界最小時間步長 (秒，預設 1e-7)。
-        max_iterations: 最大調優迭代次數 (預設 3)。
+        target_timestep: Target critical minimum time step in seconds (default 1e-7).
+        max_iterations: Maximum mesh tuning iterations (default 3).
     """
     from ansys_unified_mcp.products.mechanical.api import tune_cfl_mesh
     return _envelope(tune_cfl_mesh(target_timestep=target_timestep, max_iterations=max_iterations))
@@ -748,7 +873,20 @@ def mechanical_screenshot(
     capture_type: str = "image_and_legend",
     return_image: bool = True,
 ) -> dict:
-    """Capture a screenshot of the active Mechanical graphics window or a specific result/mesh/geometry object (PyMechanical MCP style)."""
+    """Capture a screenshot of the active Mechanical window or object.
+
+    Args:
+        file_path: Output PNG file path.
+        target_name: Optional target object name to focus on.
+        analysis_index: Zero-based analysis index (default 0).
+        view: Camera view preset (default 'iso').
+        fit: If True, zoom to fit before capturing.
+        width: Image width in pixels.
+        height: Image height in pixels.
+        background: Background color mode ('white' or current theme).
+        capture_type: Capture mode ('image_and_legend' or image only).
+        return_image: If True, check local image file presence and return status.
+    """
     from ansys_unified_mcp.core.screenshot_helper import finalize_screenshot_response
 
     env = as_envelope(

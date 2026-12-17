@@ -4,25 +4,85 @@
 
 import atexit
 import logging
+from logging.handlers import RotatingFileHandler
+import os
+from pathlib import Path
 import signal
 import sys
 import threading
 from dotenv import load_dotenv
 
-# Configure logging to go to stderr to avoid corrupting stdout JSON-RPC
-logging.basicConfig(
-    level=logging.INFO,
-    format="%(asctime)s [%(levelname)s] %(message)s",
-    stream=sys.stderr
-)
-logger = logging.getLogger("ansys-unified-mcp")
+DEFAULT_LOG_DIR = ".runtime/logs"
+DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
+DEFAULT_LOG_BACKUP_COUNT = 5
 
-# Load environment variables
+
+def configure_logging(
+    log_level: str | None = None,
+    log_dir: str | os.PathLike[str] | None = None,
+    max_bytes: int | str | None = None,
+    backup_count: int = DEFAULT_LOG_BACKUP_COUNT,
+) -> logging.Logger:
+    """Configure stderr logging and optional RotatingFileHandler."""
+    raw_level = log_level if log_level is not None else os.environ.get("LOG_LEVEL", "INFO")
+    parsed_level = getattr(logging, str(raw_level).strip().upper(), logging.INFO)
+    if not isinstance(parsed_level, int):
+        parsed_level = logging.INFO
+
+    raw_dir = log_dir if log_dir is not None else os.environ.get("LOG_DIR", DEFAULT_LOG_DIR)
+    dir_str = str(raw_dir).strip() or DEFAULT_LOG_DIR
+
+    raw_max_bytes = (
+        max_bytes
+        if max_bytes is not None
+        else os.environ.get("LOG_MAX_BYTES", str(DEFAULT_LOG_MAX_BYTES))
+    )
+    try:
+        parsed_max_bytes = int(raw_max_bytes)
+        if parsed_max_bytes <= 0:
+            parsed_max_bytes = DEFAULT_LOG_MAX_BYTES
+    except (TypeError, ValueError):
+        parsed_max_bytes = DEFAULT_LOG_MAX_BYTES
+
+    formatter = logging.Formatter("%(asctime)s [%(levelname)s] %(message)s")
+    stderr_handler = logging.StreamHandler(sys.stderr)
+    stderr_handler.setFormatter(formatter)
+    handlers: list[logging.Handler] = [stderr_handler]
+
+    file_error: Exception | None = None
+    log_path = Path(dir_str) / "ansys_mcp.log"
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        file_handler = RotatingFileHandler(
+            log_path,
+            maxBytes=parsed_max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+        )
+        file_handler.setFormatter(formatter)
+        handlers.append(file_handler)
+    except OSError as exc:
+        file_error = exc
+
+    logging.basicConfig(level=parsed_level, handlers=handlers, force=True)
+    app_logger = logging.getLogger("ansys-unified-mcp")
+    app_logger.setLevel(parsed_level)
+    if file_error is not None:
+        app_logger.warning(
+            "RotatingFileHandler disabled (unwritable log path %s): %s",
+            log_path,
+            file_error,
+        )
+    return app_logger
+
+
+# Load environment variables before configuring logging so LOG_* overrides apply
 load_dotenv()
+logger = configure_logging()
 
 # Import the shared FastMCP instance
+from ansys_unified_mcp import get_version
 from ansys_unified_mcp.shared import mcp
-import os
 
 # Dynamic Tool Routing: 根據 ANSYS_MCP_PROFILE 決定載入的工具模組
 # 可選值:
@@ -167,7 +227,7 @@ def main():
 
     install_stdio_stdout_guard()
     _register_shutdown_hooks()
-    logger.info("Starting Unified ANSYS MCP Server v2.0...")
+    logger.info("Starting Unified ANSYS MCP Server v%s...", get_version())
     mcp.run(transport='stdio', show_banner=False)
 
 

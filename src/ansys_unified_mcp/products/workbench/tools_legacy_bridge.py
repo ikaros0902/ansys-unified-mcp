@@ -48,10 +48,11 @@ def installation_resource() -> str:
 
 @mcp.tool()
 def start_workbench_bridge(batch: bool = True, wait_seconds: int = 20) -> dict:
-    """Launch Workbench with the file-IPC bridge journal loaded.
+    """Start Workbench with the file-IPC bridge journal loaded.
 
-    The bridge journal keeps Workbench alive and polls commands/*.json.
-    Use stop_workbench_bridge to stop it.
+    Args:
+        batch: If True, run Workbench in batch mode without GUI.
+        wait_seconds: Maximum seconds to wait for bridge startup (default 20).
     """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     bridge_journal = resolve_tools_attr("BRIDGE_JOURNAL", lambda: _transport.BRIDGE_JOURNAL)
@@ -115,7 +116,11 @@ def start_workbench_bridge(batch: bool = True, wait_seconds: int = 20) -> dict:
 
 @mcp.tool()
 def stop_workbench_bridge(timeout_seconds: int = 10) -> dict:
-    """Signal the Workbench bridge loop to stop."""
+    """Stop the running Workbench file-IPC bridge loop.
+
+    Args:
+        timeout_seconds: Maximum seconds to wait for bridge shutdown (default 10).
+    """
     send_cmd = resolve_send_command()
     stop_file = resolve_tools_attr("STOP_FILE", lambda: _transport.STOP_FILE)
     result = send_cmd("stop", timeout=min(float(timeout_seconds), 5.0))
@@ -155,7 +160,12 @@ def check_workbench_connection() -> dict:
 
 @mcp.tool()
 def execute_workbench_script(script: str, timeout_seconds: int = 60) -> dict:
-    """Execute Python/Workbench journal code inside the running Workbench bridge."""
+    """Run Python or Workbench journal code inside the running bridge.
+
+    Args:
+        script: Workbench Python journal script text.
+        timeout_seconds: Command timeout in seconds (default 60).
+    """
     is_safe, warnings = security_middleware.guard_script(
         script,
         context="workbench.execute_workbench_script",
@@ -171,10 +181,12 @@ def execute_workbench_script(script: str, timeout_seconds: int = 60) -> dict:
 
 @mcp.tool()
 def execute_spaceclaim_script_live(script: str, system_name: str = "", timeout_seconds: int = 120) -> dict:
-    """透過已啟動的 Workbench 橋接器，向活躍的 SpaceClaim 視窗發送並執行 SpaceClaim Python 腳本。
+    """Run a SpaceClaim Python script in the active Workbench bridge session.
 
-    :param script: 要執行的 SpaceClaim Python 腳本內容
-    :param system_name: 指定的系統名稱（例如 'SYS'），留空則自動尋找第一個含幾何設計的系統
+    Args:
+        script: SpaceClaim Python script text.
+        system_name: Target Workbench system name (empty picks the first geometry system).
+        timeout_seconds: Command timeout in seconds (default 120).
     """
     is_safe, warnings = security_middleware.guard_script(
         script,
@@ -193,7 +205,13 @@ def execute_spaceclaim_script_live(script: str, system_name: str = "", timeout_s
 
 @mcp.tool()
 def execute_mechanical_script_live(script: str, system_name: str = "", timeout_seconds: int = 120) -> dict:
-    """透過 Workbench 橋接器執行 Mechanical ACT 腳本並擷取輸出。"""
+    """Run a Mechanical ACT script in the active Workbench bridge session.
+
+    Args:
+        script: Mechanical ACT Python script text.
+        system_name: Target Workbench system name (empty picks the first Mechanical system).
+        timeout_seconds: Positive integer command timeout in seconds (default 120).
+    """
     if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
         return _envelope({"ok": False, "error": "timeout_seconds must be a positive integer"})
 
@@ -223,14 +241,23 @@ def execute_mechanical_script_live(script: str, system_name: str = "", timeout_s
 
 @mcp.tool()
 def get_project_info(timeout_seconds: int = 30) -> dict:
-    """Get project/system/component information from the running Workbench bridge."""
+    """Get project, system, and component information from the Workbench bridge.
+
+    Args:
+        timeout_seconds: Command timeout in seconds (default 30).
+    """
     result = resolve_send_command()("get_project_info", timeout=float(timeout_seconds))
     return _envelope(_transport.format_bridge_result(result))
 
 
 @mcp.tool()
 def open_project(project_file: str, timeout_seconds: int = 120) -> dict:
-    """Open a Workbench project in the running Workbench bridge."""
+    """Open a Workbench project in the running Workbench bridge.
+
+    Args:
+        project_file: Path to the .wbpj project file.
+        timeout_seconds: Command timeout in seconds (default 120).
+    """
     if not project_file or not str(project_file).strip():
         return error_envelope("project_file cannot be empty.")
     try:
@@ -247,7 +274,13 @@ def open_project(project_file: str, timeout_seconds: int = 120) -> dict:
 
 @mcp.tool()
 def save_project(project_file: str = "", overwrite: bool = True, timeout_seconds: int = 120) -> dict:
-    """Save the current Workbench project through the running bridge."""
+    """Save the current Workbench project through the running bridge.
+
+    Args:
+        project_file: Output .wbpj file path (saves in place if empty).
+        overwrite: If True, overwrite an existing project file.
+        timeout_seconds: Command timeout in seconds (default 120).
+    """
     target_project = project_file
     if project_file and str(project_file).strip():
         try:
@@ -269,14 +302,22 @@ def save_project(project_file: str = "", overwrite: bool = True, timeout_seconds
 
 @mcp.tool()
 def update_project(timeout_seconds: int = 600) -> dict:
-    """Run Workbench Update() in the running bridge."""
+    """Run Workbench Update() in the running bridge.
+
+    Args:
+        timeout_seconds: Command timeout in seconds (default 600).
+    """
     result = resolve_send_command()("update_project", timeout=float(timeout_seconds))
     return _envelope(_transport.format_bridge_result(result))
 
 
 @mcp.tool()
 def probe_workbench_analysis_templates_live(timeout_seconds: int = 60) -> dict:
-    """Check Workbench template availability for the supported analysis wrappers."""
+    """Check Workbench template availability for supported analysis systems.
+
+    Args:
+        timeout_seconds: Command timeout in seconds (default 60).
+    """
     result = resolve_send_command()(
         "probe_analysis_templates",
         timeout=float(timeout_seconds),
@@ -299,10 +340,16 @@ def create_workbench_analysis_system_live(
 ) -> dict:
     """Create a Workbench analysis system in the running bridge.
 
-    Supported analysis_type values include steady_state_thermal,
-    transient_thermal, static_structural, transient_structural, modal,
-    harmonic_response, response_spectrum, random_vibration, cfx, and fluent.
-    template_name/solver can override the built-in mapping.
+    Args:
+        analysis_type: Supported analysis key (for example, static_structural, modal, or fluent).
+        project_dir: Directory where the project is saved.
+        project_name: Project base name (auto-generated if empty).
+        geometry_file: Optional CAD geometry file path to attach.
+        refresh_model: If True, refresh the Mechanical model cell.
+        reset_project: If True, reset the project before creating the system.
+        template_name: Optional Workbench template name override.
+        solver: Optional solver name override.
+        timeout_seconds: Command timeout in seconds (default 180).
     """
     try:
         candidates = _transport.analysis_candidates(analysis_type, template_name, solver)
@@ -510,7 +557,7 @@ def create_fluent_flow_system_live(
     refresh_model: bool = False,
     timeout_seconds: int = 180,
 ) -> dict:
-    """Try to create a Fluid Flow (Fluent) system in the running Workbench bridge."""
+    """Create a Fluid Flow (Fluent) system in the running Workbench bridge."""
     return create_workbench_analysis_system_live(
         "fluent",
         project_dir,

@@ -19,15 +19,17 @@ def tool_fluent(name=None):
 
 @tool_fluent(name='fluent_launch')
 async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, ip: str = '127.0.0.1', password: str = None, connect_timeout: int = 30, insecure_mode: bool = False, certificates_folder: str = None) -> dict:
-    """啟動 Fluent solver 或連線現有例項
-    :param processors: 啟動新例項時的處理器數量
-    :param cwd: 啟動新例項時的工作目錄
-    :param port: 連線現有 Fluent 例項的埠號，不填則啟動新例項
-    :param ip: 連線現有例項的 IP 地址
-    :param password: gRPC連線密碼（連線遠端/非localhost時提供）
-    :param connect_timeout: 連線超時時間（秒），預設30秒，超時自動中斷
-    :param insecure_mode: 是否停用 TLS，預設為 False
-    :param certificates_folder: TLS 憑證目錄
+    """Start a Fluent solver or connect to an existing instance.
+
+    Args:
+        processors: Number of processor cores for a new solver instance.
+        cwd: Working directory for a new solver instance.
+        port: Port of an existing Fluent instance (omit to start a new instance).
+        ip: Host IP address of an existing Fluent instance.
+        password: gRPC connection password for remote connections.
+        connect_timeout: Connection timeout in seconds (default 30).
+        insecure_mode: If True, disable TLS encryption.
+        certificates_folder: Path to the TLS certificates directory.
     """
     args = {}
     if processors is not None:
@@ -50,8 +52,10 @@ async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, 
 
 @tool_fluent(name='fluent_read_case')
 async def fluent_read_case(file_path: str) -> dict:
-    """載入 .cas 算例檔案
-    :param file_path: 
+    """Read a Fluent .cas case file.
+
+    Args:
+        file_path: Path to the .cas case file.
     """
     args = {}
     if file_path is not None:
@@ -61,8 +65,10 @@ async def fluent_read_case(file_path: str) -> dict:
 
 @tool_fluent(name='fluent_read_mesh')
 async def fluent_read_mesh(file_path: str) -> dict:
-    """載入 .msh 網格檔案
-    :param file_path: 
+    """Read a Fluent .msh mesh file.
+
+    Args:
+        file_path: Path to the .msh mesh file.
     """
     args = {}
     if file_path is not None:
@@ -72,10 +78,12 @@ async def fluent_read_mesh(file_path: str) -> dict:
 
 @tool_fluent(name='fluent_set_solver')
 async def fluent_set_solver(viscous_model: str = None, energy: bool = None, transient: bool = None) -> dict:
-    """設定求解器（湍流模型/能量/瞬態）
-    :param viscous_model: 
-    :param energy: 
-    :param transient: 
+    """Configure Fluent turbulence, energy, and transient solver settings.
+
+    Args:
+        viscous_model: Viscous or turbulence model name.
+        energy: If True, enable the energy equation.
+        transient: If True, enable transient time-stepping mode.
     """
     args = {}
     if viscous_model is not None:
@@ -89,10 +97,12 @@ async def fluent_set_solver(viscous_model: str = None, energy: bool = None, tran
 
 @tool_fluent(name='fluent_set_boundary')
 async def fluent_set_boundary(zone: str, bc_type: str, params: dict = None) -> dict:
-    """設定邊界條件
-    :param zone: 
-    :param bc_type: 
-    :param params: 
+    """Set boundary conditions for a Fluent zone.
+
+    Args:
+        zone: Target boundary zone name.
+        bc_type: Boundary condition type.
+        params: Dictionary of boundary condition parameters.
     """
     args = {}
     if zone is not None:
@@ -106,9 +116,11 @@ async def fluent_set_boundary(zone: str, bc_type: str, params: dict = None) -> d
 
 @tool_fluent(name='fluent_set_material')
 async def fluent_set_material(zone: str, material: str) -> dict:
-    """設定區域材料
-    :param zone: 
-    :param material: 
+    """Assign a material to a Fluent cell zone.
+
+    Args:
+        zone: Target cell zone name.
+        material: Material name to assign.
     """
     args = {}
     if zone is not None:
@@ -120,8 +132,10 @@ async def fluent_set_material(zone: str, material: str) -> dict:
 
 @tool_fluent(name='fluent_initialize')
 async def fluent_initialize(method: str = 'hybrid') -> dict:
-    """初始化流場（hybrid/standard）
-    :param method: 
+    """Initialize the Fluent flow field.
+
+    Args:
+        method: Initialization method ('hybrid' or 'standard').
     """
     args = {}
     if method is not None:
@@ -131,8 +145,10 @@ async def fluent_initialize(method: str = 'hybrid') -> dict:
 
 @tool_fluent(name='fluent_iterate')
 async def fluent_iterate(iterations: int) -> dict:
-    """迭代計算
-    :param iterations: 
+    """Run Fluent solver iterations.
+
+    Args:
+        iterations: Number of solver iterations to run.
     """
     args = {}
     if iterations is not None:
@@ -142,16 +158,17 @@ async def fluent_iterate(iterations: int) -> dict:
 
 @tool_fluent(name='fluent_get_residuals')
 async def fluent_get_residuals() -> dict:
-    """獲取殘差值
-    """
+    """Get current Fluent solver residual values."""
     args = {}
     res = await sim_impl.call_tool('fluent_get_residuals', args)
     return "\n".join([c.text for c in res])
 
 @tool_fluent(name='fluent_save')
 async def fluent_save(prefix: str) -> dict:
-    """儲存 case/data
-    :param prefix: 
+    """Save Fluent case and data files.
+
+    Args:
+        prefix: Output file prefix for .cas and .dat files.
     """
     args = {}
     if prefix is not None:
@@ -161,8 +178,10 @@ async def fluent_save(prefix: str) -> dict:
 
 @tool_fluent(name='fluent_tui')
 async def fluent_tui(command: str) -> dict:
-    """執行 Fluent TUI 命令
-    :param command: 
+    """Run a Fluent TUI command.
+
+    Args:
+        command: Fluent Text User Interface command string.
     """
     args = {}
     if command is not None:
@@ -172,17 +191,18 @@ async def fluent_tui(command: str) -> dict:
 
 @tool_fluent(name='fluent_status')
 async def fluent_status() -> dict:
-    """Fluent 連線狀態
-    """
+    """Check the Fluent solver connection status."""
     args = {}
     res = await sim_impl.call_tool('fluent_status', args)
     return "\n".join([c.text for c in res])
 
 @tool_fluent(name='fluent_load_udf')
 async def fluent_load_udf(source_file: str, compile: bool = False) -> dict:
-    """載入 UDF（自動處理 Windows 磁碟機代號路徑問題，解釋並驗證成功）
-    :param source_file: UDF 原始檔絕對路徑（如 E:/path/to/file.c）
-    :param compile: 是否編譯（預設 False 即解釋執行）
+    """Load a Fluent user-defined function source file.
+
+    Args:
+        source_file: Absolute path to the UDF C source file.
+        compile: If True, compile the UDF instead of interpreting it.
     """
     args = {}
     if source_file is not None:
@@ -194,11 +214,13 @@ async def fluent_load_udf(source_file: str, compile: bool = False) -> dict:
 
 @tool_fluent(name='fluent_hook_udf')
 async def fluent_hook_udf(zone_name: str, profile_name: str, phase_name: str = 'water', momentum_field: str = 'mass_flux') -> dict:
-    """將已載入的 UDF profile 掛鉤到邊界條件
-    :param zone_name: 邊界條件區域名稱
-    :param profile_name: UDF profile 函式名
-    :param phase_name: 多相流相名稱
-    :param momentum_field: 動量場型別（mass_flux/mass_flow_rate）
+    """Hook a loaded UDF profile to a Fluent boundary zone.
+
+    Args:
+        zone_name: Target boundary zone name.
+        profile_name: Loaded UDF profile function name.
+        phase_name: Multiphase phase name (default 'water').
+        momentum_field: Momentum field type ('mass_flux' or 'mass_flow_rate').
     """
     args = {}
     if zone_name is not None:
@@ -214,8 +236,10 @@ async def fluent_hook_udf(zone_name: str, profile_name: str, phase_name: str = '
 
 @tool_fluent(name='fluent_list_udfs')
 async def fluent_list_udfs(zone_name: str = None) -> dict:
-    """列出已載入的 UDF 和邊界條件掛鉤狀態
-    :param zone_name: 檢查指定區域的 UDF 掛鉤狀態（可選）
+    """List loaded UDFs and boundary zone hook states.
+
+    Args:
+        zone_name: Optional zone name to filter UDF hook inspection.
     """
     args = {}
     if zone_name is not None:
@@ -225,32 +249,28 @@ async def fluent_list_udfs(zone_name: str = None) -> dict:
 
 @tool_fluent(name='fluent_exit')
 async def fluent_exit() -> dict:
-    """關閉 Fluent
-    """
+    """Close the active Fluent solver session."""
     args = {}
     res = await sim_impl.call_tool('fluent_exit', args)
     return "\n".join([c.text for c in res])
 
 @tool_fluent(name='fluent_get_script')
 async def fluent_get_script() -> dict:
-    """獲取當前 MCP 操作序列對應的 .jou 指令碼（Skill 聯動：自動累積 MCP→TUI 對映）
-    """
+    """Get the Fluent .jou journal script for recorded MCP actions."""
     args = {}
     res = await sim_impl.call_tool('fluent_get_script', args)
     return "\n".join([c.text for c in res])
 
 @tool_fluent(name='fluent_get_mapping_report')
 async def fluent_get_mapping_report() -> dict:
-    """獲取 MCP 到 TUI 的完整對映報告
-    """
+    """Get the complete MCP-to-TUI command mapping report."""
     args = {}
     res = await sim_impl.call_tool('fluent_get_mapping_report', args)
     return "\n".join([c.text for c in res])
 
 @tool_fluent(name='fluent_reset_mapper')
 async def fluent_reset_mapper() -> dict:
-    """重置 TUI 對映器（清除歷史記錄）
-    """
+    """Reset the Fluent TUI command mapper history."""
     args = {}
     res = await sim_impl.call_tool('fluent_reset_mapper', args)
     return "\n".join([c.text for c in res])
@@ -264,14 +284,14 @@ async def fluent_screenshot(
     height: int = 1080,
     return_image: bool = True,
 ) -> dict:
-    """擷取已連線 ANSYS Fluent 視窗截圖為 PNG 影像檔。
+    """Capture a PNG screenshot of the connected ANSYS Fluent window.
 
     Args:
-        file_path: 輸出 PNG 影像路徑（相對路徑將寫入 .runtime/screenshots）。
-        view: 視角名稱（如 iso, front, top, current）。
-        width: 影像寬度像素。
-        height: 影像高度像素。
-        return_image: 是否檢查本機影像存在並回傳可讀狀態。
+        file_path: Output PNG file path (relative paths use .runtime/screenshots).
+        view: Camera view name ('iso', 'front', 'top', or 'current').
+        width: Image width in pixels.
+        height: Image height in pixels.
+        return_image: If True, check local image file presence and return status.
     """
     from ansys_unified_mcp.core.screenshot_helper import finalize_screenshot_response
 

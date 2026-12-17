@@ -11,7 +11,7 @@ from ansys_unified_mcp.products.chemkin.driver import ChemkinDriver
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def chemkin_check_connection() -> dict:
-    """檢查本機 ANSYS Chemkin 化學反應動力學求解器可用性。"""
+    """Check local ANSYS Chemkin chemical kinetics solver availability."""
     driver = ChemkinDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -32,15 +32,15 @@ def chemkin_solve_0d_reactor(
     t_end_s: float = 5.0,
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Chemkin 求解零維等溫反應槽反應動力學 (A -> B)、阿瑞尼斯速率常數與反應半衰期。
+    """Solve zero-dimensional isothermal reactor kinetics, Arrhenius rate constant, and half-life in Chemkin.
 
     Args:
-        temperature_k: 反應槽溫度 (Kelvin, 預設 500.0 K)。
-        a0_pre_exponential: 指前因子 A0 (1/s, 預設 1.0e6)。
-        ea_activation_energy_j_mol: 活化能 Ea (J/mol, 預設 50000.0 J/mol)。
-        initial_ca_mol_m3: 反應物 A 初始濃度 (mol/m^3)。
-        t_end_s: 反應模擬時長 (s)。
-        dry_run: 僅驗證參數。
+        temperature_k: Reactor temperature in K.
+        a0_pre_exponential: Pre-exponential factor A0 in 1/s.
+        ea_activation_energy_j_mol: Activation energy Ea in J/mol.
+        initial_ca_mol_m3: Initial concentration of reactant A in mol/m^3.
+        t_end_s: Reaction simulation duration in s.
+        dry_run: If True, check input parameters without solving.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "temp_k": temperature_k})

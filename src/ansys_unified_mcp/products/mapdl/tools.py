@@ -11,7 +11,7 @@ from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def mapdl_check_connection() -> dict:
-    """檢查本機 ANSYS MAPDL (ANSYS.exe) 可執行檔與求解環境狀態。"""
+    """Check local ANSYS MAPDL executable and solver environment status."""
     return _envelope(controller.check_connection())
 
 
@@ -26,15 +26,15 @@ def mapdl_solve_input(
     dry_run: bool = False,
     timeout: float = 300.0,
 ) -> dict:
-    """調度本機 MAPDL 求解器以批次模式 (-b) 執行 APDL 輸入腳本檔 (.inp / .dat / .mac)。
+    """Run an APDL input file in batch mode using MAPDL.
 
     Args:
-        input_path: APDL 輸入檔絕對路徑。
-        job_name: 工作名稱 (Jobname)，決定生成之 .out, .rst, .log 檔名。
-        np: 使用的並行計算核心數 (預設 4)。
-        working_dir: 工作目錄 (留空則使用 input_path 所在目錄)。
-        dry_run: 若為 True 則僅驗證並構造執行命令，不實際啟動進程。
-        timeout: 求解超時秒數 (預設 300 秒)。
+        input_path: Absolute path to the APDL input file (.inp, .dat, or .mac).
+        job_name: Job name prefix for output .out, .rst, and .log files.
+        np: Number of parallel CPU cores (default 4).
+        working_dir: Working directory path (defaults to input_path parent directory).
+        dry_run: If True, check inputs and build the command without starting MAPDL.
+        timeout: Solver timeout in seconds (default 300).
     """
     return _envelope(
         controller.solve_input(
@@ -58,14 +58,14 @@ def mapdl_run_apdl(
     dry_run: bool = False,
     timeout: float = 120.0,
 ) -> dict:
-    """直接傳入 APDL 命令字串並以批次模式執行。
+    """Run inline APDL commands in batch mode using MAPDL.
 
     Args:
-        apdl_commands: 內聯 APDL 命令序列 (純文字)。
-        job_name: 工作名稱。
-        working_dir: 工作目錄。
-        dry_run: 僅驗證與寫入暫存檔，不啟動求解。
-        timeout: 超時秒數。
+        apdl_commands: Plain-text APDL command sequence.
+        job_name: Job name prefix for output files.
+        working_dir: Working directory path.
+        dry_run: If True, check inputs and write the temporary file without solving.
+        timeout: Execution timeout in seconds.
     """
     return _envelope(
         controller.run_apdl(

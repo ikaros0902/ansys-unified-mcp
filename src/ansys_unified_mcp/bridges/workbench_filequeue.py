@@ -22,9 +22,8 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
+from ansys_unified_mcp import __version__
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
-
-__version__ = "0.2.0"
 
 SERVER_ROOT = Path(__file__).resolve().parent
 DEFAULT_MCP_HOME = Path.home() / ".ansys-workbench-mcp"

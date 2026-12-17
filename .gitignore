@@ -35,6 +35,7 @@ __pycache__/
 .runtime/
 .audit/
 dist/
+wheelhouse/
 *.log
 *.txt
 !requirements.txt

@@ -11,7 +11,7 @@ from ansys_unified_mcp.products.granta.driver import GrantaDriver
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def granta_check_connection() -> dict:
-    """檢查 ANSYS Granta MI 服務與材料情報數據庫連接狀態。"""
+    """Check ANSYS Granta MI service and material database connection status."""
     driver = GrantaDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -28,12 +28,12 @@ def granta_search_material(
     category: str = "all",
     dry_run: bool = False,
 ) -> dict:
-    """在 ANSYS Granta MI 材料庫中檢索材料物性常數 (彈性模數、降伏強度、熱傳導係數等)。
+    """Search ANSYS Granta MI for material physical properties.
 
     Args:
-        query_name: 材料名稱或牌號關鍵字 (例如 'steel', '6061', 'copper', 'fr4', 'ti')。
-        category: 材料分類篩選 ('all', 'metal', 'composite', 'plastic')。
-        dry_run: 僅驗證查詢字串。
+        query_name: Material name or grade keyword.
+        category: Material category filter ('all', 'metal', 'composite', or 'plastic').
+        dry_run: If True, check the query string without searching.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "query": query_name})
@@ -51,12 +51,12 @@ def granta_evaluate_compliance(
     regulation: str = "RoHS",
     dry_run: bool = False,
 ) -> dict:
-    """調度 ANSYS Granta MI BoM Analytics 評估材料之國際環保管規遵從性 (RoHS / REACH / Conflict Minerals)。
+    """Evaluate material compliance against environmental regulations in ANSYS Granta MI.
 
     Args:
-        material_id: 材料代碼 (如 'structural_steel', 'al_6061_t6', 'copper_c11000', 'fr4')。
-        regulation: 評估法規 ('RoHS', 'REACH', 'Conflict_Minerals')。
-        dry_run: 僅驗證法規代碼。
+        material_id: Material identifier.
+        regulation: Target regulation ('RoHS', 'REACH', or 'Conflict_Minerals').
+        dry_run: If True, check the regulation code without evaluating.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "material": material_id, "regulation": regulation})
@@ -76,13 +76,13 @@ def granta_get_temperature_curve(
     property_name: str = "youngs_modulus_gpa",
     dry_run: bool = False,
 ) -> dict:
-    """計算高溫環境下材料物性之熱軟化退化值與折減係數。
+    """Calculate temperature-dependent property degradation and reduction factor for a material.
 
     Args:
-        material_id: 材料代碼。
-        temperature_c: 工作環境溫度 (攝氏度 C)。
-        property_name: 評估物理屬性 (預設 'youngs_modulus_gpa')。
-        dry_run: 僅驗證參數。
+        material_id: Material identifier.
+        temperature_c: Operating temperature in degrees Celsius.
+        property_name: Target property name.
+        dry_run: If True, check input parameters without calculating.
     """
     if dry_run:
         return _envelope({"ok": True, "dry_run": True, "temp": temperature_c})

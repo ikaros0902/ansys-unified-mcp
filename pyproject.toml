@@ -17,6 +17,7 @@ dependencies = [
     "rich",
     "psutil",
     "numpy",
+    "pyyaml",
 ]
 
 [project.optional-dependencies]

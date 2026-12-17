@@ -25,7 +25,7 @@ from ansys_unified_mcp.products.icepak.driver import IcepakDriver, IcepakJobConf
     annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False}
 )
 def icepak_check_connection() -> dict:
-    """檢查本機 ANSYS Icepak 求解器與執行環境可用性。"""
+    """Check local ANSYS Icepak solver and runtime availability."""
     driver = IcepakDriver()
     valid, message = driver.validate_prerequisites()
     return _envelope({
@@ -47,16 +47,16 @@ def icepak_solve(
     allow_synthetic: bool = False,
     timeout: float = 300.0,
 ) -> dict:
-    """調度 ANSYS Icepak 執行晶片/板級電子散熱模擬。
+    """Run an ANSYS Icepak chip and board thermal simulation.
 
     Args:
-        job_dir: 工作目錄路徑。
-        power_w: 晶片總發熱功率 (Watts)。
-        ambient_temp_c: 環境參考溫度 (攝氏度)。
-        h_coeff: 表面自然對流換熱係數 (W/(m^2*K))。
-        dry_run: 若為 True 則僅生成計算腳本與指令，不實際啟動求解器。
-        allow_synthetic: 若本機無 Icepak 執行檔，是否允許生成合成 (synthetic) 測試資料流。
-        timeout: 求解超時秒數。
+        job_dir: Working directory path.
+        power_w: Total chip heat dissipation power in W.
+        ambient_temp_c: Ambient reference temperature in degrees Celsius.
+        h_coeff: Natural convection heat transfer coefficient in W/(m^2*K).
+        dry_run: If True, generate scripts and command without starting the solver.
+        allow_synthetic: If True, allow synthetic test output when Icepak is missing.
+        timeout: Solver execution timeout in seconds.
     """
     try:
         job_path = security_middleware.guard_path(Path(job_dir).resolve(), access_type="write")
