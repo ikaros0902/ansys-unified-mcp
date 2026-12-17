@@ -151,6 +151,8 @@ paths:
     - "*\\.ssh\\*"
     - "*/.aws/*"
     - "*\\.aws\\*"
+    - ".env"
+    - ".env.*"
     - "C:\\Windows\\System32\\*"
     - "C:\\Windows\\SysWOW64\\*"
     - "/etc/shadow"

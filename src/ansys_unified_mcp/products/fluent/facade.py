@@ -20,6 +20,11 @@ import threading
 import time
 from typing import Any, Optional
 
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
 from ansys_unified_mcp.core.sessions import registry
 
 PRODUCT = "fluent"
@@ -85,6 +90,18 @@ class FluentController:
             local = ip == "localhost"
         if certificates_folder is not None and (not isinstance(certificates_folder, str) or not certificates_folder.strip()):
             return {"ok": False, "error": "Invalid TLS certificates folder."}
+        try:
+            if cwd is not None:
+                security_middleware.guard_path(cwd, access_type="write")
+            if certificates_folder is not None:
+                security_middleware.guard_path(certificates_folder, access_type="read")
+            security_middleware.guard_binary_launch(
+                "fluent.exe",
+                requires_gui=False,
+                has_headless_flags=True,
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            return security_middleware.format_security_error(exc)
         if insecure_mode and certificates_folder is not None:
             return {"ok": False, "error": "TLS certificates and insecure_mode cannot be combined."}
         certificate_identity = None

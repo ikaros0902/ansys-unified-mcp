@@ -18,6 +18,7 @@ from ansys_unified_mcp.core.data_sanitizer import (
     sanitize_bom_and_metadata,
     sanitize_text,
     sanitize_evidence_payload,
+    sanitize_envelope_payload,
 )
 from ansys_unified_mcp.core.permission_gate import (
     AllowedRoot,
@@ -25,6 +26,11 @@ from ansys_unified_mcp.core.permission_gate import (
     SecurityGatePermissionError,
     enforce_permission,
     permission_gate,
+)
+from ansys_unified_mcp.core.security_middleware import (
+    ExecutionSecurityMiddleware,
+    SecurityMiddleware,
+    security_middleware,
 )
 
 __all__ = [
@@ -41,11 +47,15 @@ __all__ = [
     "sanitize_bom_and_metadata",
     "sanitize_text",
     "sanitize_evidence_payload",
+    "sanitize_envelope_payload",
     "AllowedRoot",
     "PermissionGate",
     "SecurityGatePermissionError",
     "enforce_permission",
     "permission_gate",
+    "ExecutionSecurityMiddleware",
+    "SecurityMiddleware",
+    "security_middleware",
 ]
 
 

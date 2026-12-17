@@ -92,6 +92,46 @@ _HIGHER_ORDER_OPTICAL_KEYS: Set[str] = {
     "coeff_4", "coeff_6", "coeff_8", "coeff_10",
 }
 
+# MCP 信封脫敏專用鍵名分類：保留結構化檔案路徑與命令欄位（避免破壞 tmp_path 與 isfile 驗證），僅脫敏憑證/授權字串
+_ENVELOPE_STRUCTURAL_PATH_KEYS: Set[str] = {
+    "file_path", "script_path", "working_dir", "workdir",
+    "output_log", "log_path", "out_file", "project_file",
+    "input_file", "journal", "journal_file", "log_file",
+    "result_file", "k_file", "cfile", "archive", "artifacts",
+    "command", "solver_bin", "executable", "solver_executable",
+    "prepost_executable", "uploaded", "config_path", "path",
+    "job_dir", "project_dir", "wbpj_path", "output_path",
+    "save_path", "export_path", "file",
+}
+
+_ENVELOPE_SECRET_KEYS: Set[str] = {
+    "api_key", "apikey", "secret", "password", "passwd", "pwd",
+    "access_token", "auth_token", "bearer_token", "private_key",
+    "credential", "credentials", "license_server",
+    "ansyslmd_license_file", "lm_license_file",
+}
+
+_ENVELOPE_MATERIAL_CONTAINER_KEYS: Set[str] = {
+    "material_properties", "material_models", "constitutive_model",
+    "plasticity_model", "johnson_cook", "cowper_symonds",
+    "stress_strain_curve", "mat_prop",
+}
+
+_ENVELOPE_BOM_CONTAINER_KEYS: Set[str] = {
+    "bill_of_materials", "bill_of_material", "bom",
+    "components", "parts_list", "part_list",
+}
+
+_ENVELOPE_OPTICAL_CONTAINER_KEYS: Set[str] = {
+    "optical_prescription", "optical_parameters", "aspheric_coefficients",
+    "lens_prescription", "zemax_parameters",
+}
+
+# 避免 top-level 單字母鍵 (a, b, c, m, n, p) 與一般結果欄位衝突，僅於顯式本構鍵時直接遮罩
+_ENVELOPE_EXPLICIT_PROPRIETARY_MATERIAL_KEYS: Set[str] = _PROPRIETARY_MATERIAL_KEYS - {
+    "a", "b", "c", "m", "n", "p", "t_ref", "granta", "record_id",
+}
+
 # Regex Patterns for String Redaction
 _RE_GRANTA: re.Pattern = re.compile(
     r"(?i)\bGranta(?:\s+(?:MI|Design))?(?:[-_\sA-Za-z0-9]+)?",
@@ -103,8 +143,19 @@ _RE_JC_TEXT: re.Pattern = re.compile(
     re.IGNORECASE,
 )
 
+_RE_JC_EXPLICIT_TEXT: re.Pattern = re.compile(
+    r"(?i)\bJohnson[-_ ]Cook\b[^\n\r]*",
+    re.IGNORECASE,
+)
+
 _RE_CS_TEXT: re.Pattern = re.compile(
     r"(?i)\b(?:Cowper[-_ ]Symonds|CS)\b[^\n\r]*",
+    re.IGNORECASE,
+)
+
+# 信封內僅匹配完整 Cowper-Symonds，避免誤傷 Mechanical/SpaceClaim 常見的 Coordinate System (CS) 縮寫
+_RE_CS_EXPLICIT_TEXT: re.Pattern = re.compile(
+    r"(?i)\bCowper[-_ ]Symonds\b[^\n\r]*",
     re.IGNORECASE,
 )
 
@@ -525,6 +576,29 @@ class DataSanitizer:
         out = self.sanitize_text(out)
         return out
 
+    def _redact_flexnet(self, text: str) -> str:
+        """Redact FlexNet port@host, private IP:port, and license env strings."""
+        out = _RE_FLEXNET_PORT_HOST.sub(REDACTED_LICENSE_SERVER, text)
+        out = _RE_FLEXNET_IP_PORT.sub(REDACTED_LICENSE_SERVER, out)
+        out = _RE_FLEXNET_ENV.sub(rf"\1={REDACTED_LICENSE_SERVER}", out)
+        return out
+
+    def _redact_api_keys_and_secrets(self, text: str) -> str:
+        """Redact API keys, Bearer tokens, and key=value generic secrets."""
+        out = _RE_API_KEY_GOOGLE.sub(REDACTED_API_KEY, text)
+        out = _RE_API_KEY_OPENAI.sub(REDACTED_API_KEY, out)
+        out = _RE_API_KEY_ANTHROPIC.sub(REDACTED_API_KEY, out)
+        out = _RE_BEARER_TOKEN.sub(f"Bearer {REDACTED_TOKEN}", out)
+        out = _RE_GENERIC_SECRET.sub(rf"\1={REDACTED_SECRET}", out)
+        return out
+
+    def _sanitize_secrets_keep_paths(self, text: str) -> str:
+        """Redact credentials and FlexNet endpoints while keeping local Windows paths usable."""
+        if not isinstance(text, str):
+            return text
+        out = self._redact_flexnet(text)
+        return self._redact_api_keys_and_secrets(out)
+
     def sanitize_text(self, text: str) -> str:
         """Comprehensive regex filter for credentials, license servers, and internal paths.
 
@@ -542,27 +616,122 @@ class DataSanitizer:
         if not isinstance(text, str):
             return text
 
-        out = text
-
         # 1. Redact FlexNet Port@Host endpoints
-        out = _RE_FLEXNET_PORT_HOST.sub(REDACTED_LICENSE_SERVER, out)
-        out = _RE_FLEXNET_IP_PORT.sub(REDACTED_LICENSE_SERVER, out)
-        out = _RE_FLEXNET_ENV.sub(rf"\1={REDACTED_LICENSE_SERVER}", out)
+        out = self._redact_flexnet(text)
 
         # 2. Redact Windows user paths (C:\Users\username\... -> C:\Users\<REDACTED_USER>\...)
         out = _RE_WIN_USER_PATH.sub(rf"\g<1>{REDACTED_USER}", out)
         out = _RE_UNC_USER_PATH.sub(rf"\g<1>{REDACTED_USER}", out)
 
-        # 3. Redact API Keys and tokens
-        out = _RE_API_KEY_GOOGLE.sub(REDACTED_API_KEY, out)
-        out = _RE_API_KEY_OPENAI.sub(REDACTED_API_KEY, out)
-        out = _RE_API_KEY_ANTHROPIC.sub(REDACTED_API_KEY, out)
-        out = _RE_BEARER_TOKEN.sub(f"Bearer {REDACTED_TOKEN}", out)
-
-        # 4. Redact Generic Secrets / Passwords in key-value format
-        out = _RE_GENERIC_SECRET.sub(rf"\1={REDACTED_SECRET}", out)
+        # 3. Redact API Keys, Bearer tokens, and generic secrets
+        out = self._redact_api_keys_and_secrets(out)
 
         return out
+
+    def sanitize_envelope_payload(self, payload: Any) -> Any:
+        """Sanitize an MCP tool return envelope without breaking structural path fields or valid metadata."""
+        return self._sanitize_envelope_node(payload)
+
+    def _sanitize_envelope_str(self, text: str, preserve_user_paths: bool = False) -> str:
+        """Sanitize a string inside an MCP envelope without false-positive corruption on logs."""
+        if preserve_user_paths:
+            out = self._sanitize_secrets_keep_paths(text)
+        else:
+            out = self.sanitize_text(text)
+
+        # 僅處理明確的本構卡片、高階非球面多項式與料號格式，避免誤改正常狀態字串（如 "Project saved" 或 "Granta MI"）
+        if "*MAT_" in out or "TB," in out or "Johnson" in out or "Cowper" in out:
+            out = _RE_DYNA_MAT_15.sub(REDACTED_PROPRIETARY_ALLOY, out)
+            out = _RE_APDL_MISO.sub(REDACTED_PROPRIETARY_ALLOY, out)
+            out = _RE_JC_EXPLICIT_TEXT.sub(REDACTED_PROPRIETARY_ALLOY, out)
+            out = _RE_CS_EXPLICIT_TEXT.sub(REDACTED_PROPRIETARY_ALLOY, out)
+        if "PARM" in out or "a4" in out or "a6" in out or "a8" in out or "alpha_" in out:
+            out = _RE_ZEMAX_PARM_HIGH.sub(rf"\g<1>{REDACTED_ASPHERIC_COEFF}", out)
+            out = _RE_ASPHERIC_COEFF_TXT.sub(rf"\g<1>={REDACTED_ASPHERIC_COEFF}", out)
+        if any(tag in out for tag in ("IPN-", "MPN:", "IPN:", "820-", "TPS", "STM32")):
+            out = _RE_PCB_PART_NUMBER.sub(lambda m: self._get_generic_comp_id(m.group(0)), out)
+        return out
+
+    def _sanitize_envelope_node(
+        self,
+        node: Any,
+        parent_key: str = "",
+        preserve_user_paths: bool = False,
+    ) -> Any:
+        """Recursively construct a sanitized copy of an MCP envelope tree."""
+        if isinstance(node, dict):
+            sanitized_dict: Dict[str, Any] = {}
+            in_material_scope = parent_key in _ENVELOPE_MATERIAL_CONTAINER_KEYS
+            for k, v in node.items():
+                k_lower = str(k).strip().lower()
+
+                if k_lower in _ENVELOPE_STRUCTURAL_PATH_KEYS:
+                    sanitized_dict[k] = self._sanitize_envelope_node(
+                        v,
+                        parent_key=k_lower,
+                        preserve_user_paths=True,
+                    )
+                elif k_lower in _ENVELOPE_BOM_CONTAINER_KEYS:
+                    sanitized_dict[k] = self.sanitize_bom_and_metadata(v)
+                elif k_lower in _ENVELOPE_OPTICAL_CONTAINER_KEYS:
+                    sanitized_dict[k] = self.sanitize_optical_parameters(v)
+                elif k_lower in _ENVELOPE_MATERIAL_CONTAINER_KEYS:
+                    sanitized_dict[k] = self.sanitize_material_properties(v)
+                elif k_lower in _ENVELOPE_SECRET_KEYS:
+                    if isinstance(v, (dict, list, tuple)):
+                        sanitized_dict[k] = self._sanitize_envelope_node(
+                            v,
+                            parent_key=k_lower,
+                            preserve_user_paths=preserve_user_paths,
+                        )
+                    elif isinstance(v, str):
+                        if not v or v.startswith("<REDACTED_"):
+                            sanitized_dict[k] = v
+                        elif "license" in k_lower:
+                            redacted = self._redact_flexnet(v)
+                            sanitized_dict[k] = redacted if redacted != v else REDACTED_LICENSE_SERVER
+                        else:
+                            sanitized_dict[k] = REDACTED_SECRET
+                    else:
+                        sanitized_dict[k] = REDACTED_SECRET
+                elif k_lower in _HIGHER_ORDER_OPTICAL_KEYS:
+                    sanitized_dict[k] = self._sanitize_optical_dict({k: v})[k]
+                elif k_lower in _ENVELOPE_EXPLICIT_PROPRIETARY_MATERIAL_KEYS or (
+                    in_material_scope and k_lower in _PROPRIETARY_MATERIAL_KEYS
+                ):
+                    sanitized_dict[k] = self._sanitize_material_dict({k: v})[k]
+                else:
+                    sanitized_dict[k] = self._sanitize_envelope_node(
+                        v,
+                        parent_key=k_lower,
+                        preserve_user_paths=preserve_user_paths,
+                    )
+            return sanitized_dict
+
+        if isinstance(node, list):
+            return [
+                self._sanitize_envelope_node(
+                    item,
+                    parent_key=parent_key,
+                    preserve_user_paths=preserve_user_paths,
+                )
+                for item in node
+            ]
+
+        if isinstance(node, tuple):
+            return tuple(
+                self._sanitize_envelope_node(
+                    item,
+                    parent_key=parent_key,
+                    preserve_user_paths=preserve_user_paths,
+                )
+                for item in node
+            )
+
+        if isinstance(node, str):
+            return self._sanitize_envelope_str(node, preserve_user_paths=preserve_user_paths)
+
+        return node
 
     def sanitize_evidence_payload(self, payload: Dict[str, Any]) -> Dict[str, Any]:
         """Deep recursive sanitization scanner for simulation results and evidence payloads.
@@ -676,6 +845,11 @@ def sanitize_text(text: str) -> str:
 def sanitize_evidence_payload(payload: Dict[str, Any]) -> Dict[str, Any]:
     """Module-level convenience wrapper for DataSanitizer.sanitize_evidence_payload."""
     return _DEFAULT_SANITIZER.sanitize_evidence_payload(payload)
+
+
+def sanitize_envelope_payload(payload: Any) -> Any:
+    """Module-level convenience wrapper for DataSanitizer.sanitize_envelope_payload."""
+    return _DEFAULT_SANITIZER.sanitize_envelope_payload(payload)
 
 
 if __name__ == "__main__":

@@ -312,3 +312,50 @@ class TestEvidencePayloadDeepSanitization:
         assert "COMP_" in sanitized["bill_of_materials"][0]["part_number"]
         assert sanitized["credentials"]["api_key"] == REDACTED_API_KEY
         assert sanitized["credentials"]["auth_header"] == f"Bearer {REDACTED_TOKEN}"
+
+
+class TestEnvelopeSanitizationWiring:
+    """Verify DataSanitizer is wired into shared.as_envelope / error_envelope safely."""
+
+    def test_as_envelope_redacts_secrets_and_user_logs_while_preserving_paths(self) -> None:
+        from ansys_unified_mcp.shared import as_envelope, error_envelope
+
+        payload = {
+            "ok": True,
+            "script_path": r"C:\Users\Alice\AppData\Local\Temp\icepak_batch.py",
+            "command": ["python.exe", r"C:\Users\Alice\AppData\Local\Temp\icepak_batch.py"],
+            "project_file": r"C:\Users\Alice\bar.wbpj",
+            "license_available": True,
+            "message": "Project saved; Granta MI service online for C:\\Users\\Alice\\model.dat",
+            "log": "ANSYSLMD_LICENSE_FILE=1055@lic.internal.corp\nAuthorization: Bearer eyJhbGciOiJIUzI1NiJ9.abc",
+            "api_key": "sk-proj-1234567890abcdef1234567890",
+        }
+        env = as_envelope(payload)
+
+        assert env["ok"] is True
+        assert env["script_path"] == r"C:\Users\Alice\AppData\Local\Temp\icepak_batch.py"
+        assert env["command"][1] == env["script_path"]
+        assert env["project_file"] == r"C:\Users\Alice\bar.wbpj"
+        assert env["license_available"] is True
+        assert "Granta MI" in env["message"]
+        assert "Project saved" in env["message"]
+        assert "Alice" not in env["message"]
+        assert REDACTED_USER in env["message"]
+        assert REDACTED_LICENSE_SERVER in env["log"]
+        assert REDACTED_TOKEN in env["log"]
+        assert env["api_key"] == REDACTED_SECRET
+
+        err = error_envelope(r"Failed reading C:\Users\Bob\secret.k with Bearer eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9")
+        assert err["ok"] is False
+        assert "Bob" not in err["error"]
+        assert REDACTED_USER in err["error"]
+        assert REDACTED_TOKEN in err["error"]
+
+    def test_as_envelope_sanitizes_plain_text_output_and_keeps_error_detection(self) -> None:
+        from ansys_unified_mcp.shared import as_envelope
+
+        env = as_envelope(r"Error connecting to 1055@lic.corp.com for C:\Users\Bob\run.log")
+        assert env["ok"] is False
+        assert REDACTED_LICENSE_SERVER in env["output"]
+        assert "Bob" not in env["output"]
+        assert REDACTED_USER in env["output"]

@@ -1074,3 +1074,28 @@ def test_download_project_archive_resolves_candidate_inside_workdir(controller, 
 
     result = controller.download_project_archive("project", key="A")
     assert result == {"ok": True, "archive": str(archive.resolve())}
+
+
+def test_upload_file_and_workbench_tools_block_dotenv_and_restricted_paths(controller, tmp_path):
+    import ansys_unified_mcp.products.workbench.tools as workbench_tools
+
+    fake = FakeWorkbenchClient()
+    registry.put(PRODUCT, "guard", fake)
+
+    res_facade = controller.upload_file(str(tmp_path / ".env"), key="guard")
+    assert res_facade["ok"] is False
+    assert res_facade["security_block"] == "restricted"
+    assert fake.uploaded == ()
+
+    res_tool = workbench_tools.workbench_upload_file([str(tmp_path / ".env.production")], key="guard")
+    assert res_tool["ok"] is False
+    assert res_tool["security_block"] == "restricted"
+    assert fake.uploaded == ()
+
+    res_open = workbench_tools.open_project(str(tmp_path / "secret.lic"))
+    assert res_open["ok"] is False
+    assert res_open["security_block"] == "restricted"
+
+    res_save = workbench_tools.save_project(str(tmp_path / ".env"))
+    assert res_save["ok"] is False
+    assert res_save["security_block"] == "restricted"

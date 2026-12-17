@@ -18,6 +18,11 @@ from typing import Any, Callable
 
 from mcp.types import Tool, TextContent
 
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    security_middleware,
+)
+
 # ===================================================================
 # MCP-TUI 自動對映器（Skill 聯動）
 # ===================================================================
@@ -176,10 +181,12 @@ async def call_tool(name: str, arguments: dict[str, Any],
             else:
                 s = _fluent_session
                 if name == "fluent_read_case":
-                    s.file.read(file_type="case", file_name=os.path.abspath(arguments["file_path"]))
+                    case_path = str(security_middleware.guard_path(os.path.abspath(arguments["file_path"]), access_type="read"))
+                    s.file.read(file_type="case", file_name=case_path)
                     result = f"已載入: {arguments['file_path']}"
                 elif name == "fluent_read_mesh":
-                    s.file.read(file_type="mesh", file_name=os.path.abspath(arguments["file_path"]))
+                    mesh_path = str(security_middleware.guard_path(os.path.abspath(arguments["file_path"]), access_type="read"))
+                    s.file.read(file_type="mesh", file_name=mesh_path)
                     result = f"已載入網格: {arguments['file_path']}"
                 elif name == "fluent_set_solver":
                     changes = []
@@ -212,17 +219,27 @@ async def call_tool(name: str, arguments: dict[str, Any],
                     r = s.solution.monitors.get_residuals()
                     result = "殘差:\n" + "\n".join(f"  {eq}: {v[-1]}" for eq, v in r.items()) if r else "無資料"
                 elif name == "fluent_save":
-                    prefix = os.path.abspath(arguments["prefix"])
+                    prefix = str(security_middleware.guard_path(os.path.abspath(arguments["prefix"]), access_type="write"))
                     s.file.write(file_type="case-data", file_name=prefix)
                     result = f"已儲存: {prefix}.cas/dat"
                 elif name == "fluent_tui":
                     cmd = arguments["command"]
+                    is_safe, warnings = security_middleware.guard_script(
+                        cmd,
+                        context="fluent.tui",
+                        check_python_ast=False,
+                    )
+                    if not is_safe:
+                        raise SecurityGatePermissionError(
+                            "Script blocked by security guard: " + "; ".join(warnings),
+                            category="script_guard",
+                        )
                     try:
                         result = s.tui.execute(cmd) or "TUI 已執行"
                     except AttributeError:
                         result = s.scheme_eval.string_eval(f"(ti-menu-load-string \"{cmd}\")") or "TUI 已執行"
                 elif name == "fluent_load_udf":
-                    src = os.path.abspath(arguments["source_file"])
+                    src = str(security_middleware.guard_path(os.path.abspath(arguments["source_file"]), access_type="read"))
                     if not os.path.exists(src):
                         result = f"UDF 原始檔不存在: {src}"
                     else:

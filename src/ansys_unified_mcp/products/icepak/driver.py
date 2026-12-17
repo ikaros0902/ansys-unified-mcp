@@ -15,7 +15,9 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
+
+from pydantic import BaseModel, ConfigDict, field_validator
 
 from ansys_unified_mcp.drivers.base import BaseSolverDriver, SolverDriverError
 from ansys_unified_mcp.drivers.contour_helper import generate_white_contour_png
@@ -28,6 +30,22 @@ from ansys_unified_mcp.core.jobs.models import (
 )
 
 logger = logging.getLogger("ansys-unified-mcp.drivers.icepak")
+
+
+class IcepakJobConfig(BaseModel):
+    """Icepak 熱分析作業參數 Schema，強制對齊工具層與驅動層鍵名契約。"""
+
+    model_config = ConfigDict(extra="allow")
+
+    ambient_temperature_c: float = 25.0
+    chip_power_w: float = 45.0
+    convection_coeff_w_m2k: float = 20.0
+    allow_synthetic: bool = False
+
+    @field_validator("allow_synthetic", mode="before")
+    @classmethod
+    def _coerce_allow_synthetic(cls, value: Any) -> bool:
+        return bool(value)
 
 
 class IcepakDriver(BaseSolverDriver):
@@ -65,7 +83,7 @@ class IcepakDriver(BaseSolverDriver):
         available, _ = self.validate_prerequisites()
         return available
 
-    def prepare_job(self, job_dir: Path, config: Dict[str, Any]) -> Path:
+    def prepare_job(self, job_dir: Path, config: Union[IcepakJobConfig, Dict[str, Any]]) -> Path:
         """生成 Icepak 熱求解腳本或（在明確授權下）合成測試數據腳本。
 
         Args:
@@ -75,18 +93,29 @@ class IcepakDriver(BaseSolverDriver):
                 否則直接拋出 SolverDriverError，防止未經授權的假數據流入生產分析。
 
         Raises:
-            SolverDriverError: 本機無真實 Icepak 安裝且 config 未授權
+            SolverDriverError: 參數格式錯誤，或本機無真實 Icepak 安裝且 config 未授權
                 ``allow_synthetic=True`` 時拋出。
         """
+        try:
+            validated = (
+                config
+                if isinstance(config, IcepakJobConfig)
+                else IcepakJobConfig.model_validate(config or {})
+            )
+        except Exception as exc:
+            raise SolverDriverError(f"Icepak 作業參數驗證失敗: {exc}") from exc
+
         workspace = job_dir / "workspace"
         workspace.mkdir(parents=True, exist_ok=True)
+        inputs_dir = job_dir / "inputs"
+        inputs_dir.mkdir(parents=True, exist_ok=True)
 
-        ambient_temp_c = float(config.get("ambient_temperature_c", 25.0))
-        chip_power_w = float(config.get("chip_power_w", 45.0))
-        convection_coeff = float(config.get("convection_coeff_w_m2k", 20.0))
+        ambient_temp_c = float(validated.ambient_temperature_c)
+        chip_power_w = float(validated.chip_power_w)
+        convection_coeff = float(validated.convection_coeff_w_m2k)
+        allow_synthetic = bool(validated.allow_synthetic)
 
         if not self.is_available():
-            allow_synthetic = bool(config.get("allow_synthetic", False))
             if not allow_synthetic:
                 raise SolverDriverError(
                     "ANSYS Icepak 求解器未在本機偵測到安裝路徑，無法生成真實求解腳本。"
@@ -94,11 +123,19 @@ class IcepakDriver(BaseSolverDriver):
                 )
             logger.warning(f"[{self.solver_name}] Running in SYNTHETIC mock mode")
             print("[WARNING] Running in SYNTHETIC mock mode")
+            (inputs_dir / "job_config.json").write_text(
+                json.dumps(validated.model_dump(), indent=2),
+                encoding="utf-8",
+            )
             script_path = workspace / "icepak_batch.py"
             content = self._build_synthetic_script(ambient_temp_c, chip_power_w, convection_coeff)
             script_path.write_text(content, encoding="utf-8")
             return script_path
 
+        (inputs_dir / "job_config.json").write_text(
+            json.dumps(validated.model_dump(), indent=2),
+            encoding="utf-8",
+        )
         script_path = workspace / "icepak_batch.py"
         content = self._build_real_script(ambient_temp_c, chip_power_w, convection_coeff)
         script_path.write_text(content, encoding="utf-8")

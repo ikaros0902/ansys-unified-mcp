@@ -296,12 +296,15 @@ class TestInteractiveDesktopGuard:
         assert "-Distributed" in injected
 
     def test_mandatory_environment_variable_injection(self, guard: InteractiveDesktopGuard) -> None:
-        """Verify injection of ANSYSEM_DONT_SHOW_MESSAGEBOX and ANS_DISABLE_NODELOCK_CHECK."""
+        """Verify injection of mandatory popup-suppressing vars without ANS_DISABLE_NODELOCK_CHECK."""
         base_env = {"USER": "testuser", "PATH": "C:\\Windows"}
         prepared_env = guard.inject_environment(base_env)
 
         assert prepared_env["ANSYSEM_DONT_SHOW_MESSAGEBOX"] == "1"
-        assert prepared_env["ANS_DISABLE_NODELOCK_CHECK"] == "1"
+        assert prepared_env["ANSYS_BATCH"] == "1"
+        assert prepared_env["ANS_NODIAG"] == "1"
+        assert "ANS_DISABLE_NODELOCK_CHECK" not in prepared_env
+        assert "ANS_DISABLE_NODELOCK_CHECK" not in InteractiveDesktopGuard.MANDATORY_ENV_VARS
         assert prepared_env["USER"] == "testuser"
 
     def test_prepare_command_pipeline(self, guard: InteractiveDesktopGuard) -> None:
@@ -316,7 +319,8 @@ class TestInteractiveDesktopGuard:
         assert "-BatchSolve" in cmd
         assert "-Distributed" in cmd
         assert env["ANSYSEM_DONT_SHOW_MESSAGEBOX"] == "1"
-        assert env["ANS_DISABLE_NODELOCK_CHECK"] == "1"
+        assert env["ANSYS_BATCH"] == "1"
+        assert "ANS_DISABLE_NODELOCK_CHECK" not in env
 
     def test_prepare_command_blocks_session_zero(self, guard: InteractiveDesktopGuard) -> None:
         """Verify prepare_command raises SessionZeroExecutionError when session_id is 0."""

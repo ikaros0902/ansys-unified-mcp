@@ -74,3 +74,98 @@ def test_skill_lines_passes_within_limit(tmp_path: Path):
     f = tmp_path / "SKILL.md"
     f.write_text("\n".join(f"line {i}" for i in range(150)), encoding="utf-8")
     assert cfp.check_skill_lines(f, limit=150) == []
+
+
+# ===== unc-path 檢查：不得硬編碼內網 UNC 路徑 =====
+
+def test_unc_path_flags_internal_share(tmp_path: Path):
+    f = tmp_path / "plugin.py"
+    f.write_text('LOG_DIR = r"\\\\Twtrkei017\\e\\shared"\n', encoding="utf-8")
+    violations = cfp.check_unc_path(f)
+    assert len(violations) == 1
+    assert violations[0][0] == 1
+
+
+def test_unc_path_passes_local_or_env(tmp_path: Path):
+    f = tmp_path / "plugin.py"
+    f.write_text('LOG_DIR = os.getenv("ANSYS_MCP_ACT_USAGE_LOG_DIR")\n', encoding="utf-8")
+    assert cfp.check_unc_path(f) == []
+
+
+# ===== ip-leak 檢查：不得硬編碼真實私有/公網 IP =====
+
+def test_ip_leak_flags_private_and_public_ip(tmp_path: Path):
+    f = tmp_path / "conn.py"
+    f.write_text('HOST1 = "192.168.1.50"\nHOST2 = "10.200.1.50"\n', encoding="utf-8")
+    violations = cfp.check_ip_leak(f)
+    assert [v[0] for v in violations] == [1, 2]
+
+
+def test_ip_leak_allows_loopback_and_rfc5737(tmp_path: Path):
+    f = tmp_path / "conn.py"
+    f.write_text(
+        'A = "127.0.0.1"\nB = "0.0.0.0"\n'
+        'C = "192.0.2.10"\nD = "198.51.100.20"\nE = "203.0.113.30"\n',
+        encoding="utf-8",
+    )
+    assert cfp.check_ip_leak(f) == []
+
+
+# ===== unc-path 誤報排除與 CLI 目錄走訪檢查 =====
+
+def test_unc_path_ignores_named_pipe_and_drive_letter_strings(tmp_path: Path):
+    f = tmp_path / "false_positives.py"
+    f.write_text(
+        'PIPE = r"\\\\.\\pipe\\ansys_mcp_structural"\n'
+        'DEV = r"\\\\?\\C:\\Windows\\System32"\n'
+        'MSG = "Writing temporary mesh to C:\\\\Users\\\\johndoe\\\\AppData\\\\Local\\\\Temp\\\\mesh.msh.\\n"\n'
+        'ESC = "C:\\\\Users\\test"\n'
+        'MD = "# download\\\\_block\\\\_model\\\\_fmd\\n"\n',
+        encoding="utf-8",
+    )
+    assert cfp.check_unc_path(f) == []
+
+
+def test_cli_main_recursively_scans_directory_and_skips_excluded_dirs(tmp_path: Path, capsys):
+    nested = tmp_path / "pkg" / "sub"
+    nested.mkdir(parents=True)
+    bad_file = nested / "bad_unc.py"
+    bad_file.write_text('LOG_DIR = r"\\\\Twtrkei017\\e\\shared"\n', encoding="utf-8")
+
+    # 應排除 __pycache__、.venv、.git 及二進位副檔名（如 .pyc、.png）
+    pycache = tmp_path / "__pycache__"
+    pycache.mkdir()
+    (pycache / "ignored.pyc").write_bytes(b"\\\\Twtrkei017\\e\\shared\xff\xfe")
+
+    venv_dir = tmp_path / ".venv"
+    venv_dir.mkdir()
+    (venv_dir / "ignored.py").write_text('LOG_DIR = r"\\\\Twtrkei017\\e\\shared"\n', encoding="utf-8")
+
+    git_dir = tmp_path / ".git"
+    git_dir.mkdir()
+    (git_dir / "config").write_text('path = \\\\Twtrkei017\\e\\shared\n', encoding="utf-8")
+
+    (tmp_path / "chart.png").write_bytes(b"\x89PNG\\\\Twtrkei017\\e\\shared\x80")
+
+    rc = cfp.main(["--check", "unc-path", str(tmp_path)])
+    out = capsys.readouterr().out
+    assert rc == 1
+    assert "bad_unc.py:1:" in out
+    assert "ignored.pyc" not in out
+    assert ".venv" not in out
+    assert ".git" not in out
+    assert "chart.png" not in out
+
+    # 移除違規檔後，ascii 掃描也必須忽略 .pyc / 二進位檔並通過
+    bad_file.unlink()
+    clean_file = nested / "clean.py"
+    clean_file.write_text("x = 1  # ascii only\n", encoding="utf-8")
+    assert cfp.main(["--check", "ascii", str(tmp_path)]) == 0
+
+
+def test_cli_main_fails_on_nonexistent_path(tmp_path: Path, capsys):
+    missing = tmp_path / "missing_dir"
+    rc = cfp.main(["--check", "unc-path", str(missing)])
+    err = capsys.readouterr().err
+    assert rc != 0
+    assert "不存在" in err or str(missing) in err

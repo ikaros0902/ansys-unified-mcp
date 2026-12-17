@@ -201,10 +201,26 @@ def test_check_command_strings_targeting_proprietary_binary(gate: PermissionGate
 
 
 def test_check_command_license_tampering(gate: PermissionGate) -> None:
-    """License management and tampering commands must be blocked."""
-    with pytest.raises(PermissionError) as exc_info:
-        gate.check_command("lmutil lmstat -a")
-    assert "[Category: restricted]" in str(exc_info.value)
+    """Mutating license tampering and bare license tool commands must be blocked."""
+    for bad_cmd in (
+        "lmutil",
+        "lmutil lmdown -q",
+        "lmutil lmremove ansys",
+        "lmutil lmreread",
+        "lmgrd -c license.dat",
+        "lmutil lmstat -a; whoami",
+        "lmutil lmstat -a && lmutil lmdown",
+    ):
+        with pytest.raises(PermissionError) as exc_info:
+            gate.check_command(bad_cmd)
+        assert "[Category: restricted]" in str(exc_info.value)
+
+
+def test_check_command_lmutil_lmstat_readonly_whitelist(gate: PermissionGate) -> None:
+    """Read-only lmutil lmstat queries used by TokenBucketLicenseScheduler must be allowed."""
+    gate.check_command("lmutil lmstat -a")
+    gate.check_command("lmutil lmstat -f ane3fl -c 1055@lic.internal")
+    gate.check_command([r"C:\Program Files\ANSYS Inc\Shared Files\Licensing\winx64\lmutil.exe", "lmstat", "-c", "1055@lic", "-f", "ansys"])
 
 
 def test_check_command_safe_execution(gate: PermissionGate) -> None:
@@ -284,3 +300,32 @@ async def test_decorator_async_function() -> None:
 
     with pytest.raises(PermissionError):
         await async_worker("secret.key")
+
+
+def test_check_path_blocks_dotenv_and_allows_example_and_external_cad(
+    gate: PermissionGate,
+    tmp_path: Path,
+) -> None:
+    """Verify .env and .env.* are blocked while .env.example and external CAD files pass restrictions."""
+    from ansys_unified_mcp.core.security_middleware import security_middleware
+
+    for bad_path in (
+        ".env",
+        str(tmp_path / ".env"),
+        str(tmp_path / ".env.local"),
+        str(tmp_path / ".env.production"),
+        str(tmp_path / ".env" / "nested.txt"),
+    ):
+        with pytest.raises(SecurityGatePermissionError) as exc_info:
+            security_middleware.guard_path(bad_path, access_type="read")
+        assert exc_info.value.category == "restricted"
+
+    # .env.example 與一般專案外 CAD 檔（預設 enforce_allowed_roots=False）必須放行
+    example_resolved = security_middleware.guard_path(tmp_path / ".env.example", access_type="read")
+    assert example_resolved.name == ".env.example"
+
+    cad_path = Path("D:/ExternalCAD/assembly/bracket.step") if os.name == "nt" else Path("/opt/cad/bracket.step")
+    assert security_middleware.guard_path(cad_path, access_type="read") == cad_path.resolve()
+
+    # .venv 目錄內執行檔與一般環境設定檔不得被誤攔截
+    assert gate.check_path_restrictions(gate.project_root / ".venv" / "Scripts" / "python.exe").name == "python.exe"

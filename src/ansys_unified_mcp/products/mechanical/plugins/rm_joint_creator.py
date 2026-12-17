@@ -5,6 +5,7 @@ def log_usage(act_name, act_version, elapsed_sec, manual_sec):
         import clr
         import datetime
         clr.AddReference("System")
+        import System.Text
         from System import Environment
         from System.IO import FileStream, StreamWriter, FileMode, FileAccess, FileShare, Directory
 
@@ -13,7 +14,13 @@ def log_usage(act_name, act_version, elapsed_sec, manual_sec):
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         month = datetime.datetime.now().strftime("%Y_%m")
 
-        log_dir = r"\\Twtrkei017\e\Structure_shared_folder\03. Team member\Ikaros\Test_ACT_usage_rate"
+        log_dir = (
+            Environment.GetEnvironmentVariable("ANSYS_MCP_ACT_USAGE_LOG_DIR")
+            or Environment.GetEnvironmentVariable("ANSYS_MCP_USAGE_LOG_DIR")
+        )
+        if not log_dir or not log_dir.strip():
+            return
+        log_dir = log_dir.strip().rstrip("\\/")
 
         if not Directory.Exists(log_dir):
             Directory.CreateDirectory(log_dir)
@@ -29,7 +36,7 @@ def log_usage(act_name, act_version, elapsed_sec, manual_sec):
         )
 
         fs = FileStream(log_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)
-        writer = StreamWriter(fs)
+        writer = StreamWriter(fs, System.Text.UTF8Encoding(False))
         writer.Write(log_line)
         writer.Flush()
         writer.Close()

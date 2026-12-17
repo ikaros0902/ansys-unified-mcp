@@ -16,7 +16,7 @@ import shlex
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union
 
 import yaml
 
@@ -202,6 +202,8 @@ class PermissionGate:
                 "*\\.ssh\\*",
                 "*/.aws/*",
                 "*\\.aws\\*",
+                ".env",
+                ".env.*",
                 "C:\\Windows\\System32\\*",
                 "C:\\Windows\\SysWOW64\\*",
                 "/etc/shadow",
@@ -372,13 +374,20 @@ class PermissionGate:
                 return t_str.startswith(b_prefix)
             return False
 
-    def check_path(
-        self, path: Union[str, Path], access_type: str = "read"
-    ) -> Path:
-        """Validate path boundaries, extensions, and traversal prevention.
+    # Read-only lmutil lmstat flags allowed for TokenBucketLicenseScheduler queries
+    _ALLOWED_LMSTAT_FLAGS: Set[str] = {
+        "-a", "-A", "-f", "-S", "-s", "-c", "-t", "-i", "-j", "-h", "-v",
+    }
+    _SHELL_CHAIN_CHARS: tuple[str, ...] = (";", "|", "&", "`", "$(", ">", "<", "\n", "\r")
+    _LMUTIL_MUTATING_SUBCOMMANDS: Set[str] = {
+        "lmdown", "lmremove", "lmreread", "lmswitch", "lmswitchr",
+        "lmborrow", "lmnewlog", "lmgrd", "lmhostid",
+    }
 
-        Uses Path.resolve() to resolve symlinks and path traversal attempts.
-        Raises PermissionError if path violates security constraints.
+    def check_path_restrictions(self, path: Union[str, Path]) -> Path:
+        """Validate path against blocked extensions, restricted patterns, and credential dirs.
+
+        Does not require the path to reside within allowed_roots.
         """
         raw_candidate = Path(path)
         if not raw_candidate.is_absolute():
@@ -395,12 +404,16 @@ class PermissionGate:
                 remediation="Remove proprietary license files, private symbol files (.pdb), or cryptographic keys from the request.",
             )
 
-        # 2. Restricted pattern check
-        resolved_str = str(resolved)
-        resolved_name = resolved.name
+        # 2. Restricted pattern check (exempt .env.example while blocking .env / .env.*)
+        resolved_str_lower = str(resolved).lower()
+        resolved_name_lower = resolved.name.lower()
+        is_env_example = resolved_name_lower == ".env.example"
         for pattern in self.restricted_patterns:
-            if fnmatch.fnmatch(resolved_str, pattern) or fnmatch.fnmatch(
-                resolved_name, pattern
+            pat_lower = pattern.lower()
+            if is_env_example and pat_lower in {".env", ".env.*"}:
+                continue
+            if fnmatch.fnmatch(resolved_str_lower, pat_lower) or fnmatch.fnmatch(
+                resolved_name_lower, pat_lower
             ):
                 raise SecurityGatePermissionError(
                     f"Path '{resolved}' matches restricted security pattern '{pattern}'.",
@@ -410,12 +423,24 @@ class PermissionGate:
 
         # Explicitly check sensitive directory components
         parts_lower = {p.lower() for p in resolved.parts}
-        if ".ssh" in parts_lower or ".aws" in parts_lower:
+        if ".ssh" in parts_lower or ".aws" in parts_lower or ".env" in parts_lower:
             raise SecurityGatePermissionError(
                 f"Path '{resolved}' accesses sensitive credential directory.",
                 category="restricted",
                 remediation="Credentials and SSH keys must not be accessed.",
             )
+
+        return resolved
+
+    def check_path(
+        self, path: Union[str, Path], access_type: str = "read"
+    ) -> Path:
+        """Validate path boundaries, extensions, and traversal prevention.
+
+        Uses Path.resolve() to resolve symlinks and path traversal attempts.
+        Raises PermissionError if path violates security constraints.
+        """
+        resolved = self.check_path_restrictions(path)
 
         # 3. Allowed roots boundary check
         matching_root: Optional[AllowedRoot] = None
@@ -490,31 +515,69 @@ class PermissionGate:
 
         return True
 
-    def check_command(self, command: str) -> None:
-        """Validate shell or process command against reverse engineering rules."""
-        if not command or not command.strip():
-            return
+    @classmethod
+    def _strip_exe_suffix(cls, token: str) -> str:
+        name = Path(token.strip("\"'")).name.lower()
+        for ext in (".exe", ".bat", ".cmd", ".sh", ".py"):
+            if name.endswith(ext):
+                return name[: -len(ext)]
+        return name
 
-        cmd_clean = command.strip()
+    def _is_allowed_readonly_lmstat(self, tokens: List[str], primary_exe: str) -> bool:
+        """Return True only for read-only 'lmutil lmstat' status queries."""
+        if primary_exe != "lmutil" or len(tokens) < 2:
+            return False
+        if tokens[1].strip("\"'").lower() != "lmstat":
+            return False
 
-        # Tokenize command safely
-        try:
-            if os.name == "nt":
-                tokens = shlex.split(cmd_clean, posix=False)
+        accepts_value_for: Optional[str] = None
+        for tok in tokens[2:]:
+            stripped = tok.strip("\"'")
+            if any(ch in tok for ch in self._SHELL_CHAIN_CHARS):
+                return False
+            tok_base = self._strip_exe_suffix(tok)
+            if tok_base in self._LMUTIL_MUTATING_SUBCOMMANDS or tok_base in self.disallowed_commands:
+                return False
+            if stripped.startswith("-"):
+                flag_prefix = stripped[:2] if len(stripped) >= 2 else stripped
+                if stripped not in self._ALLOWED_LMSTAT_FLAGS and flag_prefix not in {"-f", "-c", "-S", "-s", "-t", "-i"}:
+                    return False
+                accepts_value_for = stripped if stripped in {"-f", "-c", "-S", "-s", "-t", "-i"} else None
+            elif accepts_value_for is not None:
+                accepts_value_for = None
             else:
-                tokens = shlex.split(cmd_clean)
-        except Exception:
-            tokens = cmd_clean.split()
+                return False
+
+        return True
+
+    def check_command(self, command: Union[str, Sequence[str]]) -> None:
+        """Validate shell or process command against reverse engineering rules."""
+        if isinstance(command, (list, tuple)):
+            tokens = [str(t) for t in command if str(t).strip()]
+            if not tokens:
+                return
+            cmd_clean = " ".join(tokens)
+        else:
+            if not command or not command.strip():
+                return
+            cmd_clean = command.strip()
+            try:
+                if os.name == "nt":
+                    tokens = shlex.split(cmd_clean, posix=False)
+                else:
+                    tokens = shlex.split(cmd_clean)
+            except Exception:
+                tokens = cmd_clean.split()
 
         if not tokens:
             return
 
         # Extract primary executable name
-        primary_exe = Path(tokens[0]).name.lower()
-        for ext in (".exe", ".bat", ".cmd", ".sh", ".py"):
-            if primary_exe.endswith(ext):
-                primary_exe = primary_exe[: -len(ext)]
-                break
+        primary_exe = self._strip_exe_suffix(tokens[0])
+
+        # 0. Whitelist read-only 'lmutil lmstat' queries used by TokenBucketLicenseScheduler
+        if self._is_allowed_readonly_lmstat(tokens, primary_exe):
+            return
 
         # 1. Check if utility targets proprietary solver binaries
         binary_inspection_tools = {
@@ -545,11 +608,7 @@ class PermissionGate:
 
         # 3. Check for token-level command violation
         for token in tokens:
-            token_name = Path(token).name.lower()
-            for ext in (".exe", ".bat", ".cmd", ".sh"):
-                if token_name.endswith(ext):
-                    token_name = token_name[: -len(ext)]
-                    break
+            token_name = self._strip_exe_suffix(token)
             if token_name in self.disallowed_commands:
                 raise SecurityGatePermissionError(
                     f"Command references prohibited utility '{token}'.",

@@ -25,6 +25,10 @@ from mcp.types import Tool, TextContent
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(message)s")
 logger = logging.getLogger("ansys-mcp")
 
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    security_middleware,
+)
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.products.geometry.session_state import (
     active_record, apply_rpc_timeout, cleanup_late_modeler, endpoint_key, launch_lock, resolve_endpoint_key,
@@ -1505,13 +1509,28 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
                     else:
                         result = "當前設計無具名選擇"
                 elif name == "geometry_import_file":
-                    path = os.path.abspath(arguments["file_path"])
-                    if not os.path.exists(path):
-                        result = f"檔案不存在: {path}"
+                    raw_path = arguments.get("file_path", "")
+                    if not raw_path or not str(raw_path).strip():
+                        result = json.dumps({"ok": False, "error": "file_path 不得為空。"}, ensure_ascii=False)
                     else:
-                        d = _geom_get_design()
-                        d.insert_file(path)
-                        result = f"已匯入: {path}"
+                        try:
+                            path = str(
+                                security_middleware.guard_path(
+                                    os.path.abspath(raw_path), access_type="read"
+                                )
+                            )
+                        except SecurityGatePermissionError as exc:
+                            result = json.dumps(
+                                security_middleware.format_security_error(exc),
+                                ensure_ascii=False,
+                            )
+                        else:
+                            if not os.path.exists(path):
+                                result = f"檔案不存在: {path}"
+                            else:
+                                d = _geom_get_design()
+                                d.insert_file(path)
+                                result = f"已匯入: {path}"
                 elif name == "geometry_status":
                     from ansys_unified_mcp.products.geometry import controller
                     result = json.dumps(controller.status(), ensure_ascii=False)
@@ -1567,6 +1586,20 @@ async def call_tool(name: str, arguments: dict[str, Any],
             _launch_handoff.reset(handoff_token)
             if not handoff[0]:
                 launch_lock.release()
+
+    if name == "geometry_import_file" and isinstance(arguments, dict):
+        raw_path = arguments.get("file_path", "")
+        if not raw_path or not str(raw_path).strip():
+            return [TextContent(type="text", text=json.dumps({"ok": False, "error": "file_path 不得為空。"}, ensure_ascii=False))]
+        try:
+            security_middleware.guard_path(os.path.abspath(raw_path), access_type="read")
+        except SecurityGatePermissionError as exc:
+            return [
+                TextContent(
+                    type="text",
+                    text=json.dumps(security_middleware.format_security_error(exc), ensure_ascii=False),
+                )
+            ]
 
     key = registry.current_key("geometry")
     if key is None:

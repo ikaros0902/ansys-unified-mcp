@@ -12,6 +12,7 @@ clr.AddReference("Ansys.ACT.Interfaces")
 clr.AddReference("Ansys.Mechanical.DataModel")
 
 import System
+import System.Text
 import System.Windows.Forms as WinForms
 from System.Collections.Generic import List
 from Ansys.Mechanical.DataModel.Enums import DataModelObjectCategory
@@ -29,7 +30,13 @@ def log_usage(act_name, act_version, elapsed_sec, manual_sec):
         machine_name = Environment.MachineName
         timestamp = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         month = datetime.datetime.now().strftime("%Y_%m")
-        log_dir = r"\\Twtrkei017\e\Structure_shared_folder\03. Team member\Ikaros\Test_ACT_usage_rate"
+        log_dir = (
+            Environment.GetEnvironmentVariable("ANSYS_MCP_ACT_USAGE_LOG_DIR")
+            or Environment.GetEnvironmentVariable("ANSYS_MCP_USAGE_LOG_DIR")
+        )
+        if not log_dir or not log_dir.strip():
+            return
+        log_dir = log_dir.strip().rstrip("\\/")
         if not Directory.Exists(log_dir):
             Directory.CreateDirectory(log_dir)
         log_path = log_dir + "\\usage_" + month + ".csv"
@@ -42,7 +49,7 @@ def log_usage(act_name, act_version, elapsed_sec, manual_sec):
             "%.1f" % saved_sec
         )
         fs = FileStream(log_path, FileMode.Append, FileAccess.Write, FileShare.ReadWrite)
-        writer = StreamWriter(fs)
+        writer = StreamWriter(fs, System.Text.UTF8Encoding(False))
         writer.Write(log_line)
         writer.Flush()
         writer.Close()

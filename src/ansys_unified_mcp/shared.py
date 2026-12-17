@@ -4,6 +4,8 @@ import os
 from typing import Callable, Any, Sequence
 from fastmcp import FastMCP
 
+from ansys_unified_mcp.core.data_sanitizer import sanitize_envelope_payload
+
 INSTRUCTIONS = """You control the ANSYS Unified MCP server.
 Follow these rules for all operations:
 
@@ -86,7 +88,7 @@ def as_envelope(data: Any = None) -> dict:
         if "ok" not in data:
             # 僅含 error 欄位者視為失敗，其餘預設成功
             data = {"ok": not bool(data.get("error")), **data}
-        return data
+        return sanitize_envelope_payload(data)
 
     if isinstance(data, str):
         text = data.strip()
@@ -98,9 +100,9 @@ def as_envelope(data: Any = None) -> dict:
             if isinstance(parsed, dict):
                 return as_envelope(parsed)
         # 純文字輸出（如求解器 stdout）須偵測失敗標記，否則工具失敗會被回報為成功
-        return {"ok": not looks_like_error(text), "output": data}
+        return sanitize_envelope_payload({"ok": not looks_like_error(text), "output": data})
 
-    return {"ok": True, "result": data}
+    return sanitize_envelope_payload({"ok": True, "result": data})
 
 
 def error_envelope(message: str, suggested_actions: Sequence[str] | None = None, **extra: Any) -> dict:
@@ -111,7 +113,7 @@ def error_envelope(message: str, suggested_actions: Sequence[str] | None = None,
     env: dict[str, Any] = {"ok": False, "error": message, **extra}
     if suggested_actions:
         env["suggested_actions"] = list(suggested_actions)
-    return env
+    return sanitize_envelope_payload(env)
 
 # Environment flag: When "1", FastMCP will register deprecated alias tools.
 # By default ("0"), only canonical tools are registered for a clean, lean tool surface.

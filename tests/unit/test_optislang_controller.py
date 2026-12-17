@@ -88,3 +88,46 @@ def test_run_script_surfaces_exception(controller):
     registry.put(PRODUCT, KEY, Boom())
     r = controller.run_script("x")
     assert r["ok"] is False and "腳本執行失敗" in r["error"]
+
+
+def test_connect_and_run_script_security_guards(controller, monkeypatch, tmp_path):
+    from ansys_unified_mcp.core import script_guard
+    from ansys_unified_mcp.core.security_middleware import security_middleware
+
+    # 1. connect() 必須攔截 .env 與受限副檔名路徑
+    env_res = controller.connect(project_path=str(tmp_path / ".env"))
+    assert env_res["ok"] is False
+    assert env_res["security_block"] == "restricted"
+
+    lic_res = controller.connect(project_path=str(tmp_path / "license.lic"))
+    assert lic_res["ok"] is False
+    assert lic_res["security_block"] == "restricted"
+
+    # 2. connect() 須透過 guard_command 檢核 optislang.exe 啟動命令
+    seen_cmds = []
+    orig_guard_cmd = security_middleware.guard_command
+
+    def spy_guard_cmd(cmd, **kwargs):
+        seen_cmds.append(list(cmd))
+        return orig_guard_cmd(cmd, **kwargs)
+
+    monkeypatch.setattr(security_middleware, "guard_command", spy_guard_cmd)
+    missing_res = controller.connect(project_path=str(tmp_path / "missing.opf"))
+    assert seen_cmds == [["optislang.exe"]]
+    assert missing_res["ok"] is False
+
+    # 3. run_script() 在 strict 模式須阻斷 exec(...) 與非 ASCII 腳本且不得觸及連線會話
+    called = []
+    fake = FakeOsl()
+    fake.run_python_script = lambda s: called.append(s) or "ok"
+    registry.put(PRODUCT, KEY, fake)
+
+    monkeypatch.setattr(script_guard, "_MODE", "strict")
+    exec_res = controller.run_script('exec("im" + "port os")')
+    assert exec_res["ok"] is False
+    assert "Script blocked by security guard" in exec_res["error"]
+
+    cjk_res = controller.run_script("# 中文註解\nx = 1\n")
+    assert cjk_res["ok"] is False
+    assert "Script blocked by security guard" in cjk_res["error"]
+    assert called == []

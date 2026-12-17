@@ -12,7 +12,17 @@ import uuid
 from pathlib import Path
 from typing import Any, Optional
 
-from ansys_unified_mcp.shared import mcp, as_envelope as _envelope, aliased_tool
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
+from ansys_unified_mcp.shared import (
+    aliased_tool,
+    as_envelope as _envelope,
+    error_envelope,
+    mcp,
+)
 from ansys_unified_mcp.products.workbench import controller
 from ansys_unified_mcp.bridges.workbench_batch import (
     detect_workbench_environment,
@@ -33,6 +43,20 @@ from ansys_unified_mcp.bridges.workbench_filequeue import (
 )
 from ansys_unified_mcp.bridges.transport import send_command as _send_command
 from ansys_unified_mcp.tools.connection_tools import check_ansys_installation
+
+_DEFAULT_RUN_PROCESS = _run_process
+
+
+def _run_guarded_process(args: list[str], cwd: Path, timeout_seconds: int) -> dict[str, Any]:
+    """透過統一安全中介層檢核命令與 Session 0 後執行子程序。"""
+    prepared_cmd, prepared_env = security_middleware.guard_command(
+        args,
+        check_session=True,
+        inject_headless=False,
+    )
+    if _run_process is not _DEFAULT_RUN_PROCESS:
+        return _run_process(prepared_cmd, cwd, timeout_seconds)
+    return _run_process(prepared_cmd, cwd, timeout_seconds, env=prepared_env)
 
 @mcp.resource("ansys-workbench://status")
 def workbench_status_resource() -> str:
@@ -83,10 +107,20 @@ def start_workbench_bridge(batch: bool = True, wait_seconds: int = 20) -> dict:
     # polling loop so it stays alive. Interactive Workbench sessions that load the
     # journal without this flag will NOT loop, keeping their console responsive.
     env["ANSYS_MCP_AUTO_LOOP"] = "1"
+    try:
+        bridge_cmd, bridge_env = security_middleware.guard_command(
+            _workbench_command(BRIDGE_JOURNAL, batch=batch),
+            env=env,
+            check_session=True,
+            inject_headless=False,
+        )
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
+
     proc = subprocess.Popen(
-        _workbench_command(BRIDGE_JOURNAL, batch=batch),
+        bridge_cmd,
         cwd=str(SERVER_ROOT),
-        env=env,
+        env=bridge_env,
         stdout=subprocess.DEVNULL,
         stderr=subprocess.DEVNULL,
     )
@@ -145,6 +179,15 @@ def check_workbench_connection() -> dict:
 @mcp.tool()
 def execute_workbench_script(script: str, timeout_seconds: int = 60) -> dict:
     """Execute Python/Workbench journal code inside the running Workbench bridge."""
+    is_safe, warnings = security_middleware.guard_script(
+        script,
+        context="workbench.execute_workbench_script",
+    )
+    if not is_safe:
+        return error_envelope(
+            "Script blocked by security guard: " + "; ".join(warnings),
+            security_block="script_guard",
+        )
     result = _send_command("execute_script", timeout=float(timeout_seconds), script=script)
     return _envelope(_format_bridge_result(result))
 
@@ -156,12 +199,21 @@ def execute_spaceclaim_script_live(script: str, system_name: str = "", timeout_s
     :param script: 要執行的 SpaceClaim Python 腳本內容
     :param system_name: 指定的系統名稱（例如 'SYS'），留空則自動尋找第一個含幾何設計的系統
     """
-    wb_script = f"""# encoding: utf-8
-import traceback
+    is_safe, warnings = security_middleware.guard_script(
+        script,
+        context="workbench.execute_spaceclaim_script_live",
+    )
+    if not is_safe:
+        return error_envelope(
+            "Script blocked by security guard: " + "; ".join(warnings),
+            security_block="script_guard",
+        )
+
+    wb_script = f"""import traceback
 
 def run():
     target_system = None
-    system_name = {system_name!r}
+    system_name = u{ascii(system_name)}
     
     if system_name:
         for s in GetAllSystems():
@@ -175,11 +227,11 @@ def run():
                 break
                 
     if not target_system:
-        raise RuntimeError("在專案中找不到具有幾何組件的系統")
+        raise RuntimeError("No system with a Geometry component was found")
         
     geometry = target_system.GetContainer(ComponentName="Geometry")
     geometry.Edit(IsSpaceClaimGeometry=True, Interactive=True)
-    geometry.SendCommand(Language="Python", Command={script!r})
+    geometry.SendCommand(Language="Python", Command=u{ascii(script)})
 
 try:
     run()
@@ -199,6 +251,16 @@ def execute_mechanical_script_live(script: str, system_name: str = "", timeout_s
 
     if not isinstance(timeout_seconds, int) or isinstance(timeout_seconds, bool) or timeout_seconds <= 0:
         return _envelope({"ok": False, "error": "timeout_seconds must be a positive integer"})
+
+    is_safe, warnings = security_middleware.guard_script(
+        script,
+        context="workbench.execute_mechanical_script_live",
+    )
+    if not is_safe:
+        return error_envelope(
+            "Script blocked by security guard: " + "; ".join(warnings),
+            security_block="script_guard",
+        )
 
     act_prefix = """import sys
 import traceback
@@ -322,17 +384,37 @@ def get_project_info(timeout_seconds: int = 30) -> dict:
 @mcp.tool()
 def open_project(project_file: str, timeout_seconds: int = 120) -> dict:
     """Open a Workbench project in the running Workbench bridge."""
-    result = _send_command("open_project", timeout=float(timeout_seconds), project_file=project_file)
+    if not project_file or not str(project_file).strip():
+        return error_envelope("project_file cannot be empty.")
+    try:
+        guarded_file = security_middleware.guard_path(
+            os.path.abspath(project_file), access_type="read"
+        )
+    except SecurityGatePermissionError as exc:
+        return security_middleware.format_security_error(exc)
+    result = _send_command(
+        "open_project", timeout=float(timeout_seconds), project_file=str(guarded_file)
+    )
     return _envelope(_format_bridge_result(result))
 
 
 @mcp.tool()
 def save_project(project_file: str = "", overwrite: bool = True, timeout_seconds: int = 120) -> dict:
     """Save the current Workbench project through the running bridge."""
+    target_project = project_file
+    if project_file and str(project_file).strip():
+        try:
+            target_project = str(
+                security_middleware.guard_path(
+                    os.path.abspath(project_file), access_type="write"
+                )
+            )
+        except SecurityGatePermissionError as exc:
+            return security_middleware.format_security_error(exc)
     result = _send_command(
         "save_project",
         timeout=float(timeout_seconds),
-        project_file=project_file,
+        project_file=target_project,
         overwrite=overwrite,
     )
     return _envelope(_format_bridge_result(result))
@@ -595,11 +677,16 @@ def create_fluent_flow_system_live(
 
 @mcp.tool()
 def create_thermal_bar_demo_live(
-    project_dir: str = r"D:\ansys-workbench-mcp\runs\thermal_bar_demo_live",
+    project_dir: str = "",
     timeout_seconds: int = 600,
 ) -> dict:
     """Create and solve a simple thermal bar demo through the running Workbench bridge."""
-    result = _send_command("create_thermal_bar_demo", timeout=float(timeout_seconds), project_dir=project_dir)
+    resolved_dir = project_dir.strip() if project_dir and project_dir.strip() else str(RUNS_DIR / "thermal_bar_demo_live")
+    try:
+        security_middleware.guard_path(resolved_dir, access_type="write")
+    except SecurityGatePermissionError as exc:
+        return security_middleware.format_security_error(exc)
+    result = _send_command("create_thermal_bar_demo", timeout=float(timeout_seconds), project_dir=resolved_dir)
     return _envelope(_format_bridge_result(result))
 
 
@@ -622,8 +709,10 @@ def run_workbench_journal(
     cwd.mkdir(parents=True, exist_ok=True)
 
     try:
-        result = _run_process(_workbench_command(journal, batch=batch), cwd, timeout_seconds)
+        result = _run_guarded_process(_workbench_command(journal, batch=batch), cwd, timeout_seconds)
         return _envelope({"ok": result["returncode"] == 0, "journal": str(journal), **result})
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal)})
 
@@ -723,7 +812,9 @@ finally:
     journal_file.write_text(journal, encoding="utf-8")
 
     try:
-        process_result = _run_process(_workbench_command(journal_file, batch=True), out_dir, timeout_seconds)
+        process_result = _run_guarded_process(_workbench_command(journal_file, batch=True), out_dir, timeout_seconds)
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal_file)})
 
@@ -810,7 +901,9 @@ finally:
     journal_file.write_text(journal, encoding="utf-8")
 
     try:
-        process_result = _run_process(_workbench_command(journal_file, batch=True), out_dir, timeout_seconds)
+        process_result = _run_guarded_process(_workbench_command(journal_file, batch=True), out_dir, timeout_seconds)
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal_file)})
 
@@ -851,7 +944,9 @@ def run_mapdl_input(
     args = [str(MAPDL), "-b", "-i", str(inp), "-o", str(out_file), "-j", job_name]
 
     try:
-        result = _run_process(args, cwd, timeout_seconds)
+        result = _run_guarded_process(args, cwd, timeout_seconds)
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "input_file": str(inp)})
 
@@ -913,7 +1008,9 @@ def run_fluent_journal(
     args.extend(_split_extra_args(extra_args))
 
     try:
-        result = _run_process(args, cwd, timeout_seconds)
+        result = _run_guarded_process(args, cwd, timeout_seconds)
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal)})
 
@@ -959,7 +1056,9 @@ def run_cfx_solver(
     args.extend(_split_extra_args(extra_args))
 
     try:
-        result = _run_process(args, cwd, timeout_seconds)
+        result = _run_guarded_process(args, cwd, timeout_seconds)
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "definition_file": str(definition)})
 
@@ -976,11 +1075,15 @@ def run_cfx_solver(
 
 @mcp.tool()
 def create_and_run_thermal_bar_demo(
-    project_dir: str = r"D:\ansys-workbench-mcp\runs\thermal_bar_demo",
+    project_dir: str = "",
     timeout_seconds: int = 600,
 ) -> dict:
     """Create and solve a small steady thermal bar demo through direct Workbench batch."""
-    out_dir = _as_path(project_dir)
+    resolved_dir = project_dir.strip() if project_dir and project_dir.strip() else str(RUNS_DIR / "thermal_bar_demo")
+    try:
+        out_dir = security_middleware.guard_path(_as_path(resolved_dir), access_type="write")
+    except SecurityGatePermissionError as exc:
+        return security_middleware.format_security_error(exc)
     out_dir.mkdir(parents=True, exist_ok=True)
     inp = out_dir / "thermal_bar.dat"
     result_txt = out_dir / "thermal_nodal_temperatures.txt"
@@ -1049,7 +1152,9 @@ finally:
     wbjn.write_text(journal, encoding="utf-8")
 
     try:
-        process_result = _run_process(_workbench_command(wbjn, batch=True), out_dir, timeout_seconds)
+        process_result = _run_guarded_process(_workbench_command(wbjn, batch=True), out_dir, timeout_seconds)
+    except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+        return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(wbjn)})
 
@@ -1081,10 +1186,6 @@ finally:
         }
     )
 
-
-if __name__ == "__main__":
-    _ensure_dirs()
-    mcp.run(transport='stdio')
 
 @aliased_tool(name="workbench_detect_environment", alias="workbench_detect_tool")
 def workbench_detect_tool() -> dict:
@@ -1207,6 +1308,11 @@ def workbench_start_mechanical_server(system_name: str, port: int = 0, key: Opti
 @mcp.tool()
 def workbench_upload_file(file_paths: list[str], key: Optional[str] = None) -> dict:
     """Upload local files (e.g. geometry) to the Workbench server workdir."""
+    try:
+        for file_path in file_paths:
+            security_middleware.guard_path(os.path.abspath(file_path), access_type="read")
+    except SecurityGatePermissionError as exc:
+        return security_middleware.format_security_error(exc)
     return controller.upload_file(*file_paths, key=key)
 
 

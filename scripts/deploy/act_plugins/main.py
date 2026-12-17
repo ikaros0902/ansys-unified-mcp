@@ -9,8 +9,16 @@ WORKBENCH_MCP_QUEUE_ROOT or WORKBENCH_MCP_ROOT to override the default
 
 from __future__ import print_function
 
+import io
 import os
+import sys
 import time
+
+def _to_unicode(val):
+    """Convert string/bytes cleanly to text for io.open(..., encoding='utf-8') in IronPython 2.7 and CPython 3."""
+    if sys.version_info[0] < 3 and isinstance(val, str):
+        return val.decode("utf-8", "replace")
+    return val if isinstance(val, type(u"")) else u"%s" % (val,)
 
 try:
     import __builtin__ as _builtins
@@ -52,8 +60,11 @@ def _mkdirs(path):
 def _debug_log(message):
     try:
         _mkdirs(os.path.dirname(_DEBUG_LOG_FILE))
-        with open(_DEBUG_LOG_FILE, "a") as fp:
-            fp.write("%s [WorkbenchMCP main.py] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), str(message)))
+        with io.open(_DEBUG_LOG_FILE, "a", encoding="utf-8") as fp:
+            fp.write(
+                u"%s [WorkbenchMCP main.py] %s\n"
+                % (time.strftime("%Y-%m-%d %H:%M:%S"), _to_unicode(message))
+            )
     except Exception:
         pass
 
@@ -118,7 +129,7 @@ def _register_instance(grpc_port=None):
         try:
             import json
             if os.path.isfile(reg_file):
-                with open(reg_file, "r") as fp:
+                with io.open(reg_file, "r", encoding="utf-8") as fp:
                     data = json.load(fp)
         except Exception:
             pass
@@ -138,8 +149,8 @@ def _register_instance(grpc_port=None):
 
         try:
             import json
-            with open(reg_file, "w") as fp:
-                json.dump(data, fp)
+            with io.open(reg_file, "w", encoding="utf-8") as fp:
+                fp.write(_to_unicode(json.dumps(data, ensure_ascii=False)))
         except Exception:
             serialized = "{"
             serialized += '"pid": %d, ' % data["pid"]
@@ -151,8 +162,8 @@ def _register_instance(grpc_port=None):
                 serialized += '"project_path": "%s", ' % data["project_path"].replace('\\', '\\\\').replace('"', '\\"')
             serialized += '"last_seen": %f' % data["last_seen"]
             serialized += "}"
-            with open(reg_file, "w") as fp:
-                fp.write(serialized)
+            with io.open(reg_file, "w", encoding="utf-8") as fp:
+                fp.write(_to_unicode(serialized))
 
         _log("Registered: PID=%d (%s) with grpc_port=%s" % (pid, proc_name, str(grpc_port)))
     except Exception as exc:

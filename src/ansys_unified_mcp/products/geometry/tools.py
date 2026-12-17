@@ -3,6 +3,10 @@ import asyncio
 import itertools
 import os
 from fastmcp.server.dependencies import get_context
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    security_middleware,
+)
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
 from ansys_unified_mcp.products.geometry import call_dispatch as sim_impl
 from typing import Any, List, Dict
@@ -663,9 +667,15 @@ async def geometry_import_file(file_path: str) -> dict:
     """匯入 CAD 檔案
     :param file_path: 
     """
-    args = {}
-    if file_path is not None:
-        args['file_path'] = file_path
+    if not file_path or not str(file_path).strip():
+        return {"ok": False, "error": "file_path 不得為空。"}
+    try:
+        guarded_path = security_middleware.guard_path(
+            os.path.abspath(file_path), access_type="read"
+        )
+    except SecurityGatePermissionError as exc:
+        return security_middleware.format_security_error(exc)
+    args = {'file_path': str(guarded_path)}
     res = await sim_impl.call_tool('geometry_import_file', args)
     return "\n".join([c.text for c in res])
 

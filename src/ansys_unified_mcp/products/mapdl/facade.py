@@ -12,6 +12,11 @@ import re
 import subprocess
 
 from ansys_unified_mcp.config import config
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
 
 PRODUCT = "mapdl"
 
@@ -63,7 +68,13 @@ class MapdlController:
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
 
-        inp_file = Path(input_path).resolve()
+        try:
+            inp_file = security_middleware.guard_path(input_path, access_type="read")
+            if working_dir:
+                security_middleware.guard_path(working_dir, access_type="write")
+        except SecurityGatePermissionError as exc:
+            return security_middleware.format_security_error(exc)
+
         if not inp_file.is_file():
             return {"ok": False, "error": f"找不到輸入檔: {input_path}"}
 
@@ -88,11 +99,20 @@ class MapdlController:
             str(np),
         ]
 
+        try:
+            prepared_cmd, prepared_env = security_middleware.guard_command(
+                cmd,
+                check_session=not dry_run,
+                inject_headless=False,
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            return security_middleware.format_security_error(exc)
+
         if dry_run:
             return {
                 "ok": True,
                 "dry_run": True,
-                "command": cmd,
+                "command": prepared_cmd,
                 "working_dir": str(work_path),
                 "output_log": str(out_file),
             }
@@ -102,8 +122,9 @@ class MapdlController:
 
         try:
             proc = subprocess.run(
-                cmd,
+                prepared_cmd,
                 cwd=str(work_path),
+                env=prepared_env,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -112,7 +133,7 @@ class MapdlController:
                 "ok": proc.returncode == 0,
                 "return_code": proc.returncode,
                 "output_log": str(out_file),
-                "command": cmd,
+                "command": prepared_cmd,
             }
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"MAPDL 求解超時 ({timeout}s)"}
@@ -133,11 +154,24 @@ class MapdlController:
         except ValueError as exc:
             return {"ok": False, "error": str(exc)}
 
-        work_path = (
-            Path(working_dir).resolve()
-            if working_dir
-            else (Path.cwd() / ".runtime" / "mapdl_jobs").resolve()
+        try:
+            work_path = security_middleware.guard_path(
+                Path(working_dir).resolve()
+                if working_dir
+                else (Path.cwd() / ".runtime" / "mapdl_jobs").resolve(),
+                access_type="write",
+            )
+        except SecurityGatePermissionError as exc:
+            return security_middleware.format_security_error(exc)
+
+        is_safe, warnings = security_middleware.guard_script(
+            apdl_commands,
+            context="mapdl.run_apdl",
+            check_python_ast=False,
         )
+        if not is_safe:
+            return {"ok": False, "error": "Script blocked by security guard: " + "; ".join(warnings)}
+
         inp_file = work_path / f"{safe_job_name}.inp"
         if inp_file.resolve().parent != work_path.resolve():
             return {"ok": False, "error": f"輸入檔路徑越界工作目錄: {inp_file}"}

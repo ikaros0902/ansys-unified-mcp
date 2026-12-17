@@ -70,10 +70,9 @@ class InteractiveDesktopGuard:
         "-Distributed",
     ]
 
-    # Mandatory environment variables to suppress blocking message boxes and nodelock checks
+    # Mandatory environment variables to suppress blocking message boxes
     MANDATORY_ENV_VARS: Dict[str, str] = {
         "ANSYSEM_DONT_SHOW_MESSAGEBOX": "1",
-        "ANS_DISABLE_NODELOCK_CHECK": "1",
         "ANSYS_BATCH": "1",
         "ANS_NODIAG": "1",
     }
@@ -313,7 +312,7 @@ class InteractiveDesktopGuard:
         self,
         env: Optional[Dict[str, str]] = None,
     ) -> Dict[str, str]:
-        """Inject mandatory environment variables to suppress dialogs and nodelock checks."""
+        """Inject mandatory environment variables to suppress blocking dialogs."""
         prepared_env = dict(os.environ if env is None else env)
         for key, value in self.env_vars.items():
             prepared_env[key] = str(value)
@@ -332,7 +331,6 @@ class InteractiveDesktopGuard:
         # Universal silent flags
         modified_env["ANSYS_BATCH"] = "1"
         modified_env["ANS_NODIAG"] = "1"
-        modified_env["ANS_DISABLE_NODELOCK_CHECK"] = "1"
 
         solver_lower = solver.lower()
 
@@ -384,6 +382,37 @@ class InteractiveDesktopGuard:
         prepared_env = self.inject_environment(env)
 
         return prepared_cmd, prepared_env
+
+    def ensure_safe_execution(
+        self,
+        command: Union[str, List[str]],
+        env: Optional[Dict[str, str]] = None,
+        check_session: bool = True,
+        session_id: Optional[int] = None,
+        inject_headless: bool = True,
+    ) -> Tuple[List[str], Dict[str, str]]:
+        """Validate session safety and return prepared command and environment."""
+        if inject_headless:
+            return self.prepare_command(
+                command=command,
+                env=env,
+                check_session=check_session,
+                session_id=session_id,
+            )
+
+        if isinstance(command, str):
+            cmd_list = shlex.split(command, posix=(sys.platform != "win32"))
+        else:
+            cmd_list = [str(x) for x in command]
+
+        if not cmd_list:
+            raise ValueError("Command cannot be empty")
+
+        if check_session:
+            self.validate_session(cmd_list, session_id=session_id)
+
+        prepared_env = self.inject_environment(env)
+        return cmd_list, prepared_env
 
     def execute_guarded(
         self,

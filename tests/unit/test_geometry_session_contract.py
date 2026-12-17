@@ -1340,9 +1340,17 @@ def test_geometry_run_script_rejects_invalid_extension_and_oversized_file(tmp_pa
         env_file.write_text("API_SECRET=super_secret_token\n", encoding="utf-8")
         env_res = controller.run_script(script_path=str(env_file), import_design=False)
         assert env_res["ok"] is False
-        assert "副檔名" in env_res["error"]
+        assert env_res.get("security_block") == "restricted"
         assert "super_secret_token" not in str(env_res)
         assert "traceback" not in env_res
+
+        noext_file = tmp_path / "plain_script"
+        noext_file.write_text("API_SECRET=super_secret_token\n", encoding="utf-8")
+        noext_res = controller.run_script(script_path=str(noext_file), import_design=False)
+        assert noext_res["ok"] is False
+        assert "副檔名" in noext_res["error"]
+        assert "super_secret_token" not in str(noext_res)
+        assert "traceback" not in noext_res
 
         txt_file = tmp_path / "secret.txt"
         txt_file.write_text("PASSWORD=1234\n", encoding="utf-8")
@@ -1499,3 +1507,23 @@ def test_geometry_launch_handles_explicit_none_timeouts_and_cleanup_on_put_failu
     finally:
         for key in ("51248", "51249", "51250", "51251"):
             registry.drop("geometry", key)
+
+
+def test_geometry_import_file_blocks_dotenv_and_restricted_paths(tmp_path):
+    import json
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("SECRET=1", encoding="utf-8")
+
+    res_tool = asyncio.run(tools.geometry_import_file(str(env_file)))
+    assert res_tool["ok"] is False
+    assert res_tool["security_block"] == "restricted"
+
+    res_dispatch = asyncio.run(call_dispatch.call_tool("geometry_import_file", {"file_path": str(env_file)}))
+    payload = json.loads(res_dispatch[0].text)
+    assert payload["ok"] is False
+    assert payload["security_block"] == "restricted"
+
+    res_lic = asyncio.run(tools.geometry_import_file(str(tmp_path / "license.lic")))
+    assert res_lic["ok"] is False
+    assert res_lic["security_block"] == "restricted"

@@ -18,6 +18,11 @@ from __future__ import annotations
 import os
 from typing import Optional
 
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.core.timeout import BlockingCallTimeout, run_with_timeout
 
@@ -56,6 +61,21 @@ class OptislangController:
         """Launch and connect to optiSLang. Reuses an existing session if present."""
         if self.is_connected():
             return {"ok": True, "note": "已有連線，若要重連請先 disconnect_optislang。"}
+        try:
+            if project_path:
+                project_path = str(
+                    security_middleware.guard_path(
+                        os.path.abspath(project_path), access_type="read"
+                    )
+                )
+            security_middleware.guard_command(
+                ["optislang.exe"],
+                check_session=True,
+                inject_headless=False,
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            return security_middleware.format_security_error(exc)
+
         try:
             from ansys.optislang.core import Optislang
         except ImportError as exc:
@@ -97,6 +117,16 @@ class OptislangController:
         Bounded by ``timeout`` seconds via a worker thread (see
         core/timeout.py) since the underlying call has no native timeout.
         """
+        if script and script.strip():
+            is_safe, warnings = security_middleware.guard_script(
+                script,
+                context="optislang.run_script",
+            )
+            if not is_safe:
+                return {
+                    "ok": False,
+                    "error": "Script blocked by security guard: " + "; ".join(warnings),
+                }
         osl = self._session()
         if osl is None:
             return {"ok": False, "error": "尚未連線 optiSLang，請先呼叫 connect_optislang。"}

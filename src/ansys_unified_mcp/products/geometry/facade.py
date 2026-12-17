@@ -16,6 +16,11 @@ from pathlib import Path
 from typing import Any, Optional
 
 
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.products.geometry.session_state import (
     active_record, apply_rpc_timeout, cleanup_late_modeler, construct_modeler, endpoint_key,
@@ -264,6 +269,10 @@ class GeometryController:
             user_code = script_content
             orig_name = "<mcp_script>"
         elif script_path:
+            try:
+                security_middleware.guard_path(script_path, access_type="read")
+            except SecurityGatePermissionError as exc:
+                return security_middleware.format_security_error(exc)
             path_obj = Path(script_path)
             if path_obj.suffix.lower() not in _ALLOWED_SCRIPT_EXTENSIONS:
                 return {
@@ -304,9 +313,10 @@ class GeometryController:
         else:
             return {"ok": False, "error": "必須指定 script_content 或 script_path。"}
 
-        from ansys_unified_mcp.core.script_guard import check_script
-
-        is_safe, warnings = check_script(user_code, context="geometry.run_script")
+        is_safe, warnings = security_middleware.guard_script(
+            user_code,
+            context="geometry.run_script",
+        )
         if not is_safe:
             return {
                 "ok": False,
@@ -411,6 +421,32 @@ class GeometryController:
         if not dry_run and scdm_exe is None:
             return {"ok": False, "error": "未偵測到本機 SpaceClaim.exe 執行檔。"}
 
+        try:
+            if working_dir:
+                security_middleware.guard_path(working_dir, access_type="write")
+            if script_path:
+                security_middleware.guard_path(script_path, access_type="read")
+        except SecurityGatePermissionError as exc:
+            return security_middleware.format_security_error(exc)
+
+        code_to_guard = script_content
+        if not code_to_guard and script_path and Path(script_path).is_file():
+            try:
+                code_to_guard = Path(script_path).read_text(encoding="utf-8-sig")
+            except Exception:
+                code_to_guard = ""
+        if code_to_guard:
+            is_safe, warnings = security_middleware.guard_script(
+                code_to_guard,
+                context="geometry.run_spaceclaim_headless",
+                block_gui_popups=True,
+            )
+            if not is_safe:
+                return {
+                    "ok": False,
+                    "error": "Script blocked by security guard: " + "; ".join(warnings),
+                }
+
         actual_script = None
         temp_created = False
         if script_content:
@@ -433,6 +469,20 @@ class GeometryController:
             "/ExitAfter=True",
         ]
 
+        try:
+            prepared_cmd, prepared_env = security_middleware.guard_command(
+                cmd,
+                check_session=not dry_run,
+                inject_headless=False,
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            if temp_created and actual_script:
+                try:
+                    os.remove(actual_script)
+                except OSError:
+                    pass
+            return security_middleware.format_security_error(exc)
+
         if dry_run:
             if temp_created and actual_script:
                 try:
@@ -442,7 +492,7 @@ class GeometryController:
             return {
                 "ok": True,
                 "dry_run": True,
-                "command": cmd,
+                "command": prepared_cmd,
                 "executable": str(scdm_exe) if scdm_exe else "SpaceClaim.exe",
                 "script": actual_script,
             }
@@ -450,8 +500,9 @@ class GeometryController:
         work_dir = Path(working_dir) if working_dir else Path.cwd()
         try:
             proc = subprocess.run(
-                cmd,
+                prepared_cmd,
                 cwd=str(work_dir),
+                env=prepared_env,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -462,7 +513,7 @@ class GeometryController:
                 "stdout": proc.stdout[-2000:] if proc.stdout else "",
                 "stderr": proc.stderr[-2000:] if proc.stderr else "",
                 "script": actual_script,
-                "command": cmd,
+                "command": prepared_cmd,
             }
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"SpaceClaim 腳本執行超時 ({timeout} 秒)"}

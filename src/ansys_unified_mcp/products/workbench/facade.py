@@ -25,12 +25,18 @@ bridge and batch job launcher remain in place as fallback until Phase 1 cleanup.
 
 from __future__ import annotations
 
+import os
 import posixpath
 import time
 from pathlib import Path, PurePath
 from typing import Optional
 
 from ansys_unified_mcp.core.script_guard import check_script
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.core.timeout import BlockingCallTimeout, run_with_timeout
 
@@ -100,7 +106,11 @@ def _check_workbench_source(source: str, context: str) -> str | None:
 
     if re.search(r"\$\$\w+%%(((?!%%).)*)%%", source):
         return "Error: Workbench SDK template syntax is not supported."
-    is_safe, warnings = check_script(source, context=context)
+    is_safe, warnings = security_middleware.guard_script(
+        source,
+        context=context,
+        checker=check_script,
+    )
     if not is_safe:
         return "Error: Script blocked by security guard: " + "; ".join(warnings)
     return None
@@ -214,6 +224,19 @@ class WorkbenchController:
         import tempfile
 
         client_workdir = _normalize_workdir(client_workdir or tempfile.gettempdir())
+        try:
+            if client_workdir:
+                security_middleware.guard_path(client_workdir, access_type="write")
+            if server_workdir:
+                security_middleware.guard_path(server_workdir, access_type="write")
+            security_middleware.guard_binary_launch(
+                "runwb2.exe",
+                requires_gui=show_gui,
+                has_headless_flags=not show_gui,
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            return security_middleware.format_security_error(exc)
+
         try:
             from ansys.workbench.core import launch_workbench
         except ImportError:
@@ -452,6 +475,11 @@ class WorkbenchController:
 
     def upload_file(self, *file_list: str, key: Optional[str] = None) -> dict:
         """Upload local files to the Workbench server working directory."""
+        try:
+            for file_path in file_list:
+                security_middleware.guard_path(os.path.abspath(file_path), access_type="read")
+        except SecurityGatePermissionError as exc:
+            return security_middleware.format_security_error(exc)
         record, reason = registry.acquire_live(PRODUCT, key, probe_fn=self._probe_session)
         if record is None:
             return {"ok": False, "error": "Workbench session is busy." if reason == "busy" else "Not connected to Workbench."}

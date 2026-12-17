@@ -13,6 +13,12 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Optional
 
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
+
 PRODUCT = "dyna"
 
 # 常用 keyword 類別白名單（供 list_keyword_types 工具回傳），避免直接暴露
@@ -189,6 +195,13 @@ class DynaController:
                 的求解器執行檔；找不到對應精度時會回退搜尋其他候選檔名。
                 放在參數列表最後以維持既有依位置傳參呼叫方的向後相容。
         """
+        try:
+            security_middleware.guard_path(k_file_path, access_type="read")
+            if working_dir:
+                security_middleware.guard_path(working_dir, access_type="write")
+        except SecurityGatePermissionError as exc:
+            return security_middleware.format_security_error(exc)
+
         k_path = Path(k_file_path)
         if not dry_run and not k_path.is_file():
             return {"ok": False, "error": f"Keyword 檔案不存在: {k_file_path}"}
@@ -212,11 +225,20 @@ class DynaController:
             f"memory={memory}",
         ]
 
+        try:
+            prepared_cmd, prepared_env = security_middleware.guard_command(
+                cmd,
+                check_session=not dry_run,
+                inject_headless=False,
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            return security_middleware.format_security_error(exc)
+
         if dry_run:
             return {
                 "ok": True,
                 "dry_run": True,
-                "command": cmd,
+                "command": prepared_cmd,
                 "solver_executable": str(solver_exe) if solver_exe else "lsdyna_dp.exe",
                 "working_dir": str(work_dir),
                 "k_file": str(k_path),
@@ -225,8 +247,9 @@ class DynaController:
         try:
             import subprocess
             proc = subprocess.run(
-                cmd,
+                prepared_cmd,
                 cwd=str(work_dir),
+                env=prepared_env,
                 capture_output=True,
                 text=True,
                 timeout=timeout,
@@ -237,7 +260,7 @@ class DynaController:
                 "stdout": proc.stdout[-2000:] if proc.stdout else "",
                 "stderr": proc.stderr[-2000:] if proc.stderr else "",
                 "working_dir": str(work_dir),
-                "command": cmd,
+                "command": prepared_cmd,
             }
         except subprocess.TimeoutExpired:
             return {"ok": False, "error": f"LS-DYNA 求解超時 ({timeout} 秒)"}
@@ -253,6 +276,23 @@ class DynaController:
         timeout: float = 120.0,
     ) -> dict:
         """以無頭批次模式執行 LS-PrePost SCL/cfile 命令腳本。"""
+        try:
+            if cfile_path:
+                security_middleware.guard_path(cfile_path, access_type="read")
+            if working_dir:
+                security_middleware.guard_path(working_dir, access_type="write")
+        except SecurityGatePermissionError as exc:
+            return security_middleware.format_security_error(exc)
+
+        if script_content:
+            is_safe, warnings = security_middleware.guard_script(
+                script_content,
+                context="dyna.run_prepost",
+                check_python_ast=False,
+            )
+            if not is_safe:
+                return {"ok": False, "error": "Script blocked by security guard: " + "; ".join(warnings)}
+
         prepost_exe = self.find_prepost()
         if not dry_run and prepost_exe is None:
             return {"ok": False, "error": "未偵測到本機 LS-PrePost 執行檔 (lsprepost.exe)。"}
@@ -278,11 +318,20 @@ class DynaController:
             str(actual_cfile or "mock.cfile"),
         ]
 
+        try:
+            prepared_cmd, prepared_env = security_middleware.guard_command(
+                cmd,
+                check_session=not dry_run,
+                inject_headless=False,
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            return security_middleware.format_security_error(exc)
+
         if dry_run:
             return {
                 "ok": True,
                 "dry_run": True,
-                "command": cmd,
+                "command": prepared_cmd,
                 "prepost_executable": str(prepost_exe) if prepost_exe else "lsprepost.exe",
                 "cfile": actual_cfile,
             }
@@ -290,8 +339,9 @@ class DynaController:
         try:
             import subprocess
             proc = subprocess.run(
-                cmd,
+                prepared_cmd,
                 cwd=str(work_dir),
+                env=prepared_env,
                 capture_output=True,
                 text=True,
                 timeout=timeout,

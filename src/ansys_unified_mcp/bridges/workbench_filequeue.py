@@ -154,11 +154,17 @@ def _json(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False)
 
 
-def _run_process(args: list[str], cwd: Path, timeout_seconds: int) -> dict[str, Any]:
+def _run_process(
+    args: list[str],
+    cwd: Path,
+    timeout_seconds: int,
+    env: dict[str, str] | None = None,
+) -> dict[str, Any]:
     started = time.time()
     proc = subprocess.run(
         args,
         cwd=str(cwd),
+        env=env,
         text=True,
         capture_output=True,
         timeout=timeout_seconds,

@@ -1,3 +1,4 @@
+# -*- coding: utf-8 -*-
 import System
 import clr
 clr.AddReference("System.Web.Extensions")

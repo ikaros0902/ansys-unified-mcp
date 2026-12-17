@@ -10,12 +10,20 @@ interface stutter.
 
 from __future__ import print_function
 
+import io
 import json
 import os
 import sys
 import threading
 import time
 import traceback
+
+
+def _to_unicode(val):
+    """Convert string/bytes cleanly to text for io.open(..., encoding='utf-8') in IronPython 2.7 and CPython 3."""
+    if sys.version_info[0] < 3 and isinstance(val, str):
+        return val.decode("utf-8", "replace")
+    return val if isinstance(val, type(u"")) else u"%s" % (val,)
 
 import System
 from System.IO import FileSystemWatcher, NotifyFilters
@@ -55,8 +63,8 @@ def _log(msg):
     try:
         if not os.path.isdir(_QUEUE_ROOT):
             os.makedirs(_QUEUE_ROOT)
-        line = "%s [WBListener] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), str(msg))
-        with open(_LOG_FILE, "a") as fp:
+        line = u"%s [WBListener] %s\n" % (time.strftime("%Y-%m-%d %H:%M:%S"), _to_unicode(msg))
+        with io.open(_LOG_FILE, "a", encoding="utf-8") as fp:
             fp.write(line)
         print("[WBListener] " + str(msg))
     except Exception:
@@ -67,7 +75,7 @@ def _read_json_retry(filepath, retries=5, delay=0.05):
     """Read a JSON file with retries to tolerate a concurrent file-write lock."""
     for _ in range(retries):
         try:
-            with open(filepath, "r") as fp:
+            with io.open(filepath, "r", encoding="utf-8") as fp:
                 return json.load(fp)
         except Exception:
             time.sleep(delay)
@@ -248,13 +256,13 @@ def _write_result(cmd_id, result):
     for path in (res_file, compat_file):
         try:
             tmp = path + ".tmp"
-            with open(tmp, "w") as fp:
-                fp.write(content)
+            with io.open(tmp, "w", encoding="utf-8") as fp:
+                fp.write(_to_unicode(content))
             try:
                 os.replace(tmp, path)
             except Exception:
-                with open(path, "w") as fp:
-                    fp.write(content)
+                with io.open(path, "w", encoding="utf-8") as fp:
+                    fp.write(_to_unicode(content))
                 if os.path.exists(tmp):
                     os.remove(tmp)
         except Exception as exc:
@@ -350,8 +358,8 @@ def _write_status(status, message):
             "mcp_home": _QUEUE_ROOT,
             "source": "ACT_Extension"
         }
-        with open(status_file, "w") as fp:
-            json.dump(data, fp, indent=2)
+        with io.open(status_file, "w", encoding="utf-8") as fp:
+            fp.write(_to_unicode(json.dumps(data, indent=2, ensure_ascii=False)))
     except Exception as exc:
         _log("Failed to write status.json: " + str(exc))
 

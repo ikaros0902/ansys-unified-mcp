@@ -23,6 +23,11 @@ import threading
 import uuid
 from typing import Any, Optional
 
+from ansys_unified_mcp.core.security_middleware import (
+    SecurityGatePermissionError,
+    SessionZeroExecutionError,
+    security_middleware,
+)
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.core.timeout import BlockingCallTimeout, run_with_timeout
 
@@ -242,6 +247,15 @@ class MechanicalController:
     def launch(self, batch: bool = True, version: Optional[str] = None) -> dict:
         """Launch a new headless Mechanical instance via PyMechanical."""
         try:
+            security_middleware.guard_binary_launch(
+                "mechanical.exe",
+                requires_gui=not batch,
+                has_headless_flags=bool(batch),
+            )
+        except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
+            return security_middleware.format_security_error(exc)
+
+        try:
             import ansys.mechanical.core as mech
         except ImportError:
             return {"ok": False, "error": "ansys-mechanical-core not installed."}
@@ -330,8 +344,6 @@ class MechanicalController:
 
     def run_script(self, script: str, key: Optional[str] = None, timeout: Optional[float] = DEFAULT_SCRIPT_TIMEOUT, *, _record=None) -> str:
         """Execute a Python script string in the connected Mechanical session."""
-        from ansys_unified_mcp.core.script_guard import check_script
-
         from ansys_unified_mcp.core.timeout import validate_timeout
 
         try:
@@ -341,7 +353,10 @@ class MechanicalController:
                 _record.lock.release()
             return MechanicalScriptResult("Error: " + str(exc), "error")
 
-        is_safe, warnings = check_script(script, context="mechanical.run_script")
+        is_safe, warnings = security_middleware.guard_script(
+            script,
+            context="mechanical.run_script",
+        )
         if not is_safe:
             if _record is not None:
                 _record.lock.release()
