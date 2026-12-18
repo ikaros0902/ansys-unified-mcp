@@ -6,6 +6,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [Unreleased] - 2026-12-18
+
+### Added
+- Session safety: per-endpoint leases, `validate_timeout()`, split thread pools (`probe` 4 workers, `solve` 8 workers), and `SentinelQueue` job persistence in SQLite (`core/sentinel/job_store.py`).
+- Runtime guards: `ScriptGuard` (AST checks), `PermissionGate` (read-only `lmutil lmstat` allowlist, `.env` block), `DataSanitizer` wired into the response envelope, and `validate_cae_path()`.
+- Deployment: `scripts/deploy/build_wheelhouse.ps1`, `setup.ps1 -OfflineWheelDir`, rotating file log (`LOG_LEVEL`, `LOG_DIR`, `LOG_MAX_BYTES`), single-source version via `importlib.metadata`.
+- Quality gates: executable BDD specs (`tests/features/`), `.github/workflows/ci.yml` (`uv lock --check`), `.pre-commit-config.yaml`, `pyright` (basic mode), fresh-clone readiness tests.
+- RAG: `api_get(include_docs=False)`, synonym table, short-token prefix search, `validate_script` composite products and stdlib exclusion.
+
+### Changed
+- Python requirement is now `>=3.12` (was `>=3.10`). `uv.lock` regenerated; `sklearn` excluded through `[tool.uv]`.
+- Tool count: 223 canonical tools, 288 with legacy aliases (was 216 / 279).
+- `api_path` warm query: about 4-10 ms (was about 1,137 ms) after B-tree indexes and bidirectional integer BFS. `APIKB_INDEX_VERSION` is now `"3"`; the database rebuilds on first use.
+- Dual-track results state `execution_mode` and `result_source`; `force_benchmark` defaults to `False`.
+- Split large modules (`geometry/call_dispatch.py`, `workbench/tools.py`, `mechanical/solution_ops.py`, `data_sanitizer.py`, and others); no source file exceeds 850 lines.
+- `shared.py` uses `ToolCatalog` and `AliasRoutingMiddleware` instead of patching FastMCP methods.
+- All 186 tool docstrings follow ASD-STE100 with Google-style `Args:`.
+
+### Fixed
+- `geometry_status` no longer takes the session lock; `geometry_launch` handshake uses `connect_timeout`; `geometry_run_script` returns the SpaceClaim traceback.
+- `icepak_solve` argument mismatch, ACT plugin UTF-8 writes, `fluent_load_udf` false success, and hardcoded Fluent metrics.
+- `uv sync --frozen --extra standard` failure on a fresh clone.
+
+### Security & Privacy
+- `docs/api_inventory/` is no longer tracked (local copies stay on disk, ignored by Git). Internal UNC paths removed from plugin scripts.
+
+---
+
 ## [3.0.0] - 2026-11-10
 
 ### 🚀 Added

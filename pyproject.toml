@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "ansys-unified-mcp"
 version = "3.0.0"
-description = "Unified ANSYS MCP Server (Workbench, Mechanical, Fluent, SpaceClaim, OptiSLang)"
+description = "Unified ANSYS MCP Server: 223 tools across 18 domains (Mechanical, Fluent, SpaceClaim, Workbench, LS-DYNA, optiSLang, HFSS, Maxwell and more)"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

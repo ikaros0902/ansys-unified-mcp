@@ -4,19 +4,21 @@
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![MCP](https://img.shields.io/badge/MCP-Standard-purple.svg)](https://modelcontextprotocol.io/)
 
-本專案是專為 AI 程式助理（如 Antigravity, Claude Desktop, Cursor, Windsurf 等）設計的模型上下文協議（Model Context Protocol, MCP）伺服器。
-安裝後，AI 能直接操作您電腦上的 ANSYS 進行幾何建模、結構力學、流體流動、電磁場、熱分析與多目標最佳化。
+這是一個 MCP（Model Context Protocol）伺服器，讓 Antigravity、Claude Desktop、Cursor、Windsurf 等 AI 助理操作您電腦上的 ANSYS。
+涵蓋幾何建模、結構力學、流體、電磁、熱分析與多目標最佳化，共 223 個工具（含歷史別名為 288 個）。
 
 ---
 
 ## 🎯 核心功能與特色
 
-- **多版本 ANSYS 自動偵測與執行期動態切換**：相容 ANSYS 2020 R2 (v202) 至 2026 R1 (v261)。單機安裝多個版本時，AI 可在同一對話中動態切換目標版本。
+- **多版本 ANSYS 偵測與動態切換**：支援 ANSYS 2020 R2 (v202) 至 2026 R1 (v261)。同一台電腦裝有多個版本時，AI 可在對話中切換目標版本。
 - **雙軌架構（Dual-Track Architecture）**：
   - **Track 1（商業求解器）**：本機具備授權時，由 PyAnsys 或 ACT 外掛進行完整模擬與後處理。
-  - **Track 2（數值基準引擎）**：無特定求解器授權或未安裝該模組時，系統自動啟動內建物理公式與數值積分引擎，以完全同構的 JSON 信封回傳物理指標，杜絕 AI 呼叫崩潰。
-- **背景自動偵測（Auto-Connect）**：無需手動輸入通訊埠。只要開啟 Mechanical、Workbench 或 SpaceClaim 視窗，MCP 會自動辨識進程 PID 並完成掛載。
-- **動態領域工具收斂（Dynamic Tool Routing）**：支援 `ANSYS_MCP_PROFILE` 與 `ans_session_set_workspace`，可將 216 個工具依需求收斂為單一學科，大幅降低 AI 的 Token 消耗。
+  - **Track 2（數值基準引擎）**：沒有求解器授權或未安裝該模組時，改用內建的物理公式與數值積分，並以相同的 JSON 信封格式回傳。回傳內容會標明 `execution_mode`（`native_solver` 或 `benchmark_fallback`），使用者能分辨結果來源。
+- **自動連線（Auto-Connect）**：不必手動輸入通訊埠。開啟 Mechanical、Workbench 或 SpaceClaim 視窗後，MCP 依目標程式的 PID 反查監聽埠並連線。
+- **工具範圍收斂（Dynamic Tool Routing）**：`ANSYS_MCP_PROFILE` 與 `ans_session_set_workspace` 可把 223 個工具縮減為單一學科，減少 AI 的 Token 用量。
+- **安全與可追溯性**：腳本與路徑經 `ScriptGuard`、`PermissionGate` 檢查；輸出經 `DataSanitizer` 去識別；雙軌執行結果附 `trace_id`、`verified`、`partial_failure` 欄位。
+- **查詢速度**：API 知識庫（`api_kb.sqlite`，3 萬餘個符號）使用索引與雙向搜尋，`api_path` 暖查詢實測約 4–10 ms（優化前約 1,137 ms）。
 
 ---
 
@@ -56,7 +58,9 @@ powershell -ExecutionPolicy Bypass -File scripts\maintenance\setup.ps1
 
 ---
 
-## 📊 18 大物理領域與求解器支援矩陣
+## 📊 物理領域與求解器支援矩陣
+
+工具路由共分 18 個領域，下表列出 15 個主要領域。
 
 | 領域學科 | 主要驅動方式 | Track 1 原生求解器 | Track 2 數值基準引擎演算法 |
 | :--- | :--- | :--- | :--- |
