@@ -10,10 +10,7 @@ All comments and docstrings in this module strictly use ASCII English.
 from __future__ import annotations
 
 import logging
-import math
-import shutil
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from ansys_unified_mcp.drivers.base import BaseDualTrackDriver
 from ansys_unified_mcp.benchmarks.marine_aqwa_engine import (
@@ -27,36 +24,17 @@ logger = logging.getLogger("ansys-unified-mcp.products.aqwa")
 class AqwaDriver(BaseDualTrackDriver):
     """Driver for ANSYS Aqwa marine hydrodynamics solver."""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "Aqwa.exe",
         "aqwa.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("aqwa/bin/winx64/Aqwa.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "Aqwa binary not found. Marine hydrodynamics RK4 numerical engine active."
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Aqwa", solver_bin=solver_bin)
-
-    def validate_prerequisites(self) -> Tuple[bool, str]:
-        """Validate Aqwa installation availability."""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"Found specified Aqwa binary: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"Found Aqwa in system PATH: {found}"
-
-        for ver in ["v251", "v242", "v241"]:
-            cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/aqwa/bin/winx64/Aqwa.exe")
-            if cand.exists():
-                self.solver_bin = str(cand)
-                return True, f"Found Aqwa in default path: {cand}"
-
-        return False, "Aqwa binary not found. Marine hydrodynamics RK4 numerical engine active."
-
-    def is_available(self) -> bool:
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def solve_heave_oscillation(
         self,

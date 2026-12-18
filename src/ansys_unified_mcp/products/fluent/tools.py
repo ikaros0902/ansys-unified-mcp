@@ -1,24 +1,10 @@
 # -*- coding: utf-8 -*-
-import os
-from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
+from ansys_unified_mcp.shared import as_envelope as _envelope, register_tool
 from ansys_unified_mcp.schemas import FluentSetBoundaryInput, validate_flat_pydantic
 from ansys_unified_mcp.products.fluent import call_dispatch as sim_impl
 from typing import Any, List, Dict
-import functools
 
-def tool_fluent(name=None):
-    def decorator(fn):
-        @functools.wraps(fn)
-        async def wrapper(*args, **kwargs):
-            try:
-                res = await fn(*args, **kwargs)
-                return _envelope(res)
-            except Exception as exc:
-                return _envelope({"ok": False, "error": str(exc)})
-        return mcp.tool(name=name)(wrapper) if name else mcp.tool()(wrapper)
-    return decorator
-
-@tool_fluent(name='fluent_launch')
+@register_tool(wrap_envelope=True, name='fluent_launch')
 async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, ip: str = '127.0.0.1', password: str = None, connect_timeout: int = 30, insecure_mode: bool = False, certificates_folder: str = None) -> dict:
     """Start a Fluent solver or connect to an existing instance.
 
@@ -51,7 +37,7 @@ async def fluent_launch(processors: int = 4, cwd: str = None, port: int = None, 
     res = await sim_impl.call_tool('fluent_launch', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_read_case')
+@register_tool(wrap_envelope=True, name='fluent_read_case')
 async def fluent_read_case(file_path: str) -> dict:
     """Read a Fluent .cas case file.
 
@@ -64,7 +50,7 @@ async def fluent_read_case(file_path: str) -> dict:
     res = await sim_impl.call_tool('fluent_read_case', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_read_mesh')
+@register_tool(wrap_envelope=True, name='fluent_read_mesh')
 async def fluent_read_mesh(file_path: str) -> dict:
     """Read a Fluent .msh mesh file.
 
@@ -77,7 +63,7 @@ async def fluent_read_mesh(file_path: str) -> dict:
     res = await sim_impl.call_tool('fluent_read_mesh', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_set_solver')
+@register_tool(wrap_envelope=True, name='fluent_set_solver')
 async def fluent_set_solver(viscous_model: str = None, energy: bool = None, transient: bool = None) -> dict:
     """Configure Fluent turbulence, energy, and transient solver settings.
 
@@ -96,7 +82,7 @@ async def fluent_set_solver(viscous_model: str = None, energy: bool = None, tran
     res = await sim_impl.call_tool('fluent_set_solver', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_set_boundary')
+@register_tool(wrap_envelope=True, name='fluent_set_boundary')
 @validate_flat_pydantic(FluentSetBoundaryInput)
 async def fluent_set_boundary(zone: str, bc_type: str, params: dict = None) -> dict:
     """Set boundary conditions for a Fluent zone.
@@ -116,7 +102,7 @@ async def fluent_set_boundary(zone: str, bc_type: str, params: dict = None) -> d
     res = await sim_impl.call_tool('fluent_set_boundary', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_set_material')
+@register_tool(wrap_envelope=True, name='fluent_set_material')
 async def fluent_set_material(zone: str, material: str) -> dict:
     """Assign a material to a Fluent cell zone.
 
@@ -132,7 +118,7 @@ async def fluent_set_material(zone: str, material: str) -> dict:
     res = await sim_impl.call_tool('fluent_set_material', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_initialize')
+@register_tool(wrap_envelope=True, name='fluent_initialize')
 async def fluent_initialize(method: str = 'hybrid') -> dict:
     """Initialize the Fluent flow field.
 
@@ -145,7 +131,7 @@ async def fluent_initialize(method: str = 'hybrid') -> dict:
     res = await sim_impl.call_tool('fluent_initialize', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_iterate')
+@register_tool(wrap_envelope=True, name='fluent_iterate')
 async def fluent_iterate(iterations: int) -> dict:
     """Run Fluent solver iterations.
 
@@ -158,14 +144,14 @@ async def fluent_iterate(iterations: int) -> dict:
     res = await sim_impl.call_tool('fluent_iterate', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_get_residuals')
+@register_tool(wrap_envelope=True, name='fluent_get_residuals')
 async def fluent_get_residuals() -> dict:
     """Get current Fluent solver residual values."""
     args = {}
     res = await sim_impl.call_tool('fluent_get_residuals', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_save')
+@register_tool(wrap_envelope=True, name='fluent_save')
 async def fluent_save(prefix: str) -> dict:
     """Save Fluent case and data files.
 
@@ -178,7 +164,7 @@ async def fluent_save(prefix: str) -> dict:
     res = await sim_impl.call_tool('fluent_save', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_tui')
+@register_tool(wrap_envelope=True, name='fluent_tui')
 async def fluent_tui(command: str) -> dict:
     """Run a Fluent TUI command.
 
@@ -191,14 +177,14 @@ async def fluent_tui(command: str) -> dict:
     res = await sim_impl.call_tool('fluent_tui', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_status')
+@register_tool(wrap_envelope=True, name='fluent_status')
 async def fluent_status() -> dict:
     """Check the Fluent solver connection status."""
     args = {}
     res = await sim_impl.call_tool('fluent_status', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_load_udf')
+@register_tool(wrap_envelope=True, name='fluent_load_udf')
 async def fluent_load_udf(source_file: str, compile: bool = False) -> dict:
     """Load a Fluent user-defined function source file.
 
@@ -214,7 +200,7 @@ async def fluent_load_udf(source_file: str, compile: bool = False) -> dict:
     res = await sim_impl.call_tool('fluent_load_udf', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_hook_udf')
+@register_tool(wrap_envelope=True, name='fluent_hook_udf')
 async def fluent_hook_udf(zone_name: str, profile_name: str, phase_name: str = 'water', momentum_field: str = 'mass_flux') -> dict:
     """Hook a loaded UDF profile to a Fluent boundary zone.
 
@@ -236,7 +222,7 @@ async def fluent_hook_udf(zone_name: str, profile_name: str, phase_name: str = '
     res = await sim_impl.call_tool('fluent_hook_udf', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_list_udfs')
+@register_tool(wrap_envelope=True, name='fluent_list_udfs')
 async def fluent_list_udfs(zone_name: str = None) -> dict:
     """List loaded UDFs and boundary zone hook states.
 
@@ -249,28 +235,28 @@ async def fluent_list_udfs(zone_name: str = None) -> dict:
     res = await sim_impl.call_tool('fluent_list_udfs', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_exit')
+@register_tool(wrap_envelope=True, name='fluent_exit')
 async def fluent_exit() -> dict:
     """Close the active Fluent solver session."""
     args = {}
     res = await sim_impl.call_tool('fluent_exit', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_get_script')
+@register_tool(wrap_envelope=True, name='fluent_get_script')
 async def fluent_get_script() -> dict:
     """Get the Fluent .jou journal script for recorded MCP actions."""
     args = {}
     res = await sim_impl.call_tool('fluent_get_script', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_get_mapping_report')
+@register_tool(wrap_envelope=True, name='fluent_get_mapping_report')
 async def fluent_get_mapping_report() -> dict:
     """Get the complete MCP-to-TUI command mapping report."""
     args = {}
     res = await sim_impl.call_tool('fluent_get_mapping_report', args)
     return "\n".join([c.text for c in res])
 
-@tool_fluent(name='fluent_reset_mapper')
+@register_tool(wrap_envelope=True, name='fluent_reset_mapper')
 async def fluent_reset_mapper() -> dict:
     """Reset the Fluent TUI command mapper history."""
     args = {}
@@ -278,7 +264,7 @@ async def fluent_reset_mapper() -> dict:
     return "\n".join([c.text for c in res])
 
 
-@tool_fluent(name='fluent_screenshot')
+@register_tool(wrap_envelope=True, name='fluent_screenshot')
 async def fluent_screenshot(
     file_path: str = "fluent_screenshot.png",
     view: str = "iso",

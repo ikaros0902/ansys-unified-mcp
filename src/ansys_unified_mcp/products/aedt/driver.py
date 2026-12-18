@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-import shutil
-from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -25,40 +23,22 @@ logger = logging.getLogger("ansys-unified-mcp.products.aedt")
 class AEDTDriver(BaseDualTrackDriver):
     """Driver for ANSYS Electronics Desktop solvers."""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "ansysedt.exe",
         "ansoft.exe",
         "hfss.exe",
         "maxwell.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = (
+        "AnsysEM/ansysedt.exe",
+        "AnsysEM/{ver}/Win64/ansysedt.exe",
+        "AnsysEM/Win64/ansysedt.exe",
+        "ansys/bin/winx64/ansysedt.exe",
+    )
+    DEFAULT_UNAVAILABLE_MESSAGE: str = "AEDT binary not found. Numerical analytical fallback active."
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Electronics Desktop (AEDT)", solver_bin=solver_bin)
-
-    def validate_prerequisites(self) -> Tuple[bool, str]:
-        """Validate AEDT solver binary and installation availability."""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"Found specified AEDT binary: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"Found AEDT in system PATH: {found}"
-
-        for ver in ["v251", "v242", "v241", "v232"]:
-            for folder in ["AnsysEM", f"AnsysEM/{ver}/Win64", "ansys/bin/winx64"]:
-                cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/{folder}/ansysedt.exe")
-                if cand.exists():
-                    self.solver_bin = str(cand)
-                    return True, f"Found AEDT in default path: {cand}"
-
-        return False, "AEDT binary not found. Numerical analytical fallback active."
-
-    def is_available(self) -> bool:
-        """Check if native AEDT solver is ready."""
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def solve_hfss_patch(
         self,

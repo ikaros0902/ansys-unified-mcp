@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -51,32 +49,21 @@ class IcepakJobConfig(BaseModel):
 class IcepakDriver(BaseSolverDriver):
     """ANSYS Icepak 電子散熱分析驅動程式。"""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "icepak.exe",
         "ansoft.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("icepak/ntbin/win64/icepak.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "未偵測到 Icepak 本機安裝 (支援熱流固耦合沙盒模擬與溫度場映射模式)。"
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Icepak", solver_bin=solver_bin)
 
     def validate_prerequisites(self) -> Tuple[bool, str]:
         """驗證 Icepak 求解器可用性。"""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"找到指定 Icepak 可執行檔: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"於 PATH 找到 Icepak: {found}"
-
-        for ver in ["v242", "v241", "v232"]:
-            candidate = Path(f"C:/Program Files/ANSYS Inc/{ver}/icepak/ntbin/win64/icepak.exe")
-            if candidate.exists():
-                self.solver_bin = str(candidate)
-                return True, f"於預設目錄找到 Icepak: {candidate}"
-
-        return False, "未偵測到 Icepak 本機安裝 (支援熱流固耦合沙盒模擬與溫度場映射模式)。"
+        return self._validate_executable_prerequisites()
 
     def is_available(self) -> bool:
         """回報本機是否已偵測到真實 Icepak 可執行檔 (不含 synthetic 後備模式)。"""

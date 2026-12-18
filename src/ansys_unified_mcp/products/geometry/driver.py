@@ -9,10 +9,7 @@
 
 from __future__ import annotations
 
-import json
 import logging
-import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,40 +30,22 @@ logger = logging.getLogger("ansys-unified-mcp.drivers.spaceclaim")
 class SpaceClaimDriver(BaseSolverDriver):
     """ANSYS SpaceClaim / Discovery 幾何前處理驅動程式。"""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "SpaceClaim.exe",
         "SpaceClaim.Client.exe",
         "Discovery.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("scdm/SpaceClaim.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "未偵測到 SpaceClaim 本機安裝 (支援腳本生成與幾何拓撲驗證模式)。"
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS SpaceClaim", solver_bin=solver_bin)
 
     def validate_prerequisites(self) -> Tuple[bool, str]:
         """驗證 SpaceClaim 執行檔。"""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"找到指定 SpaceClaim 可執行檔: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"於 PATH 找到 SpaceClaim: {found}"
-
-        # 優先檢查 AWP_ROOT* 環境變數 (如 AWP_ROOT251, AWP_ROOT242)
-        for env_var in sorted([k for k in os.environ if k.startswith("AWP_ROOT")], reverse=True):
-            cand = Path(os.environ[env_var]) / "scdm" / "SpaceClaim.exe"
-            if cand.exists():
-                self.solver_bin = str(cand)
-                return True, f"於環境變數 {env_var} 找到 SpaceClaim: {cand}"
-
-        for ver in ["v252", "v251", "v242", "v241", "v232"]:
-            candidate = Path(f"C:/Program Files/ANSYS Inc/{ver}/scdm/SpaceClaim.exe")
-            if candidate.exists():
-                self.solver_bin = str(candidate)
-                return True, f"於預設目錄找到 SpaceClaim: {candidate}"
-
-        return False, "未偵測到 SpaceClaim 本機安裝 (支援腳本生成與幾何拓撲驗證模式)。"
+        return self._validate_executable_prerequisites()
 
     def prepare_job(self, job_dir: Path, config: Dict[str, Any]) -> Path:
         """生成 SpaceClaim Python 自動化建模腳本 (model_prep.scscript)。"""

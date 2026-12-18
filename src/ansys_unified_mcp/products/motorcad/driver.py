@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-import shutil
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from ansys_unified_mcp.drivers.base import BaseDualTrackDriver
 from ansys_unified_mcp.benchmarks.motorcad_efficiency_engine import (
@@ -27,36 +25,17 @@ logger = logging.getLogger("ansys-unified-mcp.products.motorcad")
 class MotorCADDriver(BaseDualTrackDriver):
     """Driver for ANSYS Motor-CAD electric machine solver."""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "MotorCAD.exe",
         "motorcad.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("Motor-CAD/MotorCAD.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "Motor-CAD binary not found. PMSM electromagnetic efficiency benchmark engine active."
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Motor-CAD", solver_bin=solver_bin)
-
-    def validate_prerequisites(self) -> Tuple[bool, str]:
-        """Validate Motor-CAD installation availability."""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"Found specified Motor-CAD binary: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"Found Motor-CAD in system PATH: {found}"
-
-        for ver in ["v251", "v242", "v241"]:
-            cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/Motor-CAD/MotorCAD.exe")
-            if cand.exists():
-                self.solver_bin = str(cand)
-                return True, f"Found Motor-CAD in default path: {cand}"
-
-        return False, "Motor-CAD binary not found. PMSM electromagnetic efficiency benchmark engine active."
-
-    def is_available(self) -> bool:
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def solve_operating_point(
         self,

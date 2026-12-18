@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -44,9 +45,54 @@ class SolverExecutionError(SolverDriverError):
 class BaseSolverDriver(ABC):
     """所有 CAE 求解器驅動程式的統一抽象基類。"""
 
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = ()
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ()
+    DEFAULT_INSTALL_VERSIONS: tuple[str, ...] = ("v252", "v251", "v242", "v241", "v232")
+    DEFAULT_UNAVAILABLE_MESSAGE: str = ""
+
     def __init__(self, solver_name: str, solver_bin: Optional[str] = None) -> None:
         self.solver_name = solver_name
         self.solver_bin = solver_bin
+
+    def _validate_executable_prerequisites(self) -> Tuple[bool, str]:
+        """共用的執行檔環境檢查：依序檢查指定路徑、PATH、AWP_ROOT* 與預設安裝路徑。"""
+        if self.solver_bin:
+            if Path(self.solver_bin).exists():
+                return True, f"找到指定求解器二進位檔 ({self.solver_name}): {self.solver_bin}"
+            return False, f"指定的求解器二進位檔不存在 ({self.solver_name}): {self.solver_bin}"
+
+        for exe in self.DEFAULT_EXECUTABLE_NAMES:
+            found = shutil.which(exe)
+            if found:
+                self.solver_bin = found
+                return True, f"於系統 PATH 找到 {self.solver_name}: {found}"
+
+        for awp_env in sorted((k for k in os.environ if k.startswith("AWP_ROOT")), reverse=True):
+            base_dir = Path(os.environ[awp_env])
+            suffix = awp_env[len("AWP_ROOT"):]
+            ver = f"v{suffix}" if suffix.isdigit() else ""
+            for subpath in self.DEFAULT_INSTALL_SUBPATHS:
+                if "{ver}" in subpath:
+                    if not ver:
+                        continue
+                    rel = subpath.format(ver=ver)
+                else:
+                    rel = subpath
+                cand = base_dir / rel
+                if cand.exists():
+                    self.solver_bin = str(cand)
+                    return True, f"依據環境變數 {awp_env} 找到 {self.solver_name}: {cand}"
+
+        for ver in self.DEFAULT_INSTALL_VERSIONS:
+            for subpath in self.DEFAULT_INSTALL_SUBPATHS:
+                rel = subpath.format(ver=ver) if "{ver}" in subpath else subpath
+                cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/{rel}")
+                if cand.exists():
+                    self.solver_bin = str(cand)
+                    return True, f"於預設目錄找到 {self.solver_name}: {cand}"
+
+        msg = self.DEFAULT_UNAVAILABLE_MESSAGE or f"未偵測到 {self.solver_name} 本機安裝。"
+        return False, msg
 
     # ----------------------------------------------------------------------
     # 1. 前置驗證與環境準備
@@ -220,6 +266,18 @@ class BaseSolverDriver(ABC):
 
 class BaseDualTrackDriver(BaseSolverDriver):
     """Unified driver base for dual-track analytical and native batch solvers."""
+
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = ()
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ()
+
+    def validate_prerequisites(self) -> Tuple[bool, str]:
+        """Validate native solver availability via PATH, AWP_ROOT*, and default install paths."""
+        return self._validate_executable_prerequisites()
+
+    def is_available(self) -> bool:
+        """Check if the native solver prerequisite is available."""
+        valid, _ = self.validate_prerequisites()
+        return valid
 
     def prepare_job(self, job_dir: Path, config: Dict[str, Any]) -> Path:
         """Prepare job workspace and generate default execution script."""

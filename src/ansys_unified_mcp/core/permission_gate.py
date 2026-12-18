@@ -14,6 +14,7 @@ import logging
 import os
 import shlex
 import tempfile
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Union
@@ -631,8 +632,32 @@ class PermissionGate:
         return enforce_permission(category, gate=self)
 
 
-# Default global gate instance
-permission_gate = PermissionGate()
+_GATE_LOCK = threading.Lock()
+_permission_gate: Optional[PermissionGate] = None
+
+
+def get_permission_gate() -> PermissionGate:
+    """Return the lazily initialized global PermissionGate singleton."""
+    global _permission_gate
+    if _permission_gate is None:
+        with _GATE_LOCK:
+            if _permission_gate is None:
+                _permission_gate = PermissionGate()
+    return _permission_gate
+
+
+class _LazyPermissionGateProxy:
+    """Backward-compatible lazy proxy for module-level `permission_gate`."""
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(get_permission_gate(), name)
+
+    def __repr__(self) -> str:
+        return repr(get_permission_gate())
+
+
+# Backward-compatible lazy proxy (does not instantiate PermissionGate on import)
+permission_gate: PermissionGate = _LazyPermissionGateProxy()  # type: ignore[assignment]
 
 
 def _validate_call(

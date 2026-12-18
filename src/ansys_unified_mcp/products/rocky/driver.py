@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-import shutil
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -25,36 +23,17 @@ logger = logging.getLogger("ansys-unified-mcp.products.rocky")
 class RockyDriver(BaseDualTrackDriver):
     """Driver for ANSYS Rocky DEM discrete element solver."""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "Rocky.exe",
         "rocky.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("Rocky/bin/Rocky.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "Rocky DEM binary not found. Hertz-Mindlin discrete element numerical engine active."
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Rocky DEM", solver_bin=solver_bin)
-
-    def validate_prerequisites(self) -> Tuple[bool, str]:
-        """Validate Rocky DEM installation availability."""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"Found specified Rocky binary: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"Found Rocky DEM in system PATH: {found}"
-
-        for ver in ["v251", "v242", "v241"]:
-            cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/Rocky/bin/Rocky.exe")
-            if cand.exists():
-                self.solver_bin = str(cand)
-                return True, f"Found Rocky DEM in default path: {cand}"
-
-        return False, "Rocky DEM binary not found. Hertz-Mindlin discrete element numerical engine active."
-
-    def is_available(self) -> bool:
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def solve_dem_particle_deposition(
         self,

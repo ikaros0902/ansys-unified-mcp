@@ -10,10 +10,7 @@ All comments and docstrings in this module strictly use ASCII English.
 from __future__ import annotations
 
 import logging
-import math
-import shutil
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from ansys_unified_mcp.drivers.base import BaseDualTrackDriver
 from ansys_unified_mcp.benchmarks.chemkin_reaction_engine import (
@@ -27,36 +24,19 @@ logger = logging.getLogger("ansys-unified-mcp.products.chemkin")
 class ChemkinDriver(BaseDualTrackDriver):
     """Driver for ANSYS Chemkin reaction kinetics solver."""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "chemkin.exe",
         "chemkinpro.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = (
+        "reaction/chemkinpro.win64/bin/chemkinpro.exe",
+    )
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "Chemkin binary not found. Arrhenius chemical kinetics RK4 engine active."
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Chemkin", solver_bin=solver_bin)
-
-    def validate_prerequisites(self) -> Tuple[bool, str]:
-        """Validate Chemkin installation availability."""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"Found specified Chemkin binary: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"Found Chemkin in system PATH: {found}"
-
-        for ver in ["v251", "v242", "v241"]:
-            cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/reaction/chemkinpro.win64/bin/chemkinpro.exe")
-            if cand.exists():
-                self.solver_bin = str(cand)
-                return True, f"Found Chemkin in default path: {cand}"
-
-        return False, "Chemkin binary not found. Arrhenius chemical kinetics RK4 engine active."
-
-    def is_available(self) -> bool:
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def solve_batch_reactor(
         self,

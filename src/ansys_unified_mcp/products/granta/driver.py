@@ -10,9 +10,6 @@ All comments and docstrings in this module strictly use ASCII English.
 from __future__ import annotations
 
 import logging
-import math
-import shutil
-from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from ansys_unified_mcp.drivers.base import BaseDualTrackDriver
@@ -113,10 +110,6 @@ class GrantaDriver(BaseDualTrackDriver):
             return True, "Found ansys-grantami-bomanalytics PyGranta SDK."
         except ImportError:
             return False, "PyGranta SDK not installed. Embedded Granta MI materials database active."
-
-    def is_available(self) -> bool:
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def search_materials(self, query: str, category: str = "all") -> List[Dict[str, Any]]:
         """Search materials database matching query and category."""

@@ -12,8 +12,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
-import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -39,9 +37,11 @@ logger = logging.getLogger("ansys-unified-mcp.drivers.fluent")
 class FluentDriver(BaseSolverDriver):
     """ANSYS Fluent 計算流體力學驅動程式。"""
 
-    DEFAULT_EXECUTABLE_NAMES = [
-        "fluent.exe",
-    ]
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = ("fluent.exe",)
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("fluent/ntbin/win64/fluent.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "未偵測到 Fluent 本機安裝 (支援沙盒模擬與 Journal 驗證模式)。"
+    )
 
     def __init__(
         self,
@@ -56,22 +56,7 @@ class FluentDriver(BaseSolverDriver):
 
     def validate_prerequisites(self) -> Tuple[bool, str]:
         """驗證 Fluent 安裝狀態。"""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"找到指定 Fluent 求解器: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"於 PATH 找到 Fluent: {found}"
-
-        for ver in ["v242", "v241", "v232"]:
-            candidate = Path(f"C:/Program Files/ANSYS Inc/{ver}/fluent/ntbin/win64/fluent.exe")
-            if candidate.exists():
-                self.solver_bin = str(candidate)
-                return True, f"於預設目錄找到 Fluent: {candidate}"
-
-        return False, "未偵測到 Fluent 本機安裝 (支援沙盒模擬與 Journal 驗證模式)。"
+        return self._validate_executable_prerequisites()
 
     def prepare_job(self, job_dir: Path, config: Dict[str, Any]) -> Path:
         """生成 Fluent Journal 腳本 (run_fluent.jou)。"""

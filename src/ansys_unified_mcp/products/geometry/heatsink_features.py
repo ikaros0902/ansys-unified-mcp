@@ -1,5 +1,6 @@
 """散熱片幾何特徵萃取模組（水平面、垂直側壁、Y 向圓柱/錐孔、鎖孔篩選與鰭片填實矩形）。"""
 
+from bisect import bisect_left, bisect_right
 import math
 import sys
 from typing import Any
@@ -227,10 +228,14 @@ def _detect_mount_holes(cyls, min_radius_m, concentric_tol_m=2e-4):
     # 沉孔/counterbore 的孔會被切成「大徑沉孔環 + 小徑孔喉」兩段不同半徑，各自可能都
     # 不足完整圓周；但同一中心累加後 ≥ 0.9·2π 即視為真實挖孔，孔徑取該中心最小半徑（孔喉）。
     centers = {}
+    cell = concentric_tol_m * 1.01 if concentric_tol_m > 0 else 0.0
+    grid = {}
     for c in cyls:
+        gk = (math.floor(c["cx"] / cell), math.floor(c["cz"] / cell)) if cell > 0 else (c["cx"], c["cz"])
+        grid.setdefault(gk, []).append(c)
         if not c["concave"] or c["r"] < min_radius_m:
             continue
-        key = (round(c["cx"] / concentric_tol_m), round(c["cz"] / concentric_tol_m))
+        key = (round(c["cx"] / concentric_tol_m), round(c["cz"] / concentric_tol_m)) if concentric_tol_m > 0 else (c["cx"], c["cz"])
         g = centers.setdefault(key, {"cx": c["cx"], "cz": c["cz"], "angle": 0.0,
                                      "rmin": c["r"], "segs": []})
         g["angle"] += c["angle"]
@@ -241,8 +246,20 @@ def _detect_mount_holes(cyls, min_radius_m, concentric_tol_m=2e-4):
     holes = [{"cx": g["cx"], "cz": g["cz"], "radius": g["rmin"]} for g in full]
 
     for h in holes:
-        coax = [c for c in cyls
-                if abs(c["cx"] - h["cx"]) <= concentric_tol_m and abs(c["cz"] - h["cz"]) <= concentric_tol_m]
+        if cell > 0:
+            hx, hz = math.floor(h["cx"] / cell), math.floor(h["cz"] / cell)
+            coax = [
+                c
+                for dx in (-1, 0, 1)
+                for dz in (-1, 0, 1)
+                for c in grid.get((hx + dx, hz + dz), ())
+                if abs(c["cx"] - h["cx"]) <= concentric_tol_m and abs(c["cz"] - h["cz"]) <= concentric_tol_m
+            ]
+        else:
+            coax = [
+                c for c in grid.get((h["cx"], h["cz"]), ())
+                if c["cx"] == h["cx"] and c["cz"] == h["cz"]
+            ]
         concave = [c for c in coax if c["concave"]]
         h["ylo"] = min(c["ylo"] for c in concave) if concave else 0.0
         h["yhi"] = max(c["yhi"] for c in concave) if concave else 0.0
@@ -430,13 +447,37 @@ def _fin_fill_rects(body, y_root, y_top, holes, bbox_lo, bbox_hi, group_tol_m=2e
     vertical_walls = _hs_resolve("_vertical_walls", _vertical_walls, _DEFAULT_VERTICAL_WALLS)
     split_by_gap = _hs_resolve("_split_by_gap", _split_by_gap, _DEFAULT_SPLIT_BY_GAP)
 
+    hole_grid = None
+    hole_cell = 0.0
+    if holes:
+        max_hole_r = max(h["clearance"] + 5e-4 for h in holes)
+        if max_hole_r > 0:
+            hole_cell = max_hole_r * 1.01
+            hole_grid = {}
+            for h in holes:
+                hk = (math.floor(h["cx"] / hole_cell), math.floor(h["cz"] / hole_cell))
+                hole_grid.setdefault(hk, []).append(h)
+
+    def _near_any_hole(mx, mz):
+        if not holes:
+            return False
+        if hole_grid is None:
+            return any(((mx - h["cx"]) ** 2 + (mz - h["cz"]) ** 2) ** 0.5 <= h["clearance"] + 5e-4 for h in holes)
+        gx, gz = math.floor(mx / hole_cell), math.floor(mz / hole_cell)
+        for dx in (-1, 0, 1):
+            for dz in (-1, 0, 1):
+                for h in hole_grid.get((gx + dx, gz + dz), ()):
+                    if ((mx - h["cx"]) ** 2 + (mz - h["cz"]) ** 2) ** 0.5 <= h["clearance"] + 5e-4:
+                        return True
+        return False
+
     walls = []
     for w in vertical_walls(body):
         axis, lo, hi, _area = w
         if lo[1] < y_root - 1e-5 or lo[1] > y_root + _HS_ROOT_FILLET_M:
             continue
         mx, mz = (lo[0] + hi[0]) / 2.0, (lo[2] + hi[2]) / 2.0
-        if any(((mx - h["cx"]) ** 2 + (mz - h["cz"]) ** 2) ** 0.5 <= h["clearance"] + 5e-4 for h in holes):
+        if _near_any_hole(mx, mz):
             continue
         walls.append(w)
     if walls:
@@ -453,48 +494,136 @@ def _fin_fill_rects(body, y_root, y_top, holes, bbox_lo, bbox_hi, group_tol_m=2e
     sides, caps = (sides_x, sides_z) if along_z else (sides_z, sides_x)
 
     by_len = []
+    len_cell = group_tol_m * 1.01 if group_tol_m > 0 else 0.0
+    len_grid = {}
     for w in sides:
         l0, l1 = w[1][li], w[2][li]
         if l1 - l0 < 1e-5:
             continue
-        for g in by_len:
-            if abs(g[0] - l0) <= group_tol_m and abs(g[1] - l1) <= group_tol_m:
-                g[2].append(w)
-                break
+        if len_cell > 0:
+            k0, k1 = math.floor(l0 / len_cell), math.floor(l1 / len_cell)
+            best_idx = None
+            for d0 in (-1, 0, 1):
+                for d1 in (-1, 0, 1):
+                    for idx in len_grid.get((k0 + d0, k1 + d1), ()):
+                        if best_idx is not None and idx >= best_idx:
+                            continue
+                        g = by_len[idx]
+                        if abs(g[0] - l0) <= group_tol_m and abs(g[1] - l1) <= group_tol_m:
+                            best_idx = idx
+            if best_idx is not None:
+                by_len[best_idx][2].append(w)
+            else:
+                idx = len(by_len)
+                by_len.append([l0, l1, [w]])
+                len_grid.setdefault((k0, k1), []).append(idx)
         else:
-            by_len.append([l0, l1, [w]])
+            idx = len_grid.get((l0, l1))
+            if idx is not None:
+                by_len[idx][2].append(w)
+            else:
+                idx = len(by_len)
+                by_len.append([l0, l1, [w]])
+                len_grid[(l0, l1)] = idx
 
     groups = []
     cap_tol = 2e-3
-    for l0, l1, ws in by_len:
-        support = [w for g0, g1, gws in by_len if (g0, g1) != (l0, l1)
-                   and g0 <= l0 + group_tol_m and g1 >= l1 - group_tol_m for w in gws]
-        for c0, c1, sub in split_by_gap(ws, support, ci, cap_tol):
-            groups.append([l0, l1, c0, c1, max(w[2][1] for w in sub)])
+    n_len = len(by_len)
+    if n_len:
+        uniq_g1 = sorted({g[1] for g in by_len})
+        tree_size = 1
+        while tree_size < len(uniq_g1):
+            tree_size <<= 1
+        counts = [0] * (2 * tree_size)
+        buckets = [[] for _ in range(tree_size)]
 
-    for _a, lo, hi, _area in caps:
-        for g in groups:
-            if min(abs(lo[li] - g[0]), abs(lo[li] - g[1])) > group_tol_m:
-                continue
-            if hi[ci] < g[2] - cap_tol or lo[ci] > g[3] + cap_tol:
-                continue
-            g[2], g[3] = min(g[2], lo[ci]), max(g[3], hi[ci])
+        def _tree_add(g1_val, gi):
+            pos = bisect_left(uniq_g1, g1_val)
+            buckets[pos].append(gi)
+            node = tree_size + pos
+            while node:
+                counts[node] += 1
+                node >>= 1
+
+        def _tree_query_ge(min_g1):
+            lo_pos = bisect_left(uniq_g1, min_g1)
+            if lo_pos >= len(uniq_g1):
+                return []
+            matched = []
+            stack = [(1, 0, tree_size)]
+            while stack:
+                node, nl, nr = stack.pop()
+                if not counts[node] or nr <= lo_pos:
+                    continue
+                if node >= tree_size:
+                    matched.extend(buckets[node - tree_size])
+                    continue
+                mid = (nl + nr) >> 1
+                stack.append((node * 2 + 1, mid, nr))
+                if lo_pos < mid:
+                    stack.append((node * 2, nl, mid))
+            return matched
+
+        add_order = sorted(range(n_len), key=lambda gi: by_len[gi][0])
+        query_order = sorted(range(n_len), key=lambda gi: by_len[gi][0])
+        support_per_group = [[] for _ in range(n_len)]
+        add_ptr = 0
+        for qi in query_order:
+            l0, l1, _ws = by_len[qi]
+            max_g0 = l0 + group_tol_m
+            while add_ptr < n_len and by_len[add_order[add_ptr]][0] <= max_g0:
+                gi = add_order[add_ptr]
+                _tree_add(by_len[gi][1], gi)
+                add_ptr += 1
+            sup_idxs = sorted(gi for gi in _tree_query_ge(l1 - group_tol_m)
+                              if (by_len[gi][0], by_len[gi][1]) != (l0, l1))
+            support_per_group[qi] = [w for gi in sup_idxs for w in by_len[gi][2]]
+
+        for qi, (l0, l1, ws) in enumerate(by_len):
+            for c0, c1, sub in split_by_gap(ws, support_per_group[qi], ci, cap_tol):
+                groups.append([l0, l1, c0, c1, max(w[2][1] for w in sub)])
+
+    if caps and groups:
+        by_g0 = sorted((g[0], idx) for idx, g in enumerate(groups))
+        g0_vals = [t[0] for t in by_g0]
+        by_g1 = sorted((g[1], idx) for idx, g in enumerate(groups))
+        g1_vals = [t[0] for t in by_g1]
+        for _a, lo, hi, _area in caps:
+            v = lo[li]
+            cand_idxs = set()
+            i0 = bisect_left(g0_vals, v - group_tol_m)
+            i1 = bisect_right(g0_vals, v + group_tol_m)
+            for k in range(i0, i1):
+                cand_idxs.add(by_g0[k][1])
+            j0 = bisect_left(g1_vals, v - group_tol_m)
+            j1 = bisect_right(g1_vals, v + group_tol_m)
+            for k in range(j0, j1):
+                cand_idxs.add(by_g1[k][1])
+            for idx in cand_idxs:
+                g = groups[idx]
+                if hi[ci] < g[2] - cap_tol or lo[ci] > g[3] + cap_tol:
+                    continue
+                g[2], g[3] = min(g[2], lo[ci]), max(g[3], hi[ci])
 
     groups = [g for g in groups if g[3] - g[2] >= 1e-5]
 
     bridges = []
     srt = sorted(groups, key=lambda g: g[0])
+    srt_starts = [g[0] for g in srt]
     for i, a in enumerate(srt):
-        for b in srt[i + 1:]:
+        max_gap_a = min(a[1] - a[0], 5e-3)
+        j = bisect_right(srt_starts, a[1] + 1e-6, lo=i + 1)
+        while j < len(srt):
+            b = srt[j]
             gap = b[0] - a[1]
-            if gap <= 1e-6:
-                continue
-            if gap > min(a[1] - a[0], b[1] - b[0], 5e-3):
-                continue
-            c0, c1 = max(a[2], b[2]), min(a[3], b[3])
-            if c1 - c0 >= 1e-5:
-                bridges.append([a[1], b[0], c0, c1, min(a[4], b[4])])
+            if gap > max_gap_a:
                 break
+            if gap <= b[1] - b[0]:
+                c0, c1 = max(a[2], b[2]), min(a[3], b[3])
+                if c1 - c0 >= 1e-5:
+                    bridges.append([a[1], b[0], c0, c1, min(a[4], b[4])])
+                    break
+            j += 1
 
     rects = []
     for l0, l1, c0, c1, y in groups + bridges:

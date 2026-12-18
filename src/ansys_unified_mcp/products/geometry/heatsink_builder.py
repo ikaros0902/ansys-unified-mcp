@@ -433,16 +433,32 @@ def _simplify_heatsink_group(design, bodies, base_name, default_rho, body_densit
         deleted_count = 0
         attempted_count = 0
         deleted_keys = []
+        try:
+            observed = verify_fresh(
+                consumed_keys, [*source_keys, (str(work.id), str(comp_id))]
+            )
+        except Exception as exc:
+            raise SourceDeletionUncertain(
+                f"原始 body 驗證結果未知；確認刪除 {deleted_count}/{len(bodies)}，已保留替代幾何: {exc}"
+            ) from exc
+
         for index, source_key in enumerate(source_keys):
-            try:
-                observed = verify_fresh(
-                    [*consumed_keys, *deleted_keys], [*source_keys[index:], (str(work.id), str(comp_id))]
-                )
-            except Exception as exc:
-                raise SourceDeletionUncertain(
-                    f"原始 body 驗證結果未知；確認刪除 {deleted_count}/{len(bodies)}，已保留替代幾何: {exc}"
-                ) from exc
-            b = observed[source_key]
+            if index == 0:
+                b = observed[source_key]
+            else:
+                try:
+                    matches = [
+                        body for body in design.get_all_bodies()
+                        if (str(body.id), str(body.parent_component.id)) == source_key
+                        and body.is_alive is True
+                    ]
+                    if len(matches) != 1:
+                        raise RuntimeError(f"必要 body {source_key[0]} 的狀態未知")
+                    b = matches[0]
+                except Exception as exc:
+                    raise SourceDeletionUncertain(
+                        f"原始 body 驗證結果未知；確認刪除 {deleted_count}/{len(bodies)}，已保留替代幾何: {exc}"
+                    ) from exc
             try:
                 _p(f"刪除原始 body（已刪除 {deleted_count}/{len(bodies)}）")
             except TimeoutError as exc:
@@ -457,22 +473,23 @@ def _simplify_heatsink_group(design, bodies, base_name, default_rho, body_densit
                     f"原始 body '{b.name}' 刪除結果未知；確認刪除 {deleted_count}/{len(bodies)}，已保留替代幾何"
                 )
             deleted_keys.append(source_key)
-            try:
-                verify_fresh(
-                    [*consumed_keys, *deleted_keys],
-                    [*source_keys[index + 1:], (str(work.id), str(comp_id))],
-                )
-            except Exception as exc:
-                raise SourceDeletionUncertain(
-                    f"原始 body 刪除後狀態未知；確認刪除 {deleted_count}/{len(bodies)}，已保留替代幾何: {exc}"
-                ) from exc
-            deleted_count += 1
-            try:
-                _p(f"原始 body 刪除後（確認 {deleted_count}/{len(bodies)}）")
-            except TimeoutError as exc:
-                raise TimeoutError(
-                    f"{exc}；原始 body 已部分或全部刪除（確認 {deleted_count}/{len(bodies)}），已保留替代幾何"
-                ) from exc
+
+        try:
+            verify_fresh(
+                [*consumed_keys, *deleted_keys],
+                [(str(work.id), str(comp_id))],
+            )
+        except Exception as exc:
+            raise SourceDeletionUncertain(
+                f"原始 body 刪除後狀態未知；確認刪除 {deleted_count}/{len(bodies)}，已保留替代幾何: {exc}"
+            ) from exc
+        deleted_count = len(deleted_keys)
+        try:
+            _p(f"原始 body 刪除後（確認 {deleted_count}/{len(bodies)}）")
+        except TimeoutError as exc:
+            raise TimeoutError(
+                f"{exc}；原始 body 已部分或全部刪除（確認 {deleted_count}/{len(bodies)}），已保留替代幾何"
+            ) from exc
 
     return {
         "result_body": final_name, "component": comp.name, "parts": parts,

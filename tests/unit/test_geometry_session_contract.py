@@ -668,7 +668,7 @@ def test_heatsink_group_cleans_candidate_at_cancelled_cleanup_stage(monkeypatch,
                 hs._simplify_heatsink_group(design, [source, second] if multiple_sources else [source], "result", 1, None, False, None, False, 2.5, sync_design=sync_design)
         if mode == "sync_volume_changed_after_delete":
             assert "確認刪除 0/2" in str(exc.value)
-            assert deleted == ["source"]
+            assert deleted == ["source", "source2"]
         else:
             assert "source" not in deleted and "candidate" not in deleted and "user_added" not in deleted
         return

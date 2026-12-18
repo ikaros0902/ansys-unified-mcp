@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import shutil
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -33,33 +31,22 @@ logger = logging.getLogger("ansys-unified-mcp.drivers.optislang")
 class OptislangDriver(BaseSolverDriver):
     """ANSYS optiSLang 最佳化與代理模型驅動程式。"""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "optislang.exe",
         "optiSLang_batch.exe",
         "optislang_cli.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("optiSLang/optislang.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "未偵測到 optiSLang 本機安裝 (支援沙盒模擬與 MOP 矩陣擬合模式)。"
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS optiSLang", solver_bin=solver_bin)
 
     def validate_prerequisites(self) -> Tuple[bool, str]:
         """驗證 optiSLang 安裝與可用性。"""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"找到指定 optiSLang 可執行檔: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"於 PATH 找到 optiSLang: {found}"
-
-        for ver in ["v242", "v241", "v232"]:
-            candidate = Path(f"C:/Program Files/ANSYS Inc/{ver}/optiSLang/optislang.exe")
-            if candidate.exists():
-                self.solver_bin = str(candidate)
-                return True, f"於預設目錄找到 optiSLang: {candidate}"
-
-        return False, "未偵測到 optiSLang 本機安裝 (支援沙盒模擬與 MOP 矩陣擬合模式)。"
+        return self._validate_executable_prerequisites()
 
     def prepare_job(self, job_dir: Path, config: Dict[str, Any]) -> Path:
         """生成 optiSLang 參數化實驗與 MOP 構建腳本 (optislang_batch.py)。"""

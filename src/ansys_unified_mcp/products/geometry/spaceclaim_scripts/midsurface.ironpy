@@ -143,13 +143,18 @@ try:
 
     def get_unique_faces(faces):
         uniq = []
+        seen = set()
         for face in faces:
-            dup = False
-            for known in uniq:
-                if face == known:
-                    dup = True
-                    break
-            if not dup:
+            try:
+                key = get_face_moniker(face)
+            except Exception:
+                try:
+                    hash(face)
+                    key = face
+                except Exception:
+                    key = id(face)
+            if key not in seen:
+                seen.add(key)
                 uniq.append(face)
         return uniq
 

@@ -3,6 +3,19 @@
 
 from __future__ import annotations
 
+import logging
+import warnings
+
+_EXPERIMENTAL_IPC = True
+logging.getLogger(__name__).warning(
+    "ansys_unified_mcp.core.ipc is experimental and not wired into the main MCP runtime."
+)
+warnings.warn(
+    "ansys_unified_mcp.core.ipc is experimental and not wired into the main MCP runtime.",
+    UserWarning,
+    stacklevel=2,
+)
+
 from ansys_unified_mcp.core.ipc.named_pipe_transport import (
     IPCClient,
     IPCServer,

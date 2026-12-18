@@ -11,9 +11,7 @@ from __future__ import annotations
 
 import logging
 import math
-import shutil
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 from ansys_unified_mcp.drivers.base import BaseDualTrackDriver
 
@@ -23,36 +21,17 @@ logger = logging.getLogger("ansys-unified-mcp.products.sherlock")
 class SherlockDriver(BaseDualTrackDriver):
     """Driver for ANSYS Sherlock electronics reliability analysis."""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "Sherlock.exe",
         "sherlock.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("sherlock/bin/Sherlock.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "Sherlock binary not found. PoF reliability physics engine active."
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Sherlock", solver_bin=solver_bin)
-
-    def validate_prerequisites(self) -> Tuple[bool, str]:
-        """Validate Sherlock installation availability."""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"Found specified Sherlock binary: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"Found Sherlock in system PATH: {found}"
-
-        for ver in ["v251", "v242", "v241"]:
-            cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/sherlock/bin/Sherlock.exe")
-            if cand.exists():
-                self.solver_bin = str(cand)
-                return True, f"Found Sherlock in default path: {cand}"
-
-        return False, "Sherlock binary not found. PoF reliability physics engine active."
-
-    def is_available(self) -> bool:
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def calculate_solder_thermal_fatigue(
         self,

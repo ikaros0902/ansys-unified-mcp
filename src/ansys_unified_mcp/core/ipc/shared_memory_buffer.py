@@ -13,6 +13,7 @@ import logging
 from multiprocessing import shared_memory
 import os
 import sys
+import threading
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
 import uuid
@@ -24,6 +25,7 @@ logger = logging.getLogger(__name__)
 
 # Process-local cache of open shared memory handles to prevent GC closing on Windows
 _OPEN_SEGMENTS: Dict[str, shared_memory.SharedMemory] = {}
+_OPEN_SEGMENTS_LOCK = threading.RLock()
 
 
 class SharedMemoryBufferError(Exception):
@@ -74,23 +76,24 @@ class SharedMemoryBuffer:
         if name is None or not name.strip():
             name = f"ansys_shm_{uuid.uuid4().hex[:12]}"
 
-        # If a segment with the same name is already tracked locally, clean it first
-        if name in _OPEN_SEGMENTS:
-            SharedMemoryBuffer.cleanup_shm(name)
+        with _OPEN_SEGMENTS_LOCK:
+            # If a segment with the same name is already tracked locally, clean it first
+            if name in _OPEN_SEGMENTS:
+                SharedMemoryBuffer.cleanup_shm(name)
 
-        try:
-            shm = shared_memory.SharedMemory(create=True, size=alloc_bytes, name=name)
-        except FileExistsError:
-            # Segment exists in OS from a crashed previous process, attempt cleanup & retry
             try:
-                old_shm = shared_memory.SharedMemory(name=name, create=False)
-                old_shm.close()
-                old_shm.unlink()
-            except Exception:
-                pass
-            shm = shared_memory.SharedMemory(create=True, size=alloc_bytes, name=name)
+                shm = shared_memory.SharedMemory(create=True, size=alloc_bytes, name=name)
+            except FileExistsError:
+                # Segment exists in OS from a crashed previous process, attempt cleanup & retry
+                try:
+                    old_shm = shared_memory.SharedMemory(name=name, create=False)
+                    old_shm.close()
+                    old_shm.unlink()
+                except Exception:
+                    pass
+                shm = shared_memory.SharedMemory(create=True, size=alloc_bytes, name=name)
 
-        _OPEN_SEGMENTS[name] = shm
+            _OPEN_SEGMENTS[name] = shm
 
         # Copy array bytes into shared buffer
         if size_bytes > 0:
@@ -138,14 +141,15 @@ class SharedMemoryBuffer:
             offset = metadata.offset
             order = metadata.order
 
-        if name in _OPEN_SEGMENTS:
-            shm = _OPEN_SEGMENTS[name]
-        else:
-            try:
-                shm = shared_memory.SharedMemory(name=name, create=False)
-                _OPEN_SEGMENTS[name] = shm
-            except FileNotFoundError as err:
-                raise SharedMemoryBufferError(f"Shared memory segment '{name}' not found: {err}") from err
+        with _OPEN_SEGMENTS_LOCK:
+            if name in _OPEN_SEGMENTS:
+                shm = _OPEN_SEGMENTS[name]
+            else:
+                try:
+                    shm = shared_memory.SharedMemory(name=name, create=False)
+                    _OPEN_SEGMENTS[name] = shm
+                except FileNotFoundError as err:
+                    raise SharedMemoryBufferError(f"Shared memory segment '{name}' not found: {err}") from err
 
         if size_bytes == 0 or np.prod(shape) == 0:
             empty_arr = np.empty(shape, dtype=dtype)
@@ -184,7 +188,8 @@ class SharedMemoryBuffer:
     def cleanup_shm(shm_or_name: Union[str, shared_memory.SharedMemory]) -> None:
         """Close and unlink a shared memory segment safely."""
         name = shm_or_name if isinstance(shm_or_name, str) else shm_or_name.name
-        shm = _OPEN_SEGMENTS.pop(name, None)
+        with _OPEN_SEGMENTS_LOCK:
+            shm = _OPEN_SEGMENTS.pop(name, None)
 
         if shm is None:
             try:
@@ -205,9 +210,10 @@ class SharedMemoryBuffer:
     @staticmethod
     def cleanup_all() -> None:
         """Close and unlink all tracked shared memory segments."""
-        names = list(_OPEN_SEGMENTS.keys())
-        for name in names:
-            SharedMemoryBuffer.cleanup_shm(name)
+        with _OPEN_SEGMENTS_LOCK:
+            names = list(_OPEN_SEGMENTS.keys())
+            for name in names:
+                SharedMemoryBuffer.cleanup_shm(name)
 
 
 def write_numpy_to_shm(

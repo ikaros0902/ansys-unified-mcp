@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
-import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -30,20 +28,27 @@ from ansys_unified_mcp.core.jobs.models import (
 logger = logging.getLogger("ansys-unified-mcp.drivers.mechanical")
 
 
+_MECHANICAL_EXECUTABLES: tuple[str, ...] = (
+    "ansys252.exe",
+    "ansys251.exe",
+    "ansys242.exe",
+    "ansys241.exe",
+    "ansys232.exe",
+    "ansys.exe",
+)
+
+
 class MechanicalDriver(BaseSolverDriver):
     """ANSYS Mechanical / MAPDL 結構與熱分析驅動程式。"""
 
-    DEFAULT_EXECUTABLE_NAMES = [
-        "ansys252.exe",
-        "ansys251.exe",
-        "ansys242.exe",
-        "ansys241.exe",
-        "ansys232.exe",
-        "ansys.exe",
-    ]
-    DEFAULT_RUNWB2_NAMES = [
-        "RunWB2.exe",
-    ]
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = _MECHANICAL_EXECUTABLES
+    DEFAULT_RUNWB2_NAMES: tuple[str, ...] = ("RunWB2.exe",)
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = tuple(
+        f"ansys/bin/winx64/{exe}" for exe in _MECHANICAL_EXECUTABLES
+    )
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "未偵測到 ANSYS Mechanical / MAPDL 本機安裝環境 (支援沙盒模擬與腳本驗證模式)。"
+    )
 
     def __init__(
         self,
@@ -56,36 +61,7 @@ class MechanicalDriver(BaseSolverDriver):
 
     def validate_prerequisites(self) -> Tuple[bool, str]:
         """驗證 ANSYS 安裝路徑、二進位檔案與環境可用性。"""
-        # 1. 若手動指定路徑
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"找到指定求解器二進位檔: {self.solver_bin}"
-
-        # 2. 搜尋環境變數 AWP_ROOT (動態排序，優先高版本如 AWP_ROOT251)
-        for awp_env in sorted([k for k in os.environ if k.startswith("AWP_ROOT")], reverse=True):
-            base_dir = Path(os.environ[awp_env])
-            bin_dir = base_dir / "ansys" / "bin" / "winx64"
-            for exe in self.DEFAULT_EXECUTABLE_NAMES:
-                p = bin_dir / exe
-                if p.exists():
-                    self.solver_bin = str(p)
-                    return True, f"依據環境變數 {awp_env} 找到 MAPDL 求解器: {p}"
-
-        # 3. 搜尋 PATH
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"於系統 PATH 找到求解器: {found}"
-
-        # 4. 常見安裝目錄搜尋 (C:\Program Files\ANSYS Inc\...)
-        for ver in ["v252", "v251", "v242", "v241", "v232"]:
-            for exe in self.DEFAULT_EXECUTABLE_NAMES:
-                candidate = Path(f"C:/Program Files/ANSYS Inc/{ver}/ansys/bin/winx64/{exe}")
-                if candidate.exists():
-                    self.solver_bin = str(candidate)
-                    return True, f"於預設目錄找到 ANSYS: {candidate}"
-
-        return False, "未偵測到 ANSYS Mechanical / MAPDL 本機安裝環境 (支援沙盒模擬與腳本驗證模式)。"
+        return self._validate_executable_prerequisites()
 
     def prepare_job(self, job_dir: Path, config: Dict[str, Any]) -> Path:
         """在 workspace 生成 APDL 批次輸入檔 (.dat / .mac) 或 Workbench 腳本 (.wbjn)。"""

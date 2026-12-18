@@ -12,8 +12,6 @@ from __future__ import annotations
 import json
 import logging
 import math
-import os
-import shutil
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -40,13 +38,17 @@ logger = logging.getLogger("ansys-unified-mcp.drivers.lsdyna")
 class LSDynaDriver(BaseSolverDriver):
     """LS-DYNA 顯式動力學驅動程式。"""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "lsdyna.exe",
         "lsrun.exe",
         "ls-dyna_smp_d.exe",
         "ls-dyna_mpp_d.exe",
         "ls-dyna.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = ("ansys/bin/winx64/lsdyna.exe",)
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "未偵測到本機 LS-DYNA 求解器 (支援沙盒模擬與卡片生成驗證模式)。"
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="LS-DYNA Explicit Dynamics", solver_bin=solver_bin)
@@ -54,24 +56,7 @@ class LSDynaDriver(BaseSolverDriver):
 
     def validate_prerequisites(self) -> Tuple[bool, str]:
         """驗證 LS-DYNA 二進位檔案可用性。"""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"找到指定 LS-DYNA 求解器: {self.solver_bin}"
-
-        # 搜尋 PATH
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"於 PATH 找到 LS-DYNA 求解器: {found}"
-
-        # 搜尋常見 ANSYS 安裝路徑
-        for ver in ["v242", "v241", "v232"]:
-            candidate = Path(f"C:/Program Files/ANSYS Inc/{ver}/ansys/bin/winx64/lsdyna.exe")
-            if candidate.exists():
-                self.solver_bin = str(candidate)
-                return True, f"於預設目錄找到 LS-DYNA: {candidate}"
-
-        return False, "未偵測到本機 LS-DYNA 求解器 (支援沙盒模擬與卡片生成驗證模式)。"
+        return self._validate_executable_prerequisites()
 
     def prepare_job(self, job_dir: Path, config: Dict[str, Any]) -> Path:
         """生成 LS-DYNA 關鍵字卡片檔案 (run.k)。"""

@@ -10,10 +10,7 @@ All comments and docstrings in this module strictly use ASCII English.
 from __future__ import annotations
 
 import logging
-import math
-import shutil
-from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional
 
 import numpy as np
 
@@ -29,37 +26,20 @@ logger = logging.getLogger("ansys-unified-mcp.products.systems")
 class SystemsDriver(BaseDualTrackDriver):
     """Driver for ANSYS System Coupling and Digital Twin solvers."""
 
-    DEFAULT_EXECUTABLE_NAMES = [
+    DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
         "systemcoupling.exe",
         "SystemCoupling.exe",
         "twin.exe",
-    ]
+    )
+    DEFAULT_INSTALL_SUBPATHS: tuple[str, ...] = (
+        "SystemCoupling/bin/SystemCoupling.exe",
+    )
+    DEFAULT_UNAVAILABLE_MESSAGE: str = (
+        "Native System Coupling not found. CHT partitioned numerical engine active."
+    )
 
     def __init__(self, solver_bin: Optional[str] = None) -> None:
         super().__init__(solver_name="ANSYS Systems & Digital Twin", solver_bin=solver_bin)
-
-    def validate_prerequisites(self) -> Tuple[bool, str]:
-        """Validate System Coupling or TwinAI availability."""
-        if self.solver_bin and Path(self.solver_bin).exists():
-            return True, f"Found specified Systems binary: {self.solver_bin}"
-
-        for exe in self.DEFAULT_EXECUTABLE_NAMES:
-            found = shutil.which(exe)
-            if found:
-                self.solver_bin = found
-                return True, f"Found Systems tool in system PATH: {found}"
-
-        for ver in ["v251", "v242", "v241"]:
-            cand = Path(f"C:/Program Files/ANSYS Inc/{ver}/SystemCoupling/bin/SystemCoupling.exe")
-            if cand.exists():
-                self.solver_bin = str(cand)
-                return True, f"Found System Coupling in default path: {cand}"
-
-        return False, "Native System Coupling not found. CHT partitioned numerical engine active."
-
-    def is_available(self) -> bool:
-        valid, _ = self.validate_prerequisites()
-        return valid
 
     def solve_coupling_cht(
         self,

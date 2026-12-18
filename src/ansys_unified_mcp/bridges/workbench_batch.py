@@ -25,8 +25,20 @@ from ansys_unified_mcp.core.security_middleware import (
 ROOT = Path(__file__).resolve().parents[3]
 load_dotenv(ROOT / ".env")
 
-JOBS_DIR = Path(os.environ.get("JOBS_DIR", resolve_runtime_dir() / "jobs"))
-WORKBENCH_JOBS_DIR = JOBS_DIR / "workbench"
+JOBS_DIR: Path | None = None
+WORKBENCH_JOBS_DIR: Path | None = None
+
+
+def get_jobs_dir() -> Path:
+    """Resolve the Workbench jobs directory dynamically at call time."""
+    if WORKBENCH_JOBS_DIR is not None:
+        return Path(WORKBENCH_JOBS_DIR)
+    base = (
+        Path(JOBS_DIR)
+        if JOBS_DIR is not None
+        else Path(os.environ.get("JOBS_DIR", resolve_runtime_dir() / "jobs"))
+    )
+    return base / "workbench"
 
 
 def _safe_mkdir(path: Path) -> None:
@@ -74,12 +86,12 @@ def detect_workbench_environment() -> dict[str, Any]:
         "mechanical_cli": str(mech_cli) if mech_cli else None,
         "mechanical_cli_available": mech_cli is not None,
         "ansys_root": ansys_root,
-        "jobs_dir": str(WORKBENCH_JOBS_DIR),
+        "jobs_dir": str(get_jobs_dir()),
     }
 
 
 def _job_dir(job_id: str) -> Path:
-    return WORKBENCH_JOBS_DIR / job_id
+    return get_jobs_dir() / job_id
 
 
 def _meta_path(job_id: str) -> Path:
@@ -343,10 +355,11 @@ def read_workbench_job_log(job_id: str, stream: str = "stdout", tail_chars: int 
 
 
 def list_workbench_jobs(limit: int = 20) -> dict[str, Any]:
-    if not WORKBENCH_JOBS_DIR.exists():
+    jobs_dir = get_jobs_dir()
+    if not jobs_dir.exists():
         return {"jobs": [], "count": 0}
     jobs: list[dict[str, Any]] = []
-    for meta in sorted(WORKBENCH_JOBS_DIR.glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True):
+    for meta in sorted(jobs_dir.glob("*/job.json"), key=lambda p: p.stat().st_mtime, reverse=True):
         try:
             jobs.append(get_workbench_job_status(meta.parent.name))
         except Exception as exc:

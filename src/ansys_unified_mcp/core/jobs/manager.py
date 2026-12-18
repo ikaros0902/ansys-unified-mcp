@@ -29,7 +29,7 @@ from ansys_unified_mcp.core.paths import resolve_runtime_dir
 class JobManager:
     """模擬作業集中管理器。"""
 
-    DEFAULT_JOBS_ROOT = resolve_runtime_dir() / "jobs"
+    DEFAULT_JOBS_ROOT: Optional[Path] = None
 
     def __init__(self, base_jobs_dir: Optional[Path | str] = None) -> None:
         if base_jobs_dir:

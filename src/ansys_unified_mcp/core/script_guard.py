@@ -65,10 +65,19 @@ _GUI_BLOCKING_PATTERNS = [
 _PY2_PRINT_RE = re.compile(r"^([ \t]*)print[ \t]+(?!\()([^\r\n]+)$", re.MULTILINE)
 _PY2_EXCEPT_RE = re.compile(r"^([ \t]*except\s+[^:\r\n]+),\s*([A-Za-z_]\w*)\s*:", re.MULTILINE)
 
-_AUDIT_LOG_DIR = Path(os.environ.get(
-    "ANSYS_MCP_AUDIT_DIR",
-    resolve_runtime_dir() / "logs" / "script_audit",
-))
+_AUDIT_LOG_DIR: Optional[Path] = None
+
+
+def _audit_log_dir() -> Path:
+    """Resolve script audit log directory dynamically at call time."""
+    if _AUDIT_LOG_DIR is not None:
+        return Path(_AUDIT_LOG_DIR)
+    return Path(
+        os.environ.get(
+            "ANSYS_MCP_AUDIT_DIR",
+            resolve_runtime_dir() / "logs" / "script_audit",
+        )
+    )
 
 _IMPORT_ENV_MODE = os.environ.get("ANSYS_MCP_SCRIPT_GUARD", "warn")  # warn | strict | off
 _MODE = _IMPORT_ENV_MODE
@@ -360,9 +369,10 @@ def check_headless_boundary(script: str, context: str = "headless") -> tuple[boo
 def _audit_log(script: str, context: str, warnings: list[str]) -> None:
     """將腳本執行記錄寫入審計日誌。"""
     try:
-        _AUDIT_LOG_DIR.mkdir(parents=True, exist_ok=True)
+        audit_dir = _audit_log_dir()
+        audit_dir.mkdir(parents=True, exist_ok=True)
         ts = time.strftime("%Y%m%d_%H%M%S")
-        log_file = _AUDIT_LOG_DIR / f"audit_{ts}.log"
+        log_file = audit_dir / f"audit_{ts}.log"
         with open(log_file, "a", encoding="utf-8") as f:
             f.write(f"=== {time.strftime('%Y-%m-%d %H:%M:%S')} | {context} ===\n")
             if warnings:

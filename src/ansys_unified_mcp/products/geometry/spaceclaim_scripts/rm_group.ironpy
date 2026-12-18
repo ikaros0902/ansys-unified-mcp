@@ -133,6 +133,21 @@ try:
             return "_Medium"
         return "_Far"
 
+    def _obj_key(obj):
+        try:
+            moniker = obj.Moniker
+            if moniker is not None:
+                key = str(moniker)
+                if key:
+                    return key
+        except Exception:
+            pass
+        try:
+            hash(obj)
+            return obj
+        except Exception:
+            return id(obj)
+
     def ConvertEdgesByShape(selection, ShapeType):
         item_list = []
         t = selection.GetType()
@@ -189,10 +204,11 @@ try:
                         if length < 2 * 3.14 * d / 2 * 0.5:
                             filter_curve.append(i)
         holes_list = holes_list + filter_curve
-        for hole in list(holes_list):
-            if hole.Parent.Shape.Volume == 0:
-                if not hole.Faces.Count == 1 and Fmode == 1:
-                    holes_list.remove(hole)
+        if Fmode == 1:
+            holes_list = [
+                hole for hole in holes_list
+                if not (hole.Parent.Shape.Volume == 0 and hole.Faces.Count != 1)
+            ]
         return holes_list
 
     def GetGroupNameANDIndex(name_create, idx_start):
@@ -200,14 +216,14 @@ try:
             groups = NamedSelection.GetGroups(sc.Scripting.Helpers.DocumentHelper.GetRootPart())
         except Exception:
             groups = NamedSelection.GetGroups()
-        existing = []
+        existing = set()
         for grp in groups:
             if grp.IsDeleted:
                 continue
             if grp.Name == 'Scr_RMgrp_ALL':
                 continue
             if grp.Name.IndexOf(name_create) != -1:
-                existing.append(grp.Name)
+                existing.add(grp.Name)
         same = 0
         gn = ''
         while same == 0:
@@ -254,22 +270,31 @@ try:
 
     if RM_grp_create_exe:
         groups = NamedSelection.GetGroups(sc.Scripting.Helpers.DocumentHelper.GetRootPart())
-        Edges_NOTGo = []
+        Edges_NOTGo_keys = set()
         for ig in groups:
             if ig.Name.IndexOf(grp_name_NOTGoConnections) != -1:
-                Edges_NOTGo = ig.Members
+                Edges_NOTGo_keys = set(_obj_key(e) for e in ig.Members)
                 break
-        NS0_RM_names = []
+        NS0_RM_names = set()
+        rm_group_members = {}
+        rm_edge_to_group = {}
         for i in groups:
             if i.IsDeleted:
                 continue
             if i.Name == 'Scr_RMgrp_ALL':
                 continue
             if i.Name.find(RM_grp_name_create) != -1:
-                NS0_RM_names.append(i.Name)
+                NS0_RM_names.add(i.Name)
+                members_list = list(i.Members)
+                rm_group_members[i.Name] = members_list
+                for m in members_list:
+                    mk = _obj_key(m)
+                    if mk not in rm_edge_to_group:
+                        rm_edge_to_group[mk] = i.Name
 
         edge_types = [sc.Geometry.NurbsCurve, sc.Geometry.ProceduralCurve, sc.Geometry.Circle]
         RM_Edges_all = []
+        RM_Edges_all_keys = set()
 
         for grp in groups:
             if grp.IsDeleted:
@@ -289,16 +314,16 @@ try:
                 re1 = FindCircles(rs, Diameter_min, Diameter_max, 1, 1)
                 RM_Edges = re0 + re1
 
-            RM_Edges = list(RM_Edges)
-            for ei in list(RM_Edges):
-                if ei in Edges_NOTGo:
-                    RM_Edges.remove(ei)
+            if Edges_NOTGo_keys:
+                RM_Edges = [ei for ei in RM_Edges if _obj_key(ei) not in Edges_NOTGo_keys]
+            else:
+                RM_Edges = list(RM_Edges)
 
-            Edge_OnCheck_List = []
-            Edge_ToBeMount_List = []
+            rm_edges_sel = Selection.Create(RM_Edges)
+            checked_keys = set()
             for ei in range(len(RM_Edges) - 1):
                 Edge_OnCheck = RM_Edges[ei]
-                Edge_OnCheck_List.append(Edge_OnCheck)
+                checked_keys.add(_obj_key(Edge_OnCheck))
                 my_edges = [Edge_OnCheck]
                 pt1 = Edge_OnCheck.Shape.StartPoint
                 pt2 = Edge_OnCheck.Shape.EndPoint
@@ -307,18 +332,15 @@ try:
                 pt3 = sc.Geometry.Point.Create((pt1.X + pt2.X) / 2, (pt1.Y + pt2.Y) / 2, (pt1.Z + pt2.Z) / 2)
                 R_on = sc.Scripting.Helpers.Gap.Create(pt1, pt3).Distance
                 R_sphere = ((R_on * 3) ** 2 + Distance_max_check_circle ** 2) ** 0.5
-                near = Selection.Create(RM_Edges).FilterByBoundingSphere(pt3, R_sphere).Items
-                Edge_ToBeMount_List.append(near)
-                for i in Edge_OnCheck_List:
-                    if i in Edge_ToBeMount_List[ei]:
-                        Edge_ToBeMount_List[ei].Remove(i)
+                near = rm_edges_sel.FilterByBoundingSphere(pt3, R_sphere).Items
+                candidates = [item for item in near if _obj_key(item) not in checked_keys]
                 vector1 = Edge_OnCheck.Faces[0].GetFaceNormal(0, 0)
+                l1 = set(Edge_OnCheck.Faces)
 
-                for Edge_ToBeMount in Edge_ToBeMount_List[ei]:
+                for Edge_ToBeMount in candidates:
                     if not CheckHierarchicalPairing(Edge_OnCheck, Edge_ToBeMount, Pairing_Strategy):
                         continue
                     s1 = Selection.Create(Edge_OnCheck, Edge_ToBeMount)
-                    l1 = set(Edge_OnCheck.Faces)
                     l2 = set(Edge_ToBeMount.Faces)
                     pt4 = Edge_ToBeMount.Shape.StartPoint
                     pt5 = Edge_ToBeMount.Shape.EndPoint
@@ -365,26 +387,20 @@ try:
 
                 if len(my_edges) > 1:
                     for me in my_edges:
-                        if me not in RM_Edges_all:
+                        mk = _obj_key(me)
+                        if mk not in RM_Edges_all_keys:
+                            RM_Edges_all_keys.add(mk)
                             RM_Edges_all.append(me)
-                    groups2 = NamedSelection.GetGroups(sc.Scripting.Helpers.DocumentHelper.GetRootPart())
                     checked_in_group = 0
                     gn_existing = ''
-                    for grp2 in groups2:
-                        if checked_in_group == 1:
+                    RM_Edges2 = []
+                    for me in my_edges:
+                        found_grp = rm_edge_to_group.get(_obj_key(me))
+                        if found_grp is not None:
+                            checked_in_group = 1
+                            gn_existing = found_grp
+                            RM_Edges2 = rm_group_members[found_grp]
                             break
-                        if grp2.IsDeleted:
-                            continue
-                        if grp2.Name == 'Scr_RMgrp_ALL':
-                            continue
-                        if grp2.Name.find(RM_grp_name_create) != -1:
-                            members2 = grp2.Members
-                            for me in my_edges:
-                                if me in members2:
-                                    checked_in_group = 1
-                                    gn_existing = grp2.Name
-                                    RM_Edges2 = members2
-                                    break
                     if checked_in_group == 0:
                         base = RM_grp_name_create
                         htype = GetHierarchyTypeForStats(my_edges[0], my_edges[1])
@@ -403,15 +419,23 @@ try:
                         gn_new, Index_RM_start = GetGroupNameANDIndex(base, Index_RM_start)
                         sel = Selection.Create(my_edges)
                         sel.CreateAGroup(gn_new)
+                        rm_group_members[gn_new] = list(my_edges)
+                        for me in my_edges:
+                            rm_edge_to_group.setdefault(_obj_key(me), gn_new)
                         Index_RM_start = Index_RM_start + 1
                         Count_grp_new += 1
                         sel.SetActive()
                     else:
                         Selection.Clear()
                         merged = list(RM_Edges2)
+                        merged_keys = set(_obj_key(item) for item in merged)
                         for item in my_edges:
-                            if item not in merged:
+                            ik = _obj_key(item)
+                            if ik not in merged_keys:
+                                merged_keys.add(ik)
                                 merged.append(item)
+                                rm_edge_to_group.setdefault(ik, gn_existing)
+                        rm_group_members[gn_existing] = merged
                         sel = Selection.Create(merged)
                         sel.SetActive()
                         NamedSelection.Delete(gn_existing)
@@ -454,6 +478,7 @@ try:
 
     groups = NamedSelection.GetGroups(sc.Scripting.Helpers.DocumentHelper.GetRootPart())
     RM_grp_list = []
+    RM_grp_keys = set()
     for ig in groups:
         if ig.IsDeleted:
             continue
@@ -461,7 +486,9 @@ try:
             continue
         if ig.Name.IndexOf(RM_grp_name_create) != -1:
             for ie in ig.Members:
-                if ie not in RM_grp_list:
+                ik = _obj_key(ie)
+                if ik not in RM_grp_keys:
+                    RM_grp_keys.add(ik)
                     RM_grp_list.append(ie)
     s_all = Selection.Create(RM_grp_list)
     if not s_all.Count == 0:

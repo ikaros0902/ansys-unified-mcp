@@ -1,5 +1,6 @@
 """RAM + socket 幾何簡化（由 call_dispatch.py 拆分，函式本體逐字搬移）。"""
 
+from bisect import bisect_left
 import logging
 
 from ._geom_shared import (
@@ -204,22 +205,52 @@ def _pair_by_x(rams, sockets, tol_m=0.002):
         bb = body.bounding_box
         return (bb.min_corner.x.m_as(UNITS.m) + bb.max_corner.x.m_as(UNITS.m)) / 2.0
 
-    sock_list = [(cx(s), s) for s in sockets]
-    used = [False] * len(sock_list)
+    if not rams or not sockets:
+        return []
+
+    ram_list = sorted(((cx(r), idx, r) for idx, r in enumerate(rams)), key=lambda t: t[0])
+    sock_list = sorted(((cx(s), idx, s) for idx, s in enumerate(sockets)), key=lambda t: t[0])
+    sock_xs = [t[0] for t in sock_list]
+    m = len(sock_list)
+    used = [False] * m
+    left_p = list(range(m))
+    right_p = list(range(m))
+
+    def _find_left(i):
+        while i >= 0 and used[i]:
+            nxt = left_p[i]
+            if nxt >= 0 and used[nxt]:
+                left_p[i] = left_p[nxt]
+            i = nxt
+        return i
+
+    def _find_right(i):
+        while i < m and used[i]:
+            nxt = right_p[i]
+            if nxt < m and used[nxt]:
+                right_p[i] = right_p[nxt]
+            i = nxt
+        return i
+
     pairs = []
-    for r in rams:
-        rx = cx(r)
+    for rx, _ri, r in ram_list:
+        pos = bisect_left(sock_xs, rx)
+        li = _find_left(pos - 1)
+        ri = _find_right(pos)
         best_i, best_d = None, None
-        for i, (sx, _s) in enumerate(sock_list):
-            if used[i]:
-                continue
-            dd = abs(sx - rx)
-            if best_d is None or dd < best_d:
-                best_d, best_i = dd, i
-        if best_i is not None and best_d is not None and best_d <= tol_m:
+        if li >= 0:
+            d_left = rx - sock_xs[li]
+            if d_left <= tol_m:
+                best_i, best_d = li, d_left
+        if ri < m:
+            d_right = sock_xs[ri] - rx
+            if d_right <= tol_m and (best_d is None or d_right < best_d):
+                best_i, best_d = ri, d_right
+        if best_i is not None:
             used[best_i] = True
-            pairs.append((rx, r, sock_list[best_i][1]))
-    pairs.sort(key=lambda t: t[0])
+            left_p[best_i] = best_i - 1
+            right_p[best_i] = best_i + 1
+            pairs.append((rx, r, sock_list[best_i][2]))
     return pairs
 
 def _geom_simplify_ram_batch(ram: str, socket: str, motherboard: str = "",

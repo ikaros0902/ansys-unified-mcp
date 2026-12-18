@@ -7,7 +7,7 @@ from ansys_unified_mcp.core.security_middleware import (
     SecurityGatePermissionError,
     security_middleware,
 )
-from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
+from ansys_unified_mcp.shared import as_envelope as _envelope, mcp, register_tool
 from ansys_unified_mcp.schemas import (
     GeometryExecuteBatchInput,
     GeometrySimplifyHeatsinkInput,
@@ -16,18 +16,6 @@ from ansys_unified_mcp.schemas import (
 from ansys_unified_mcp.products.geometry import call_dispatch as sim_impl
 from typing import Any, List, Dict
 import functools
-
-def tool_geometry(name=None):
-    def decorator(fn):
-        @functools.wraps(fn)
-        async def wrapper(*args, **kwargs):
-            try:
-                res = await fn(*args, **kwargs)
-                return _envelope(res)
-            except Exception as exc:
-                return _envelope({"ok": False, "error": str(exc)})
-        return mcp.tool(name=name)(wrapper) if name else mcp.tool()(wrapper)
-    return decorator
 
 
 def _progress_notifier():
@@ -46,7 +34,7 @@ def _progress_notifier():
         asyncio.run_coroutine_threadsafe(ctx.report_progress(next(step), None, msg), loop)
     return notify
 
-@tool_geometry(name='geometry_launch')
+@register_tool(wrap_envelope=True, name='geometry_launch')
 async def geometry_launch(port: int = None, host: str = "127.0.0.1", transport_mode: str = "insecure", connect_timeout: int = 30) -> dict:
     """Start SpaceClaim or Discovery, or connect to a running instance.
 
@@ -69,7 +57,7 @@ async def geometry_launch(port: int = None, host: str = "127.0.0.1", transport_m
     return "\n".join([c.text for c in res])
 
 
-@tool_geometry(name='geometry_create_design')
+@register_tool(wrap_envelope=True, name='geometry_create_design')
 async def geometry_create_design(name: str) -> dict:
     """Create a new geometry design in SpaceClaim.
 
@@ -82,7 +70,7 @@ async def geometry_create_design(name: str) -> dict:
     res = await sim_impl.call_tool('geometry_create_design', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_create_block')
+@register_tool(wrap_envelope=True, name='geometry_create_block')
 async def geometry_create_block(name: str, length: float = 0.01, width: float = 0.01, height: float = 0.01, center_x: float = 0, center_y: float = 0, center_z: float = 0) -> dict:
     """Create a rectangular block using meter dimensions.
 
@@ -113,7 +101,7 @@ async def geometry_create_block(name: str, length: float = 0.01, width: float = 
     res = await sim_impl.call_tool('geometry_create_block', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_create_cylinder')
+@register_tool(wrap_envelope=True, name='geometry_create_cylinder')
 async def geometry_create_cylinder(name: str, radius: float = 0.005, height: float = 0.01, center_x: float = 0, center_y: float = 0, center_z: float = 0) -> dict:
     """Create a cylinder using meter dimensions.
 
@@ -141,7 +129,7 @@ async def geometry_create_cylinder(name: str, radius: float = 0.005, height: flo
     res = await sim_impl.call_tool('geometry_create_cylinder', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_create_sphere')
+@register_tool(wrap_envelope=True, name='geometry_create_sphere')
 async def geometry_create_sphere(name: str, radius: float = 0.005, center_x: float = 0, center_y: float = 0, center_z: float = 0) -> dict:
     """Create a sphere using meter dimensions.
 
@@ -166,7 +154,7 @@ async def geometry_create_sphere(name: str, radius: float = 0.005, center_x: flo
     res = await sim_impl.call_tool('geometry_create_sphere', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_sketch_and_extrude')
+@register_tool(wrap_envelope=True, name='geometry_sketch_and_extrude')
 async def geometry_sketch_and_extrude(name: str, points: list[list[float]], plane: str = 'XY', curve_type: str = 'spline', distance: float = 0.01, is_closed: bool = True, extrude_direction: str = '+') -> dict:
     """Sketch a 2D point profile and extrude it into a 3D body in meters.
 
@@ -197,7 +185,7 @@ async def geometry_sketch_and_extrude(name: str, points: list[list[float]], plan
     res = await sim_impl.call_tool('geometry_sketch_and_extrude', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_create_enclosure')
+@register_tool(wrap_envelope=True, name='geometry_create_enclosure')
 async def geometry_create_enclosure(target_body_name: str, enclosure_name: str = 'FluidDomain', shape: str = 'box', cushion_x_neg: float = 0.05, cushion_x_pos: float = 0.1, cushion_y_neg: float = 0.05, cushion_y_pos: float = 0.05, cushion_z_neg: float = 0.05, cushion_z_pos: float = 0.05, keep_target_body: bool = False) -> dict:
     """Create an external fluid enclosure around a solid body using Boolean subtraction.
 
@@ -237,7 +225,7 @@ async def geometry_create_enclosure(target_body_name: str, enclosure_name: str =
     res = await sim_impl.call_tool('geometry_create_enclosure', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_simplify_ram')
+@register_tool(wrap_envelope=True, name='geometry_simplify_ram')
 async def geometry_simplify_ram(ram: str, socket: str, motherboard: str = "", result_name: str = 'RAM_simplified', named_selection: str = 'ram_bottom', move_to_component: bool = True, component_name: str = 'RAM_simplified', hide_source: bool = True) -> dict:
     """Simplify a single RAM stick and socket into a stepped block.
 
@@ -261,7 +249,7 @@ async def geometry_simplify_ram(ram: str, socket: str, motherboard: str = "", re
     res = await sim_impl.call_tool('geometry_simplify_ram', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_simplify_ram_batch')
+@register_tool(wrap_envelope=True, name='geometry_simplify_ram_batch')
 async def geometry_simplify_ram_batch(ram: str, socket: str, motherboard: str = "", result_prefix: str = 'RAM_simplified', ns_prefix: str = 'ram_bottom', tol_mm: float = 2.0, move_to_component: bool = True, component_name: str = 'RAM_simplified', hide_source: bool = True) -> dict:
     """Simplify all matching RAM and socket pairs in batch by X center position.
 
@@ -286,7 +274,7 @@ async def geometry_simplify_ram_batch(ram: str, socket: str, motherboard: str = 
     res = await sim_impl.call_tool('geometry_simplify_ram_batch', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_simplify_heatsink')
+@register_tool(wrap_envelope=True, name='geometry_simplify_heatsink')
 @validate_flat_pydantic(GeometrySimplifyHeatsinkInput)
 async def geometry_simplify_heatsink(source: str, result_name: str = None, density: float = None, material: str = 'aluminum', keep_source: bool = True, named_selection: str = 'hs_bottom', name_density_suffix: bool = True, hole_min_dia_mm: float = 2.5, extra_sources: List[str] = None, body_densities: Dict[str, Any] = None, all_instances: bool = False, contact_body: str = None, fin_box: str = 'largest', hole_select: str = 'screw', timeout_s: float = 600, diagnose_only: bool = False) -> dict:
     """Simplify a heatsink into a block assembly with equivalent density.
@@ -322,7 +310,7 @@ async def geometry_simplify_heatsink(source: str, result_name: str = None, densi
     res = await sim_impl.call_tool('geometry_simplify_heatsink', args, progress=_progress_notifier())
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_midsurface')
+@register_tool(wrap_envelope=True, name='geometry_midsurface')
 async def geometry_midsurface(max_thickness_mm: float = 6.0, main_surface_ratio: float = 0.7,
                               area_difference_ratio: float = 0.1, complex_area_diff: float = 0.05,
                               enable_sheet_metal_check: bool = True,
@@ -352,7 +340,7 @@ async def geometry_midsurface(max_thickness_mm: float = 6.0, main_surface_ratio:
     res = await sim_impl.call_tool('geometry_midsurface', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_defeature_features')
+@register_tool(wrap_envelope=True, name='geometry_defeature_features')
 async def geometry_defeature_features(defeature_face_exe: bool = True, defeature_edge_exe: bool = True,
                                       max_edges_at_once: int = 3000, r_max_cylinder: float = 3.5,
                                       r_min_circle: float = 0.0, r_max_circle: float = 3.5,
@@ -387,7 +375,7 @@ async def geometry_defeature_features(defeature_face_exe: bool = True, defeature
     res = await sim_impl.call_tool('geometry_defeature_features', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_create_bga_array')
+@register_tool(wrap_envelope=True, name='geometry_create_bga_array')
 async def geometry_create_bga_array(bga_diameter_mm: float = 0.65, bga_height_mm: float = 0.51,
                                     low_pad_d_mm: float = 0.50, low_pad_h_mm: float = 0.02,
                                     high_pad_d_mm: float = 0.50, high_pad_h_mm: float = 0.02,
@@ -428,7 +416,7 @@ async def geometry_create_bga_array(bga_diameter_mm: float = 0.65, bga_height_mm
     res = await sim_impl.call_tool('geometry_create_bga_array', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_imprint_contacts')
+@register_tool(wrap_envelope=True, name='geometry_imprint_contacts')
 async def geometry_imprint_contacts(distance_range_mm: float = 0.51, imprint_curves: bool = True,
                                     imprint_distance_range_mm: float = 0.01) -> dict:
     """Imprint contact faces and detect conformal named selections in SpaceClaim.
@@ -447,7 +435,7 @@ async def geometry_imprint_contacts(distance_range_mm: float = 0.51, imprint_cur
     res = await sim_impl.call_tool('geometry_imprint_contacts', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_create_hole_groups')
+@register_tool(wrap_envelope=True, name='geometry_create_hole_groups')
 async def geometry_create_hole_groups(diameter_min_mm: float = 2.0, diameter_max_mm: float = 20.0,
                                       mode: int = 0, pairing_strategy: str = "Ignore Component",
                                       distance_min_mm: float = 0.0, distance_max_mm: float = 10.0,
@@ -527,7 +515,7 @@ def _screenshot_image_content(path: str):
     return Image(data=buf.getvalue(), format='png').to_image_content(), note
 
 
-@mcp.tool(name='geometry_screenshot')
+@register_tool(name='geometry_screenshot')
 async def geometry_screenshot(file_path: str, image_format: str = None, fit: bool = True,
                               view: str = 'current', bodies: List[str] = None,
                               return_image: bool = True):
@@ -577,7 +565,7 @@ async def geometry_screenshot(file_path: str, image_format: str = None, fit: boo
     content.insert(0, TextContent(type="text", text=json.dumps(env, ensure_ascii=False)))
     return ToolResult(content=content, structured_content=env, is_error=not env.get("ok"))
 
-@tool_geometry(name='geometry_export')
+@register_tool(wrap_envelope=True, name='geometry_export')
 async def geometry_export(file_path: str, format: str = 'step') -> dict:
     """Export geometry to a STEP or IGES file.
 
@@ -593,7 +581,7 @@ async def geometry_export(file_path: str, format: str = 'step') -> dict:
     res = await sim_impl.call_tool('geometry_export', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_suppress_and_hide')
+@register_tool(wrap_envelope=True, name='geometry_suppress_and_hide')
 async def geometry_suppress_and_hide(patterns: List[str], exclude: List[str] = None,
                                      suppress: bool = True, hide: bool = True) -> dict:
     """Suppress and hide bodies matching name glob patterns in SpaceClaim.
@@ -610,14 +598,14 @@ async def geometry_suppress_and_hide(patterns: List[str], exclude: List[str] = N
     res = await sim_impl.call_tool('geometry_suppress_and_hide', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_list_bodies')
+@register_tool(wrap_envelope=True, name='geometry_list_bodies')
 async def geometry_list_bodies() -> dict:
     """List all bodies in the current geometry design."""
     args = {}
     res = await sim_impl.call_tool('geometry_list_bodies', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_get_bounding_box')
+@register_tool(wrap_envelope=True, name='geometry_get_bounding_box')
 async def geometry_get_bounding_box(body_name: str = "") -> dict:
     """Get axis-aligned bounding boxes, sizes, and centers for bodies.
 
@@ -627,7 +615,7 @@ async def geometry_get_bounding_box(body_name: str = "") -> dict:
     res = await sim_impl.call_tool('geometry_get_bounding_box', {'body_name': body_name})
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_run_script')
+@register_tool(wrap_envelope=True, name='geometry_run_script')
 async def geometry_run_script(
     script_content: str = "",
     script_path: str = "",
@@ -647,7 +635,7 @@ async def geometry_run_script(
     })
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_list_named_selections')
+@register_tool(wrap_envelope=True, name='geometry_list_named_selections')
 async def geometry_list_named_selections() -> dict:
     """List all named selections in the current geometry design."""
     args = {}
@@ -675,7 +663,7 @@ async def geometry_named_selections_resource() -> str:
     res = await sim_impl.call_tool('geometry_list_named_selections', {})
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_import_file')
+@register_tool(wrap_envelope=True, name='geometry_import_file')
 async def geometry_import_file(file_path: str) -> dict:
     """Import a CAD file into the geometry modeler.
 
@@ -694,14 +682,14 @@ async def geometry_import_file(file_path: str) -> dict:
     res = await sim_impl.call_tool('geometry_import_file', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_status')
+@register_tool(wrap_envelope=True, name='geometry_status')
 async def geometry_status() -> dict:
     """Check the Geometry modeler connection status."""
     args = {}
     res = await sim_impl.call_tool('geometry_status', args)
     return "\n".join([c.text for c in res])
 
-@tool_geometry(name='geometry_close')
+@register_tool(wrap_envelope=True, name='geometry_close')
 async def geometry_close() -> dict:
     """Close the Geometry modeler session."""
     args = {}
@@ -709,7 +697,7 @@ async def geometry_close() -> dict:
     return "\n".join([c.text for c in res])
 
 
-@tool_geometry(name='geometry_execute_batch')
+@register_tool(wrap_envelope=True, name='geometry_execute_batch')
 @validate_flat_pydantic(GeometryExecuteBatchInput)
 async def geometry_execute_batch(operations: List[Dict[str, Any]], stop_on_error: bool = False) -> dict:
     """Run a sequence of geometry operations in one batch call.
@@ -722,7 +710,7 @@ async def geometry_execute_batch(operations: List[Dict[str, Any]], stop_on_error
     return await execute_batch(operations=operations, stop_on_error=stop_on_error)
 
 
-@tool_geometry(name='spaceclaim_run_script')
+@register_tool(wrap_envelope=True, name='spaceclaim_run_script')
 async def spaceclaim_run_script(
     script_content: str = "",
     script_path: str = "",

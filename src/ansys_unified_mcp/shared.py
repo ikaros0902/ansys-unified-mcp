@@ -1,8 +1,14 @@
 from __future__ import annotations
+from collections.abc import Iterator, Mapping, MutableMapping
+from dataclasses import dataclass, field
+import functools
+import inspect
 import json
 import os
+from types import MappingProxyType
 from typing import Any, Callable, Sequence, TypedDict
 from fastmcp import FastMCP
+from fastmcp.server.middleware import Middleware
 
 from ansys_unified_mcp.core.data_sanitizer import sanitize_envelope_payload
 
@@ -185,22 +191,9 @@ def error_envelope(
 # By default ("0"), only canonical tools are registered for a clean, lean tool surface.
 EXPOSE_ALIASES: bool = os.environ.get("ANSYS_MCP_EXPOSE_ALIASES", "0").strip() == "1"
 
-# Internal alias lookup dictionaries:
-# ALIAS_REGISTRY: maps legacy alias name -> canonical name
-ALIAS_REGISTRY: dict[str, str] = {}
-
 # per-session 工具可見性 (方案 D)：session 透過此 state key 宣告其可見 product 集合。
 # 未設定時 list_tools 回全集 (向後相容)。
 _VISIBILITY_STATE_KEY = "ansys_visible_products"
-
-# CANONICAL_TO_ALIASES: maps canonical name -> list of alias names
-CANONICAL_TO_ALIASES: dict[str, list[str]] = {}
-
-# TOOL_REGISTRY: maps any name (canonical or alias) -> original callable function
-TOOL_REGISTRY: dict[str, Callable[..., Any]] = {}
-
-# Metadata records of all registered aliases for on-demand synchronization
-_RECORDED_ALIASES: list[dict[str, Any]] = []
 
 
 def should_expose_aliases() -> bool:
@@ -214,9 +207,256 @@ def should_expose_aliases() -> bool:
     return EXPOSE_ALIASES
 
 
+@dataclass
+class _AliasRecord:
+    """保存單一舊版別名與其對應 FastMCP 實例的中繼資料。"""
+
+    mcp: FastMCP
+    canonical: str
+    alias: str
+    desc: str
+    kwargs: dict[str, Any]
+    fn: Callable[..., Any]
+    materialized: bool = False
+
+
+def _wrap_tool_envelope(fn: Callable[..., Any]) -> Callable[..., Any]:
+    """將工具函式的回傳值與例外統一正規化為標準信封 dict。"""
+    if inspect.iscoroutinefunction(fn):
+        @functools.wraps(fn)
+        async def async_wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            try:
+                res = await fn(*args, **kwargs)
+                return as_envelope(res)
+            except Exception as exc:
+                return as_envelope({"ok": False, "error": str(exc)})
+
+        return async_wrapper
+
+    @functools.wraps(fn)
+    def sync_wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        try:
+            res = fn(*args, **kwargs)
+            return as_envelope(res)
+        except Exception as exc:
+            return as_envelope({"ok": False, "error": str(exc)})
+
+    return sync_wrapper
+
+
+class ToolCatalog:
+    """集中管理所有 MCP 工具、舊版別名對照與 FastMCP 延遲具體化。"""
+
+    def __init__(
+        self,
+        base_mcp: FastMCP,
+        current_mcp_getter: Callable[[], FastMCP | None],
+    ) -> None:
+        self._base_mcp = base_mcp
+        self._current_mcp_getter = current_mcp_getter
+        self._tools: dict[str, Callable[..., Any]] = {}
+        self._aliases: dict[str, str] = {}
+        self._canonical_to_aliases: dict[str, list[str]] = {}
+        self._alias_records: list[_AliasRecord] = []
+
+    def ensure_middleware(self, target_mcp: FastMCP) -> None:
+        """確保目標 FastMCP 實例僅掛載一次 AliasRoutingMiddleware。"""
+        existing = getattr(target_mcp, "middleware", ())
+        if not any(isinstance(mw, AliasRoutingMiddleware) for mw in existing):
+            target_mcp.add_middleware(AliasRoutingMiddleware(self, target_mcp))
+
+    def register(
+        self,
+        target_mcp: FastMCP,
+        fn: Callable[..., Any],
+        *,
+        canonical_name: str,
+        aliases: Sequence[str] = (),
+        description: str = "",
+        wrap_envelope: bool = False,
+        tool_kwargs: dict[str, Any] | None = None,
+    ) -> Callable[..., Any]:
+        """註冊規範工具與選用別名至 ToolCatalog 與目標 FastMCP 實例。"""
+        registered_fn = _wrap_tool_envelope(fn) if wrap_envelope else fn
+        kwargs_copy = dict(tool_kwargs or {})
+
+        self.ensure_middleware(target_mcp)
+        target_mcp.tool(name=canonical_name, description=description, **kwargs_copy)(registered_fn)
+        self._tools[canonical_name] = registered_fn
+
+        expose_now = should_expose_aliases()
+        for alias_name in aliases:
+            if not alias_name or alias_name == canonical_name:
+                continue
+            self._aliases[alias_name] = canonical_name
+            alias_list = self._canonical_to_aliases.setdefault(canonical_name, [])
+            if alias_name not in alias_list:
+                alias_list.append(alias_name)
+            self._tools[alias_name] = registered_fn
+
+            alias_desc = f"[DEPRECATED ALIAS for {canonical_name}] {description}".strip()
+            record = _AliasRecord(
+                mcp=target_mcp,
+                canonical=canonical_name,
+                alias=alias_name,
+                desc=alias_desc,
+                kwargs=dict(kwargs_copy),
+                fn=registered_fn,
+                materialized=False,
+            )
+            self._alias_records.append(record)
+
+            if expose_now:
+                target_mcp.tool(name=alias_name, description=alias_desc, **record.kwargs)(registered_fn)
+                record.materialized = True
+
+        return registered_fn
+
+    def materialize_aliases(self, target_mcp: FastMCP) -> None:
+        """在開啟相容模式時，將該 FastMCP 實例尚未註冊的別名補齊至工具表。"""
+        for rec in self._alias_records:
+            if rec.mcp is target_mcp and not rec.materialized:
+                rec.mcp.tool(name=rec.alias, description=rec.desc, **rec.kwargs)(rec.fn)
+                rec.materialized = True
+
+    def is_alias(self, name: str) -> bool:
+        """判斷名稱是否為已登錄的舊版別名。"""
+        return name in self._aliases
+
+    def resolve_canonical(self, name: str) -> str:
+        """將別名或規範名稱解析為規範名稱。"""
+        return self._aliases.get(name, name)
+
+    def get_aliases(self, canonical_name: str) -> list[str]:
+        """回傳指定規範工具的別名清單複本。"""
+        return list(self._canonical_to_aliases.get(canonical_name, []))
+
+    def snapshot_tools(self) -> dict[str, Callable[..., Any]]:
+        """彙整 ToolCatalog 與未經 register_tool 的 @mcp.tool 註冊函式快照。"""
+        merged: dict[str, Callable[..., Any]] = {}
+        servers: list[FastMCP] = [self._base_mcp]
+        current_server = self._current_mcp_getter()
+        if current_server is not None and current_server is not self._base_mcp:
+            servers.append(current_server)
+        for server in servers:
+            provider = getattr(server, "_local_provider", None)
+            components = getattr(provider, "_components", None)
+            if isinstance(components, dict):
+                for key, comp in components.items():
+                    if isinstance(key, str) and key.startswith("tool:"):
+                        t_name = getattr(comp, "name", None)
+                        fn = getattr(comp, "fn", None)
+                        if t_name and callable(fn):
+                            merged[t_name] = fn
+        merged.update(self._tools)
+        return merged
+
+
+class _CanonicalAliasesProxy(Mapping[str, list[str]]):
+    """對 canonical -> aliases 映射提供唯讀代理視圖，防止外部就地修改內部清單。"""
+
+    def __init__(self, data: dict[str, list[str]]) -> None:
+        self._data = data
+
+    def __getitem__(self, key: str) -> list[str]:
+        return list(self._data[key])
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._data)
+
+    def __len__(self) -> int:
+        return len(self._data)
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._data
+
+    def __repr__(self) -> str:
+        return f"CanonicalAliasesProxy({len(self._data)} canonical tools)"
+
+
+class _ToolRegistryProxy(MutableMapping[str, Callable[..., Any]]):
+    """向後相容的 TOOL_REGISTRY 代理視圖，同步呈現 ToolCatalog 與 @mcp.tool 工具。"""
+
+    def __init__(self, catalog: ToolCatalog) -> None:
+        self._catalog = catalog
+
+    def __getitem__(self, key: str) -> Callable[..., Any]:
+        return self._catalog.snapshot_tools()[key]
+
+    def __setitem__(self, key: str, value: Callable[..., Any]) -> None:
+        self._catalog._tools[key] = value
+
+    def __delitem__(self, key: str) -> None:
+        if key not in self._catalog._tools:
+            raise KeyError(key)
+        del self._catalog._tools[key]
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._catalog.snapshot_tools())
+
+    def __len__(self) -> int:
+        return len(self._catalog.snapshot_tools())
+
+    def __contains__(self, key: object) -> bool:
+        return key in self._catalog.snapshot_tools()
+
+    def copy(self) -> dict[str, Callable[..., Any]]:
+        return self._catalog.snapshot_tools()
+
+    def __repr__(self) -> str:
+        return f"ToolRegistryProxy({len(self)} tools)"
+
+
+class AliasRoutingMiddleware(Middleware):
+    """協議層別名處理中介軟體：依開關過濾清單，並透明路由別名呼叫至規範工具。"""
+
+    def __init__(self, catalog: ToolCatalog, target_mcp: FastMCP) -> None:
+        super().__init__()
+        self._catalog = catalog
+        self._mcp = target_mcp
+
+    async def on_list_tools(self, context: Any, call_next: Any) -> Sequence[Any]:
+        """當暴露開關開啟時動態補齊別名；關閉時於回傳清單剔除所有舊版別名。"""
+        if should_expose_aliases():
+            self._catalog.materialize_aliases(self._mcp)
+            return await call_next(context)
+
+        tools = await call_next(context)
+        return [
+            t for t in tools
+            if not (
+                self._catalog.is_alias(getattr(t, "name", ""))
+                or (
+                    getattr(t, "description", None)
+                    and str(t.description).startswith("[DEPRECATED ALIAS for")
+                )
+            )
+        ]
+
+    async def on_call_tool(self, context: Any, call_next: Any) -> Any:
+        """將舊版別名的工具呼叫透明重導向至規範工具名稱。"""
+        name = getattr(getattr(context, "message", None), "name", None)
+        if name:
+            canonical = self._catalog.resolve_canonical(name)
+            if canonical != name:
+                new_msg = context.message.model_copy(update={"name": canonical})
+                context = context.copy(message=new_msg)
+        return await call_next(context)
+
+
+tool_catalog = ToolCatalog(mcp, lambda: globals().get("mcp"))
+
+# 向後相容的唯讀 / 代理查詢視圖
+ALIAS_REGISTRY: Mapping[str, str] = MappingProxyType(tool_catalog._aliases)
+CANONICAL_TO_ALIASES: Mapping[str, list[str]] = _CanonicalAliasesProxy(
+    tool_catalog._canonical_to_aliases
+)
+TOOL_REGISTRY: MutableMapping[str, Callable[..., Any]] = _ToolRegistryProxy(tool_catalog)
+
+
 def get_canonical_name(name: str) -> str:
     """將任意工具名稱（別名或規範名稱）解析為規範名稱。"""
-    return ALIAS_REGISTRY.get(name, name)
+    return tool_catalog.resolve_canonical(name)
 
 
 def get_tool_function(name: str) -> Callable[..., Any] | None:
@@ -227,157 +467,80 @@ def get_tool_function(name: str) -> Callable[..., Any] | None:
 
 def get_aliases(canonical_name: str) -> list[str]:
     """獲取指定規範工具的所有已註冊別名清單。"""
-    return list(CANONICAL_TO_ALIASES.get(canonical_name, []))
+    return tool_catalog.get_aliases(canonical_name)
 
 
-# 攔截 mcp.tool 裝飾器，確保直接使用 @mcp.tool 註冊的所有規範工具亦完整寫入 TOOL_REGISTRY
-_orig_mcp_tool = mcp.tool
-
-
-def _registering_mcp_tool(*args: Any, **kwargs: Any) -> Any:
-    if len(args) == 1 and callable(args[0]) and not kwargs:
-        fn = args[0]
-        TOOL_REGISTRY[fn.__name__] = fn
-        return _orig_mcp_tool(fn)
-
-    explicit_name = kwargs.get("name") or (
-        args[0] if args and isinstance(args[0], str) else None
-    )
-    inner_decorator = _orig_mcp_tool(*args, **kwargs)
-
-    def _decorator(fn: Callable[..., Any]) -> Any:
-        tool_name = explicit_name or getattr(fn, "__name__", "")
-        if tool_name:
-            TOOL_REGISTRY[tool_name] = fn
-        return inner_decorator(fn)
-
-    return _decorator
-
-
-mcp.tool = _registering_mcp_tool
-
-
-def aliased_tool(
-    name_or_mcp: str | FastMCP | None = None,
+def register_tool(
+    name_or_mcp: str | FastMCP | Callable[..., Any] | None = None,
     alias_or_name: str | Sequence[str] | None = None,
     description_or_aliases: str | Sequence[str] | None = None,
     description: str | None = None,
     alias: str | Sequence[str] | None = None,
     name: str | None = None,
+    *,
+    wrap_envelope: bool = False,
     **kwargs: Any,
-) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+) -> Any:
+    """統一的 MCP 工具註冊裝飾器（整合規範工具、別名映射與信封包裝）。
+
+    支援：
+    - ``@register_tool`` 或 ``@register_tool(name=..., wrap_envelope=True)``
+    - ``@register_tool(name=..., alias=..., description=...)``
+    - ``@register_tool(mcp, canonical_name, aliases, description=...)``
+    - ``@register_tool("canonical_name", "alias_name")``
     """
-    雙軌工具註冊裝飾器：
-    - 支援 aliased_tool(name=..., alias=..., description=...)
-    - 支援 aliased_tool(mcp, canonical_name, aliases, description=...)
-    - 支援 aliased_tool("canonical_name", "alias_name")
-    
-    核心規則：
-    1. 永遠向 FastMCP 註冊 canonical_name。
-    2. 僅在 should_expose_aliases() 為 True 時，向 FastMCP 註冊帶有 [DEPRECATED ALIAS for ...] 的別名工具。
-    3. 維護內部別名查表 (ALIAS_REGISTRY)，確保任何內部或運行時調用能透明解析至 canonical 實作。
-    """
+    if (
+        callable(name_or_mcp)
+        and not isinstance(name_or_mcp, FastMCP)
+        and alias_or_name is None
+        and description_or_aliases is None
+        and description is None
+        and alias is None
+        and name is None
+        and not kwargs
+    ):
+        fn = name_or_mcp
+        return register_tool(wrap_envelope=wrap_envelope)(fn)
+
+    explicit_mcp = kwargs.pop("mcp", None)
+    explicit_aliases = kwargs.pop("aliases", None)
+    explicit_desc = kwargs.pop("desc", None)
+
     if isinstance(name_or_mcp, FastMCP):
-        target_mcp = name_or_mcp
+        target_mcp: FastMCP = name_or_mcp
         canon_name = name or (alias_or_name if isinstance(alias_or_name, str) else None)
-        raw_aliases = alias or description_or_aliases or kwargs.pop("aliases", None)
-        desc = description or kwargs.pop("desc", None)
+        raw_aliases = alias or explicit_aliases or description_or_aliases
+        desc = description or explicit_desc
     else:
-        target_mcp = kwargs.pop("mcp", None) or mcp
+        target_mcp = explicit_mcp or mcp
         canon_name = name or (name_or_mcp if isinstance(name_or_mcp, str) else None)
-        raw_aliases = alias or alias_or_name or kwargs.pop("aliases", None)
-        desc = description or (description_or_aliases if isinstance(description_or_aliases, str) else None)
+        raw_aliases = alias or explicit_aliases or alias_or_name
+        desc = description or explicit_desc or (
+            description_or_aliases if isinstance(description_or_aliases, str) else None
+        )
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         canonical_name = canon_name or fn.__name__
-        effective_desc = desc or fn.__doc__ or ""
-
-        # 1. 永遠註冊規範主要名稱至 FastMCP
-        target_mcp.tool(name=canonical_name, description=effective_desc, **kwargs)(fn)
-        TOOL_REGISTRY[canonical_name] = fn
-
-        # 2. 處理別名清單並維護內部字典
-        aliases = [raw_aliases] if isinstance(raw_aliases, str) else (raw_aliases or [])
-        for a in aliases:
-            if a and a != canonical_name:
-                ALIAS_REGISTRY[a] = canonical_name
-                alias_list = CANONICAL_TO_ALIASES.setdefault(canonical_name, [])
-                if a not in alias_list:
-                    alias_list.append(a)
-                TOOL_REGISTRY[a] = fn
-
-                alias_desc = f"[DEPRECATED ALIAS for {canonical_name}] {effective_desc}".strip()
-                record = {
-                    "mcp": target_mcp,
-                    "canonical": canonical_name,
-                    "alias": a,
-                    "desc": alias_desc,
-                    "kwargs": kwargs,
-                    "fn": fn,
-                    "registered": False,
-                }
-                _RECORDED_ALIASES.append(record)
-
-                # 僅在 EXPOSE_ALIASES 為 True 時註冊至 FastMCP
-                if should_expose_aliases():
-                    target_mcp.tool(name=a, description=alias_desc, **kwargs)(fn)
-                    record["registered"] = True
-
-        return fn
+        effective_desc = desc if desc is not None else (fn.__doc__ or "")
+        aliases = [raw_aliases] if isinstance(raw_aliases, str) else list(raw_aliases or [])
+        return tool_catalog.register(
+            target_mcp,
+            fn,
+            canonical_name=canonical_name,
+            aliases=aliases,
+            description=effective_desc,
+            wrap_envelope=wrap_envelope,
+            tool_kwargs=kwargs,
+        )
 
     return decorator
 
 
-# 攔截 FastMCP 的 list_tools, call_tool, get_tool 以達到透明去別名與執行時相容
-_orig_list_tools = mcp.list_tools
-_orig_call_tool = mcp.call_tool
-_orig_get_tool = mcp.get_tool
+# 向後相容別名：既有工具與測試仍可匯入 @aliased_tool
+aliased_tool = register_tool
 
-
-async def _wrapped_list_tools(*args: Any, **kwargs: Any) -> list[Any]:
-    if should_expose_aliases():
-        for rec in _RECORDED_ALIASES:
-            if not rec["registered"]:
-                rec["mcp"].tool(name=rec["alias"], description=rec["desc"], **rec["kwargs"])(rec["fn"])
-                rec["registered"] = True
-        return await _orig_list_tools(*args, **kwargs)
-    else:
-        tools = await _orig_list_tools(*args, **kwargs)
-        return [
-            t for t in tools
-            if not (
-                t.name in ALIAS_REGISTRY or
-                (t.description and t.description.startswith("[DEPRECATED ALIAS for"))
-            )
-        ]
-
-
-async def _wrapped_call_tool(name: str, arguments: dict[str, Any] | None = None, **kwargs: Any) -> Any:
-    # 支援內部或運行時透過別名調用：若 FastMCP 當前未暴露該別名，自動解析為 canonical 原語
-    tools = await _orig_list_tools()
-    tool_names = {t.name for t in tools}
-    target_name = name
-    if target_name not in tool_names and target_name in ALIAS_REGISTRY:
-        target_name = ALIAS_REGISTRY[target_name]
-    return await _orig_call_tool(target_name, arguments, **kwargs)
-
-
-async def _wrapped_get_tool(name: str, *args: Any, **kwargs: Any) -> Any:
-    if should_expose_aliases():
-        for rec in _RECORDED_ALIASES:
-            if not rec["registered"]:
-                rec["mcp"].tool(name=rec["alias"], description=rec["desc"], **rec["kwargs"])(rec["fn"])
-                rec["registered"] = True
-        return await _orig_get_tool(name, *args, **kwargs)
-    t = await _orig_get_tool(name, *args, **kwargs)
-    if t is None and name in ALIAS_REGISTRY:
-        return await _orig_get_tool(ALIAS_REGISTRY[name], *args, **kwargs)
-    return t
-
-
-mcp.list_tools = _wrapped_list_tools
-mcp.call_tool = _wrapped_call_tool
-mcp.get_tool = _wrapped_get_tool
+# 掛載協議層別名路由中介軟體（須先於 WorkspaceVisibilityMiddleware，確保別名展開與過濾順序正確）
+mcp.add_middleware(AliasRoutingMiddleware(tool_catalog, mcp))
 
 # 方案 D：掛載 per-session 工具可見性 middleware (協議層 on_list_tools)。
 # 依各 session 透過 ans_session_set_workspace 宣告的 product 偏好收斂其工具可見集，

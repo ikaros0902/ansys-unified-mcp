@@ -327,10 +327,12 @@ class NamedPipeServer:
                             "error": {"code": -32700, "message": f"Parse error: {err}"},
                         }
 
-                    resp_bytes, _ = encode_jsonrpc_message(response_dict, self.threshold_bytes)
+                    resp_bytes, created_shm = encode_jsonrpc_message(response_dict, self.threshold_bytes)
                     try:
                         conn.send_bytes(resp_bytes)
                     except Exception as e:
+                        for shm_name in created_shm:
+                            cleanup_shm(shm_name)
                         logger.debug("Connection write error: %s", e)
                         break
             finally:
@@ -393,7 +395,7 @@ class NamedPipeClient:
             "id": msg_id,
         }
 
-        req_bytes, _ = encode_jsonrpc_message(req)
+        req_bytes, created_shm = encode_jsonrpc_message(req)
 
         start_time = time.time()
         conn = None
@@ -406,12 +408,16 @@ class NamedPipeClient:
                 time.sleep(0.05)
 
         if conn is None:
+            for shm_name in created_shm:
+                cleanup_shm(shm_name)
             raise ConnectionError(
                 f"Failed to connect to worker domain '{self.domain}' on {self.address}"
             )
 
+        sent = False
         try:
             conn.send_bytes(req_bytes)
+            sent = True
             # Wait with poll timeout
             remaining = max(0.1, call_timeout - (time.time() - start_time))
             if not conn.poll(remaining):
@@ -430,6 +436,9 @@ class NamedPipeClient:
 
             return resp.get("result")
         finally:
+            if not sent:
+                for shm_name in created_shm:
+                    cleanup_shm(shm_name)
             try:
                 conn.close()
             except Exception:
