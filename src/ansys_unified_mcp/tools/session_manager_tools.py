@@ -26,11 +26,16 @@ import importlib.metadata
 import importlib
 import os
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, cast
 
 import anyio
 
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope, _VISIBILITY_STATE_KEY
+from ansys_unified_mcp.schemas import (
+    CaptureScreenshotInput,
+    SessionLifecycleInput,
+    validate_flat_pydantic,
+)
 from ansys_unified_mcp.connection.session_manager import session_manager
 
 
@@ -115,6 +120,7 @@ def ans_session_diagnose(product: str) -> dict:
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+@validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_connect(product: str, options: dict[str, Any] | None = None) -> dict:
     """連線至既有的 ANSYS 實例（跨產品統一入口）。
 
@@ -134,6 +140,7 @@ def ans_session_connect(product: str, options: dict[str, Any] | None = None) -> 
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
+@validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_launch(product: str, options: dict[str, Any] | None = None) -> dict:
     """啟動新的 ANSYS 實例（跨產品統一入口）。
 
@@ -149,6 +156,7 @@ def ans_session_launch(product: str, options: dict[str, Any] | None = None) -> d
 
 
 @mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+@validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_status(product: str, options: dict[str, Any] | None = None) -> dict:
     """查詢指定產品目前的連線狀態（跨產品統一入口）。
 
@@ -161,6 +169,7 @@ def ans_session_status(product: str, options: dict[str, Any] | None = None) -> d
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
+@validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_disconnect(product: str, options: dict[str, Any] | None = None) -> dict:
     """中斷指定產品的連線（跨產品統一入口）。
 
@@ -260,6 +269,7 @@ async def ans_session_set_workspace(products: list[str] | None = None) -> dict:
 
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
+@validate_flat_pydantic(CaptureScreenshotInput)
 async def ans_capture_screenshot(
     product: str = "mechanical",
     file_path: str = "",
@@ -289,7 +299,7 @@ async def ans_capture_screenshot(
         from ansys_unified_mcp.products.mechanical.tools import mechanical_screenshot
 
         return _envelope(
-            await anyio.to_thread.run_sync(
+            await anyio.to_thread.run_sync(  # type: ignore[attr-defined]
                 partial(
                     mechanical_screenshot,
                     file_path=file_path or "mechanical_screenshot.png",
@@ -313,10 +323,10 @@ async def ans_capture_screenshot(
         target_path = file_path or str(resolve_screenshot_path("", "geometry_screenshot.png"))
         res = await geometry_screenshot(
             file_path=target_path,
-            image_format=opts.get("image_format"),
+            image_format=cast(Any, opts.get("image_format")),
             fit=bool(opts.get("fit", True)),
             view=view,
-            bodies=opts.get("bodies"),
+            bodies=cast(Any, opts.get("bodies")),
             return_image=return_image,
         )
         if hasattr(res, "structured_content") and isinstance(res.structured_content, dict):
@@ -343,7 +353,7 @@ async def ans_capture_screenshot(
         from ansys_unified_mcp.products.dpf.tools import dpf_screenshot
 
         return _envelope(
-            await anyio.to_thread.run_sync(
+            await anyio.to_thread.run_sync(  # type: ignore[attr-defined]
                 partial(
                     dpf_screenshot,
                     rst_path=str(rst_path),
@@ -362,7 +372,7 @@ async def ans_capture_screenshot(
         from ansys_unified_mcp.products.dyna.tools import dyna_screenshot
 
         return _envelope(
-            await anyio.to_thread.run_sync(
+            await anyio.to_thread.run_sync(  # type: ignore[attr-defined]
                 partial(
                     dyna_screenshot,
                     d3plot_path=str(d3plot_path),

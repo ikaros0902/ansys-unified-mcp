@@ -160,12 +160,15 @@ def rebuild_ansys_docs_index() -> dict:
         "openWorldHint": False,
     }
 )
-def ans_get_knowledge_dictionary(product: str = "", topic: str = "") -> dict:
+def ans_get_knowledge_dictionary(
+    product: str = "", topic: str = "", max_chars: int = 8000
+) -> dict:
     """Read curated ANSYS knowledge dictionary pages and topics.
 
     Args:
         product: Optional product identifier, such as "cfx", "mechanical", or "optislang".
         topic: Optional topic heading or keyword within the product dictionary.
+        max_chars: Maximum characters to return for text fields (default: 8000).
     """
     kd_root = REPO_ROOT / "docs" / "knowledge_dictionary"
     if not kd_root.is_dir():
@@ -247,12 +250,18 @@ def ans_get_knowledge_dictionary(product: str = "", topic: str = "") -> dict:
             if line.startswith("## "):
                 break
             overview_lines.append(line)
+        overview_text = "\n".join(overview_lines).strip()
+        overview_truncated = False
+        if max_chars > 0 and len(overview_text) > max_chars:
+            overview_text = overview_text[:max_chars]
+            overview_truncated = True
         return _envelope(
             {
                 "ok": True,
                 "product": target_md.stem,
                 "file": target_md.name,
-                "overview": "\n".join(overview_lines).strip(),
+                "overview": overview_text,
+                "truncated": overview_truncated,
                 "topics_count": len(headings),
                 "topics": headings,
                 "hint": "Pass topic='<topic_name>' to fetch full text of that specific topic section.",
@@ -279,12 +288,18 @@ def ans_get_knowledge_dictionary(product: str = "", topic: str = "") -> dict:
                 break
 
     if matched_section:
+        text = matched_section.strip()
+        truncated = False
+        if max_chars > 0 and len(text) > max_chars:
+            text = text[:max_chars]
+            truncated = True
         return _envelope(
             {
                 "ok": True,
                 "product": target_md.stem,
                 "topic_query": topic,
-                "matched_text": matched_section.strip(),
+                "matched_text": text,
+                "truncated": truncated,
             }
         )
 

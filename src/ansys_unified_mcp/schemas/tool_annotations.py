@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import functools
 import inspect
-from typing import Any, Callable, Dict, Optional, Type, TypeVar
+from typing import Any, Callable, Dict, Optional, Type, TypeVar, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ansys_unified_mcp.schemas.common_envelope import create_error_envelope
@@ -122,7 +122,7 @@ def _ensure_extra_forbid(schema_cls: Type[BaseModel]) -> Type[BaseModel]:
     return type(
         schema_cls.__name__,
         (schema_cls,),
-        {"model_config": ConfigDict(**cloned_config)},
+        {"model_config": ConfigDict(**cast(Any, cloned_config))},
     )
 
 
@@ -200,7 +200,7 @@ def validate_flat_pydantic(schema_cls: Type[BaseModel]) -> Callable[[F], F]:
                 call_kwargs, err_env = _prepare_call_kwargs(args, kwargs)
                 if err_env is not None:
                     return err_env
-                return fn(**call_kwargs)
+                return fn(**cast(Dict[str, Any], call_kwargs))
 
             sync_wrapper.__pydantic_schema__ = strict_schema  # type: ignore
             return sync_wrapper  # type: ignore

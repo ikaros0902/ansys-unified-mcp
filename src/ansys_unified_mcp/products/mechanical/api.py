@@ -21,9 +21,11 @@ from typing import Optional
 
 from ansys_unified_mcp.products.mechanical.facade import (
     _UNPATCHED_IS_CONNECTED,
+    MechanicalScriptResult,
     _esc,
     controller,
 )
+from ansys_unified_mcp.shared import structured_envelope
 
 
 # ---------------------------------------------------------------------------
@@ -44,14 +46,21 @@ def _to_bool_ok(val) -> bool:
 def _normalize_dict_envelope(data: dict) -> dict:
     """標準化字典信封：
     1. 若缺 'ok'，且字典內含 'error'，則預設 ok: False；其餘預設 ok: True。
-    2. 強制將 'ok' 其型別轉為嚴格的 bool。
+    2. 強制將 'ok'、'verified'、'partial_failure' 轉為嚴格 bool。
     """
     res = dict(data)
+    partial_failure = _to_bool_ok(res["partial_failure"]) if "partial_failure" in res else False
     if "ok" not in res:
-        res["ok"] = False if "error" in res else True
+        ok = False if "error" in res else True
     else:
-        res["ok"] = _to_bool_ok(res["ok"])
-    return res
+        ok = _to_bool_ok(res["ok"])
+    verified = _to_bool_ok(res["verified"]) if "verified" in res else bool(ok)
+    return structured_envelope(
+        ok,
+        verified=verified,
+        partial_failure=partial_failure,
+        **{k: v for k, v in res.items() if k not in {"ok", "verified", "partial_failure"}},
+    )
 
 
 def _is_error_output(text: str) -> bool:
@@ -71,16 +80,21 @@ def _is_error_output(text: str) -> bool:
 def _wrap_raw_output(result: str, default_ok: bool = True) -> dict:
     """安全構造原始腳本輸出的返回信封，偵測例外。"""
     if not result or not result.strip():
-        return {
-            "ok": False,
-            "error": "Script execution returned empty output",
-            "raw_output": result,
-        }
+        return structured_envelope(
+            False,
+            verified=False,
+            partial_failure=False,
+            error="Script execution returned empty output",
+            raw_output=result,
+        )
     is_err = _is_error_output(result)
-    payload = {
-        "ok": False if is_err else default_ok,
-        "raw_output": result,
-    }
+    ok_val = False if is_err else bool(default_ok)
+    payload = structured_envelope(
+        ok_val,
+        verified=ok_val,
+        partial_failure=False,
+        raw_output=result,
+    )
     if is_err:
         payload["error"] = result.strip()
     return payload
@@ -101,22 +115,26 @@ def _parse_mechanical_output(result: str, default_error: str = "Script execution
 
     if not isinstance(result, str):
         if isinstance(result, list):
-            return {"ok": True, "data": result}
+            return structured_envelope(True, verified=True, partial_failure=False, data=result)
         if result is None:
-            return {
-                "ok": False,
-                "error": f"{default_error}: input is None",
-                "raw_output": "",
-            }
+            return structured_envelope(
+                False,
+                verified=False,
+                partial_failure=False,
+                error=f"{default_error}: input is None",
+                raw_output="",
+            )
         result = str(result)
 
     # 1. 致命錯誤與例外前置檢查 (Global Pre-validation)
     if not result or not result.strip():
-        return {
-            "ok": False,
-            "error": f"{default_error}: empty output",
-            "raw_output": result,
-        }
+        return structured_envelope(
+            False,
+            verified=False,
+            partial_failure=False,
+            error=f"{default_error}: empty output",
+            raw_output=result,
+        )
 
     fatal_keywords = [
         "script error:", "traceback", "exception:", "syntaxerror:",
@@ -126,11 +144,13 @@ def _parse_mechanical_output(result: str, default_error: str = "Script execution
     ]
     lower = result.lower()
     if _is_error_output(result) or any(kw in lower for kw in fatal_keywords):
-        return {
-            "ok": False,
-            "error": f"{default_error}: {result[:200]}",
-            "raw_output": result,
-        }
+        return structured_envelope(
+            False,
+            verified=False,
+            partial_failure=False,
+            error=f"{default_error}: {result[:200]}",
+            raw_output=result,
+        )
 
     # 2. 全篇整段嘗試解析為 JSON
     try:
@@ -138,7 +158,7 @@ def _parse_mechanical_output(result: str, default_error: str = "Script execution
         if isinstance(data, dict):
             return _normalize_dict_envelope(data)
         elif isinstance(data, list):
-            return {"ok": True, "data": data}
+            return structured_envelope(True, verified=True, partial_failure=False, data=data)
     except Exception:
         pass
 
@@ -154,11 +174,13 @@ def _parse_mechanical_output(result: str, default_error: str = "Script execution
                 pass
 
     # 4. 若皆無法解析為 JSON，依 M1 防線規範回傳 ok: False
-    return {
-        "ok": False,
-        "error": f"{default_error}: {result[:200]}",
-        "raw_output": result,
-    }
+    return structured_envelope(
+        False,
+        verified=False,
+        partial_failure=False,
+        error=f"{default_error}: {result[:200]}",
+        raw_output=result,
+    )
 
 
 # 向後相容別名：供舊版測試與模組導入
@@ -180,18 +202,29 @@ def _check_connection() -> dict | None:
     except Exception:
         pass
     if not connected:
-        return {
-            "ok": False,
-            "error": "Not connected to Mechanical. Use launch_mechanical or connect_to_mechanical first.",
-        }
+        return structured_envelope(
+            False,
+            verified=False,
+            partial_failure=False,
+            error="Not connected to Mechanical. Use launch_mechanical or connect_to_mechanical first.",
+        )
     return None
 
 
 def _run(script: str, timeout: Optional[float] = None) -> str:
-    """執行 Mechanical 腳本並回傳原始字串。"""
+    """執行 Mechanical 腳本並檢核 MechanicalScriptResult.status，回傳原始字串。"""
     if timeout is not None:
-        return controller.run_script(script, timeout=timeout)
-    return controller.run_script(script)
+        raw = controller.run_script(script, timeout=timeout)
+    else:
+        raw = controller.run_script(script)
+    status = getattr(raw, "status", None)
+    if status is not None and status != "success":
+        text = "" if raw is None else str(raw)
+        stripped = text.lstrip()
+        if not _is_error_output(text) or stripped.startswith("{"):
+            msg = text.strip() or f"Mechanical script status={status}"
+            return MechanicalScriptResult(f"Script error: [{status}] {msg}", status)
+    return raw
 
 
 # ---------------------------------------------------------------------------

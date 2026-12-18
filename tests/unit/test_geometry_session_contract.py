@@ -1565,3 +1565,172 @@ def test_geometry_sync_calls_and_spaceclaim_run_script_offload_off_event_loop(mo
 
     assert [tag for tag, _ in seen_threads] == ["primitive", "simplification", "spaceclaim_headless"]
     assert all(tid != event_thread for _, tid in seen_threads)
+
+
+def test_shared_structured_envelope_and_partial_failure_contract():
+    """structured_envelope / as_envelope support verified & partial_failure=True keeping ok=True."""
+    from ansys_unified_mcp.shared import as_envelope, error_envelope, structured_envelope
+
+    partial = structured_envelope(False, partial_failure=True, failed_items=["c1"], warnings=["partial"])
+    assert partial["ok"] is True
+    assert partial["verified"] is True
+    assert partial["partial_failure"] is True
+    assert partial["failed_items"] == ["c1"]
+    assert partial["warnings"] == ["partial"]
+
+    err = error_envelope("failed")
+    assert err["ok"] is False
+    assert err["verified"] is False
+    assert err["partial_failure"] is False
+
+    norm_partial = as_envelope({"partial_failure": True, "failed_items": ["item1"], "warnings": ["warn"]})
+    assert norm_partial["ok"] is True
+    assert norm_partial["partial_failure"] is True
+
+
+def test_geometry_primitives_volume_verification_and_export_exact_path(tmp_path, monkeypatch):
+    """create_block/create_cylinder/create_enclosure verify body.volume > 0; geometry_export moves to caller path."""
+    import json
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.geometry import batch_executor, dispatch_primitives
+
+    vol_state = {"val": 0.0}
+
+    def fake_extrude_sketch(name, sketch, distance):
+        return SimpleNamespace(name=name, id=name, volume=vol_state["val"])
+
+    def fake_export_to_step(dir_path):
+        p = tmp_path / "sdk_generated" / "DefaultDesign.stp"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("ISO-10303-21;STEP;", encoding="utf-8")
+        return str(p)
+
+    target_body = SimpleNamespace(
+        name="Chip",
+        id="b1",
+        volume=1e-6,
+        bounding_box=SimpleNamespace(
+            min_corner=SimpleNamespace(x=SimpleNamespace(m_as=lambda u: 0.0), y=SimpleNamespace(m_as=lambda u: 0.0), z=SimpleNamespace(m_as=lambda u: 0.0)),
+            max_corner=SimpleNamespace(x=SimpleNamespace(m_as=lambda u: 0.01), y=SimpleNamespace(m_as=lambda u: 0.01), z=SimpleNamespace(m_as=lambda u: 0.01)),
+        ),
+    )
+    fake_design = SimpleNamespace(
+        name="Design",
+        bodies=[target_body],
+        get_all_bodies=lambda: [target_body],
+        extrude_sketch=fake_extrude_sketch,
+        export_to_step=fake_export_to_step,
+    )
+
+    monkeypatch.setattr(dispatch_primitives, "_geom_get_design", lambda: fake_design)
+    monkeypatch.setattr(call_dispatch, "_geom_get_design", lambda: fake_design, raising=False)
+    monkeypatch.setattr(
+        dispatch_primitives,
+        "_make_box_from_bbox",
+        lambda d, name, mn, mx: SimpleNamespace(
+            name=name,
+            volume=vol_state["val"],
+            subtract=lambda other, keep_other=False: None,
+        ),
+    )
+    registry.put("geometry", "waveb1-prim", SimpleNamespace())
+    try:
+        # 1. Zero volume fails verification
+        vol_state["val"] = 0.0
+        bad_blk = json.loads(asyncio.run(call_dispatch.call_tool("geometry_create_block", {"name": "ZeroBlk"}))[0].text)
+        assert bad_blk["ok"] is False
+        assert bad_blk["verified"] is False
+
+        bad_enc = json.loads(asyncio.run(call_dispatch.call_tool("geometry_create_enclosure", {"target_body_name": "Chip"}))[0].text)
+        assert bad_enc["ok"] is False
+        assert bad_enc["verified"] is False
+
+        # 2. Positive volume succeeds verification
+        vol_state["val"] = 2.5e-5
+        ok_cyl = json.loads(asyncio.run(call_dispatch.call_tool("geometry_create_cylinder", {"name": "Cyl1", "radius": 0.01, "height": 0.02}))[0].text)
+        assert ok_cyl["ok"] is True
+        assert ok_cyl["verified"] is True
+        assert ok_cyl["volume_m3"] == pytest.approx(2.5e-5)
+
+        ok_enc = json.loads(asyncio.run(call_dispatch.call_tool("geometry_create_enclosure", {"target_body_name": "Chip", "enclosure_name": "Fluid"}))[0].text)
+        assert ok_enc["ok"] is True
+        assert ok_enc["verified"] is True
+
+        # 3. Export moves SDK output to exact caller-specified path
+        monkeypatch.setattr(dispatch_primitives.security_middleware, "guard_path", lambda p, access_type="write": p)
+        exact_out = tmp_path / "custom_out" / "my_part.step"
+        ok_exp = json.loads(asyncio.run(call_dispatch.call_tool("geometry_export", {"file_path": str(exact_out), "format": "step"}))[0].text)
+        assert ok_exp["ok"] is True
+        assert ok_exp["verified"] is True
+        assert exact_out.is_file()
+
+        # 4. Export fails when SDK does not produce the file
+        fake_design.export_to_step = lambda d: None
+        missing_out = tmp_path / "custom_out" / "missing.step"
+        bad_exp = json.loads(asyncio.run(call_dispatch.call_tool("geometry_export", {"file_path": str(missing_out), "format": "step"}))[0].text)
+        assert bad_exp["ok"] is False
+        assert bad_exp["verified"] is False
+
+        # 5. batch_executor reads structured envelopes & propagates partial_failure / failure
+        async def fake_sub_call(op_name, params):
+            from mcp.types import TextContent
+            if op_name == "op_partial":
+                return [TextContent(type="text", text=json.dumps({"ok": True, "verified": True, "partial_failure": True, "failed_items": ["b1"], "warnings": ["w"]}))]
+            if op_name == "op_fail":
+                return [TextContent(type="text", text=json.dumps({"ok": False, "verified": False, "error": "geom failed"}))]
+            return [TextContent(type="text", text=json.dumps({"ok": True, "verified": True, "partial_failure": False}))]
+
+        monkeypatch.setattr(call_dispatch, "call_tool", fake_sub_call)
+        batch_res = asyncio.run(
+            batch_executor.execute_batch(
+                [{"operation": "op_partial", "args": {}}, {"operation": "op_ok", "args": {}}],
+                stop_on_error=True,
+            )
+        )
+        assert batch_res["ok"] is True
+        assert batch_res["partial_failure"] is True
+        assert batch_res["failed_items"] == [{"step": 1, "operation": "op_partial", "detail": "b1"}]
+
+        batch_fail = asyncio.run(
+            batch_executor.execute_batch(
+                [{"operation": "op_fail", "args": {}}, {"operation": "op_ok", "args": {}}],
+                stop_on_error=True,
+            )
+        )
+        assert batch_fail["ok"] is False
+        assert batch_fail["verified"] is False
+        assert batch_fail["failed"] == 1
+    finally:
+        registry.drop("geometry", "waveb1-prim")
+
+
+def test_geometry_simplification_sets_partial_failure_flag():
+    """midsurface, defeature, and imprint_contacts report partial_failure=True when failed/incomplete > 0."""
+    import json
+
+    def fake_run_script_file(file_path, script_args=None):
+        name = str(file_path)
+        if "midsurface" in name:
+            return ({"ok": "yes", "selected_count": "2", "success": "1", "skipped": "0", "failed": "1", "incomplete": "0", "metrics": json.dumps([{"name": "B2", "status": "FAIL", "reason": "thick"}])}, None)
+        if "imprint" in name:
+            return ({"ok": "yes", "failed": "0", "incomplete": "1", "imprint_warning": "partial imprint"}, None)
+        return ({"ok": "yes", "failed": "1", "incomplete": "0"}, None)
+
+    modeler = SimpleNamespace(run_script_file=fake_run_script_file)
+    registry.put("geometry", "waveb1-simp", modeler)
+    try:
+        mid = json.loads(asyncio.run(call_dispatch.call_tool("geometry_midsurface", {}))[0].text)
+        assert mid["ok"] is True
+        assert mid["partial_failure"] is True
+        assert mid["failed_items"]
+
+        imp = json.loads(asyncio.run(call_dispatch.call_tool("geometry_imprint_contacts", {}))[0].text)
+        assert imp["ok"] is True
+        assert imp["partial_failure"] is True
+        assert imp["warnings"]
+
+        df = json.loads(asyncio.run(call_dispatch.call_tool("geometry_defeature_features", {}))[0].text)
+        assert df["ok"] is True
+        assert df["partial_failure"] is True
+    finally:
+        registry.drop("geometry", "waveb1-simp")

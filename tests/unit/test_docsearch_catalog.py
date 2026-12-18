@@ -305,3 +305,30 @@ def test_mcp_search_forwards_optional_filters(monkeypatch):
                                 category="api_reference", sdk_version="0.30.0")
     assert calls[0][1] == {"doc": None, "top_k": 5, "scope": "api", "product": "fluent",
                            "release": "v251", "category": "api_reference", "sdk_version": "0.30.0"}
+
+
+def test_ans_get_knowledge_dictionary_max_chars_truncation(tmp_path, monkeypatch):
+    from ansys_unified_mcp.tools import docs_tools
+
+    kd_dir = tmp_path / "docs" / "knowledge_dictionary"
+    kd_dir.mkdir(parents=True)
+    long_body = "Stress intensity and von Mises evaluation details. " * 20
+    (kd_dir / "mechanical.md").write_text(
+        f"# Mechanical\n\nOverview text.\n\n## Core\n\n### Stress Analysis\n{long_body}\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(docs_tools, "REPO_ROOT", tmp_path)
+
+    truncated = docs_tools.ans_get_knowledge_dictionary(
+        product="mechanical", topic="Stress Analysis", max_chars=200
+    )
+    assert truncated["ok"] is True
+    assert truncated["truncated"] is True
+    assert len(truncated["matched_text"]) <= 200
+
+    untruncated = docs_tools.ans_get_knowledge_dictionary(
+        product="mechanical", topic="Stress Analysis", max_chars=8000
+    )
+    assert untruncated["ok"] is True
+    assert untruncated["truncated"] is False
+    assert len(untruncated["matched_text"]) > 200

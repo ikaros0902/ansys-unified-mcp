@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
 import os
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
+from ansys_unified_mcp.schemas import FluentSetBoundaryInput, validate_flat_pydantic
 from ansys_unified_mcp.products.fluent import call_dispatch as sim_impl
 from typing import Any, List, Dict
 import functools
@@ -96,6 +97,7 @@ async def fluent_set_solver(viscous_model: str = None, energy: bool = None, tran
     return "\n".join([c.text for c in res])
 
 @tool_fluent(name='fluent_set_boundary')
+@validate_flat_pydantic(FluentSetBoundaryInput)
 async def fluent_set_boundary(zone: str, bc_type: str, params: dict = None) -> dict:
     """Set boundary conditions for a Fluent zone.
 

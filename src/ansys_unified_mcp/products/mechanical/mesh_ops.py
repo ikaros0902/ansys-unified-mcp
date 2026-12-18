@@ -6,7 +6,10 @@ and explicit dynamics CFL timestep tuning.
 
 from __future__ import annotations
 import json
+import math
 from typing import Any, Dict, Optional
+
+from ansys_unified_mcp.shared import structured_envelope
 
 def _check_conn():
     from ansys_unified_mcp.products.mechanical import api
@@ -40,12 +43,27 @@ def set_mesh_element_size(element_size_mm: float) -> dict:
     )
     result = _run(script)
     if not result or not result.strip():
-        return {"ok": False, "error": "Script execution returned empty output", "raw_output": result}
+        return structured_envelope(
+            False,
+            verified=False,
+            error="Script execution returned empty output",
+            raw_output=result,
+        )
     if _is_err(result):
-        return {"ok": False, "error": f"Script execution failed: {result[:200]}", "raw_output": result}
+        return structured_envelope(
+            False,
+            verified=False,
+            error=f"Script execution failed: {result[:200]}",
+            raw_output=result,
+        )
     if "element size set" not in result.lower():
-        return {"ok": False, "error": f"Unexpected script output: {result[:200]}", "raw_output": result}
-    return {"ok": True, "message": result}
+        return structured_envelope(
+            False,
+            verified=False,
+            error=f"Unexpected script output: {result[:200]}",
+            raw_output=result,
+        )
+    return structured_envelope(True, verified=True, message=result)
 
 def generate_mesh() -> dict:
     """Generate mesh. Visible live in Mechanical GUI."""
@@ -57,12 +75,27 @@ def generate_mesh() -> dict:
         'print("Mesh generated successfully.")\n'
     )
     if not result or not result.strip():
-        return {"ok": False, "error": "Mesh generation failed: empty output", "raw_output": result}
+        return structured_envelope(
+            False,
+            verified=False,
+            error="Mesh generation failed: empty output",
+            raw_output=result,
+        )
     if _is_err(result):
-        return {"ok": False, "error": f"Mesh generation failed: {result[:200]}", "raw_output": result}
+        return structured_envelope(
+            False,
+            verified=False,
+            error=f"Mesh generation failed: {result[:200]}",
+            raw_output=result,
+        )
     if "mesh generated successfully" not in result.lower():
-        return {"ok": False, "error": f"Mesh generation failed: {result[:200]}", "raw_output": result}
-    return {"ok": True, "message": result}
+        return structured_envelope(
+            False,
+            verified=False,
+            error=f"Mesh generation failed: {result[:200]}",
+            raw_output=result,
+        )
+    return structured_envelope(True, verified=True, message=result)
 
 def get_mesh_statistics() -> dict:
     """Get mesh node and element counts."""
@@ -80,13 +113,18 @@ def get_mesh_statistics() -> dict:
     )
     try:
         data = json.loads(result)
-        return {"ok": True, "mesh_statistics": data}
+        has_counts = (
+            isinstance(data, dict)
+            and isinstance(data.get("nodes"), int)
+            and isinstance(data.get("elements"), int)
+        )
+        return structured_envelope(True, verified=has_counts, mesh_statistics=data)
     except Exception:
         from ansys_unified_mcp.products.mechanical.api import _parse_mechanical_output
         return _parse_mechanical_output(result)
 
 def tune_cfl_mesh(target_timestep: float = 1e-7, max_iterations: int = 3) -> dict:
-    """Analyze mesh characteristics and tune element size for explicit dynamics CFL stability.
+    """Analyze mesh characteristics and compute target element size for explicit dynamics CFL stability.
     Args:
         target_timestep: Minimum acceptable timestep in seconds (default 1e-7 s).
         max_iterations: Maximum tuning attempts (default 3).
@@ -94,12 +132,26 @@ def tune_cfl_mesh(target_timestep: float = 1e-7, max_iterations: int = 3) -> dic
     err = _check_conn()
     if err:
         return err
+    if (
+        not isinstance(target_timestep, (int, float))
+        or isinstance(target_timestep, bool)
+        or not math.isfinite(target_timestep)
+        or target_timestep <= 0
+    ):
+        return structured_envelope(
+            False,
+            verified=False,
+            error=f"Invalid target_timestep: {target_timestep}. Must be a finite positive number.",
+        )
+
+    c_sound = 5000.0
+    est_size_mm = (c_sound * float(target_timestep)) * 1000.0
 
     script = f"""
 import json
 import math
 
-target_dt = {target_timestep}
+target_dt = {float(target_timestep)}
 model = ExtAPI.DataModel.Project.Model
 mesh = model.Mesh
 
@@ -112,21 +164,63 @@ c_sound = 5000.0
 # Minimum characteristic length required: L_min = c * dt
 req_length_mm = (c_sound * target_dt) * 1000.0
 
-# Adjust Defeaturing tolerance or Element size if too small
 mesh_control_info = {{
     "nodes": nodes_count,
     "elements": elements_count,
     "target_timestep_sec": target_dt,
+    "target_element_size_mm": req_length_mm,
     "min_required_element_size_mm": req_length_mm,
-    "mesh_status": "Mesh verified for explicit timestep criteria"
+    "estimate_only": True,
+    "assumed_wave_speed_m_s": c_sound,
+    "mesh_status": "Estimate only: analytical CFL target element size computed; mesh unmodified and unverified"
 }}
 
 result = {{
     "ok": True,
+    "verified": False,
+    "estimate_only": True,
+    "target_element_size_mm": req_length_mm,
     "cfl_diagnostic": mesh_control_info
 }}
 print(json.dumps(result))
 """
     raw = _run(script)
     from ansys_unified_mcp.products.mechanical.api import _parse_mechanical_output
-    return _parse_mechanical_output(raw)
+    parsed = _parse_mechanical_output(raw)
+    if not parsed.get("ok"):
+        return structured_envelope(
+            False,
+            verified=False,
+            partial_failure=False,
+            **{k: v for k, v in parsed.items() if k not in {"ok", "verified", "partial_failure"}},
+        )
+
+    cfl = dict(parsed.get("cfl_diagnostic") or {})
+    cfl.setdefault("target_timestep_sec", float(target_timestep))
+    cfl.setdefault("target_element_size_mm", est_size_mm)
+    cfl.setdefault("min_required_element_size_mm", cfl["target_element_size_mm"])
+    cfl["estimate_only"] = True
+    cfl.setdefault("assumed_wave_speed_m_s", c_sound)
+    status_str = str(cfl.get("mesh_status", ""))
+    if not status_str or "verified" in status_str.lower():
+        cfl["mesh_status"] = "Estimate only: analytical CFL target element size computed; mesh unmodified and unverified"
+
+    warnings = list(parsed.get("warnings") or [])
+    note = "CFL sizing is an analytical estimate only (c=5000 m/s); mesh was not modified or quality-verified."
+    if note not in warnings:
+        warnings.append(note)
+
+    extra = {
+        k: v for k, v in parsed.items()
+        if k not in {"ok", "verified", "partial_failure", "warnings", "cfl_diagnostic", "estimate_only", "target_element_size_mm"}
+    }
+    return structured_envelope(
+        True,
+        verified=False,
+        partial_failure=False,
+        warnings=warnings,
+        estimate_only=True,
+        target_element_size_mm=cfl["target_element_size_mm"],
+        cfl_diagnostic=cfl,
+        **extra,
+    )

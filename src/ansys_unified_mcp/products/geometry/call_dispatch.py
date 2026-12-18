@@ -31,6 +31,7 @@ from ansys_unified_mcp.products.geometry.session_state import (
     launch_lock,
     resolve_endpoint_key,
 )
+from ansys_unified_mcp.shared import as_envelope, structured_envelope
 
 from ._geom_shared import (
     _SIMPLIFIED_PROTECT,
@@ -219,11 +220,15 @@ __all__ = [
 ]
 
 
-async def _run_geom_long(fn: Callable[[Callable[[str], None]], str], timeout_s: float,
-                         notify: Callable[[str], None] | None = None, label: str = "geometry 工作") -> str:
+async def _run_geom_long(fn: Callable[[Callable[[str], None]], Any], timeout_s: float,
+                         notify: Callable[[str], None] | None = None, label: str = "geometry 工作") -> dict[str, Any]:
     """於工作執行緒執行同步的長時間 geometry 工作，避免阻塞 event loop，並提供逾時與進度。"""
     if not _GEOM_LONG_LOCK.acquire(blocking=False):
-        return "錯誤：另一個長時間 geometry 工作仍在執行（可能是先前逾時、正在收尾者），請稍候再試"
+        return structured_envelope(
+            ok=False,
+            verified=False,
+            error="另一個長時間 geometry 工作仍在執行（可能是先前逾時、正在收尾者），請稍候再試",
+        )
     t0 = time.monotonic()
     cancelled = threading.Event()
 
@@ -270,21 +275,34 @@ async def _run_geom_long(fn: Callable[[Callable[[str], None]], str], timeout_s: 
         cancelled.set()
         fut.add_done_callback(lambda f: f.cancelled() or not f.exception()
                               or logger.warning(f"{label}（逾時後背景收尾）: {f.exception()}"))
-        return (f"錯誤：{label}逾時（>{timeout_s + _GEOM_LONG_GRACE_S:.0f}s），背景工作仍在執行，當前階段及幾何狀態未知；"
+        return structured_envelope(
+            ok=False,
+            verified=False,
+            error=(
+                f"{label}逾時（>{timeout_s + _GEOM_LONG_GRACE_S:.0f}s），背景工作仍在執行，當前階段及幾何狀態未知；"
                 f"已要求工作於下一個階段邊界中止；來源與替代幾何狀態尚未確認，詳見背景收尾日誌。"
-                f"完成前其他長時間工作會被拒絕")
+                f"完成前其他長時間工作會被拒絕"
+            ),
+        )
     result = fut.result()
+    elapsed_s = round(time.monotonic() - t0, 1)
+    if isinstance(result, dict):
+        return {**result, "elapsed_s": elapsed_s}
     try:
         structured = json.loads(result)
     except (TypeError, ValueError):
         structured = None
     if isinstance(structured, dict):
-        structured["elapsed_s"] = round(time.monotonic() - t0, 1)
-        return json.dumps(structured, ensure_ascii=False)
-    return f"{result}\n（耗時 {time.monotonic() - t0:.1f}s）"
+        structured["elapsed_s"] = elapsed_s
+        return structured
+    env = as_envelope(result)
+    env["elapsed_s"] = elapsed_s
+    if "output" in env:
+        env["output"] = f"{env['output']}\n（耗時 {elapsed_s:.1f}s）"
+    return env
 
 
-async def _handle_geometry_launch(arguments: dict[str, Any]) -> str:
+async def _handle_geometry_launch(arguments: dict[str, Any]) -> dict[str, Any]:
     """Connect or auto-scan SpaceClaim/Discovery Modeler via PyAnsys Geometry."""
     from ansys.geometry.core import Modeler
 
@@ -351,9 +369,22 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> str:
             except Exception:
                 await anyio.to_thread.run_sync(cleanup_late_modeler, modeler)
                 raise
-            return f"已連線 SpaceClaim ({host}:{port})"
+            return structured_envelope(
+                ok=True,
+                verified=True,
+                host=host,
+                port=int(port),
+                key=key,
+                output=f"已連線 SpaceClaim ({host}:{port})",
+            )
         except Exception as e:
-            return f"❌ 連線 SpaceClaim ({host}:{port}) 失敗: {e}"
+            return structured_envelope(
+                ok=False,
+                verified=False,
+                host=host,
+                port=int(port),
+                error=f"連線 SpaceClaim ({host}:{port}) 失敗: {e}",
+            )
 
     scan_ports = [50051, 50052, 50053, 50054, 50055]
     for scan_port in scan_ports:
@@ -361,10 +392,21 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> str:
         if registry.record("geometry", key) is not None:
             record, reason = registry.acquire_live("geometry", key)
             if record is None:
-                return json.dumps({"ok": False, "error": f"Geometry session unavailable: {reason}"})
+                return structured_envelope(
+                    ok=False,
+                    verified=False,
+                    error=f"Geometry session unavailable: {reason}",
+                )
             try:
                 registry.set_current("geometry", key)
-                return f"已連線 SpaceClaim ({host}:{scan_port})"
+                return structured_envelope(
+                    ok=True,
+                    verified=True,
+                    host=host,
+                    port=scan_port,
+                    key=key,
+                    output=f"已連線 SpaceClaim ({host}:{scan_port})",
+                )
             finally:
                 record.lock.release()
         if not await anyio.to_thread.run_sync(_tcp_ping, host, scan_port):
@@ -378,36 +420,63 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> str:
                 await anyio.to_thread.run_sync(cleanup_late_modeler, modeler)
                 raise
             logger.info(f"Connected to SpaceClaim on port {scan_port}")
-            return f"已連線 SpaceClaim ({host}:{scan_port})"
+            return structured_envelope(
+                ok=True,
+                verified=True,
+                host=host,
+                port=scan_port,
+                key=key,
+                output=f"已連線 SpaceClaim ({host}:{scan_port})",
+            )
         except Exception as e:
             logger.warning(f"Port {scan_port} failed: {e}")
             if _launch_handoff.get()[0]:
-                return f"❌ 連線 SpaceClaim ({host}:{scan_port}) 逾時；連線工作仍在執行。"
+                return structured_envelope(
+                    ok=False,
+                    verified=False,
+                    host=host,
+                    port=scan_port,
+                    error=f"連線 SpaceClaim ({host}:{scan_port}) 逾時；連線工作仍在執行。",
+                )
             continue
 
     hint_root = os.environ.get("AWP_ROOT251") or r"<ANSYS_ROOT>\v251"
     dll_hint_path = os.path.join(hint_root, "Addins", "ApiServer", "Presentation.ApiServerAddIn.dll")
-    return (
-        "❌ 未偵測到 SpaceClaim 服務（已掃描 50051-50055）。\n\n"
-        "請在 SpaceClaim Script Editor 執行啟動腳本：\n"
-        "  import System.Reflection, System\n"
-        "  asm = System.Reflection.Assembly.LoadFrom(\n"
-        f"    r'{dll_hint_path}')\n"
-        "  addon = System.Activator.CreateInstance(asm.GetType('Presentation.ApiServerAddIn.ApiServerAddIn'))\n"
-        "  addon.Initialize(); addon.Connect()\n"
+    return structured_envelope(
+        ok=False,
+        verified=False,
+        error=(
+            "未偵測到 SpaceClaim 服務（已掃描 50051-50055）。\n\n"
+            "請在 SpaceClaim Script Editor 執行啟動腳本：\n"
+            "  import System.Reflection, System\n"
+            "  asm = System.Reflection.Assembly.LoadFrom(\n"
+            f"    r'{dll_hint_path}')\n"
+            "  addon = System.Activator.CreateInstance(asm.GetType('Presentation.ApiServerAddIn.ApiServerAddIn'))\n"
+            "  addon.Initialize(); addon.Connect()\n"
+        ),
     )
+
+
+def _as_text_content(payload: Any) -> list[TextContent]:
+    if isinstance(payload, dict):
+        return [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
+    return [TextContent(type="text", text=str(payload))]
 
 
 async def _call_tool_impl(name: str, arguments: dict[str, Any],
                           progress: Callable[[str], None] | None = None) -> list[TextContent]:
     """Plain dispatcher invoked directly by the thin tools/ wrappers (Geometry only)."""
-    result = ""
+    result: Any = structured_envelope(ok=False, verified=False, error=f"未知工具: {name}")
     try:
         if name == "geometry_launch":
             result = await _handle_geometry_launch(arguments)
         elif name.startswith("geometry_"):
             if active_record.get() is None:
-                result = "Geometry 未連線，請先執行 geometry_launch"
+                result = structured_envelope(
+                    ok=False,
+                    verified=False,
+                    error="Geometry 未連線，請先執行 geometry_launch",
+                )
             else:
                 handled = await anyio.to_thread.run_sync(
                     _handle_primitive_tool, name, arguments, _active_key.get()
@@ -417,12 +486,12 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
                 if handled is not None:
                     result = handled
         else:
-            result = f"未知工具: {name}"
+            result = structured_envelope(ok=False, verified=False, error=f"未知工具: {name}")
     except Exception as exc:
         logger.exception(f"Tool [{name}] failed")
-        result = json.dumps({"ok": False, "error": f"錯誤 [{name}]: {exc}"}, ensure_ascii=False)
+        result = structured_envelope(ok=False, verified=False, error=f"錯誤 [{name}]: {exc}")
 
-    return [TextContent(type="text", text=result)]
+    return _as_text_content(result)
 
 
 async def call_tool(name: str, arguments: dict[str, Any],
@@ -432,11 +501,11 @@ async def call_tool(name: str, arguments: dict[str, Any],
         from ansys_unified_mcp.products.geometry import controller
 
         status_key = arguments.get("key") if isinstance(arguments, dict) else None
-        return [TextContent(type="text", text=json.dumps(controller.status(key=status_key), ensure_ascii=False))]
+        return _as_text_content(controller.status(key=status_key))
 
     if name == "geometry_launch":
         if not launch_lock.acquire(blocking=False):
-            return [TextContent(type="text", text=json.dumps({"ok": False, "error": "Geometry connection is busy."}))]
+            return _as_text_content(structured_envelope(ok=False, verified=False, error="Geometry connection is busy."))
         handoff = [False]
         handoff_token = _launch_handoff.set(handoff)
         try:
@@ -446,18 +515,27 @@ async def call_tool(name: str, arguments: dict[str, Any],
                     key = resolve_endpoint_key(arguments.get("host", "localhost"), port,
                                                arguments.get("transport_mode", "insecure"))
                 except (TypeError, ValueError, OverflowError) as exc:
-                    return [TextContent(type="text", text=json.dumps({"ok": False, "error": str(exc)}))]
+                    return _as_text_content(structured_envelope(ok=False, verified=False, error=str(exc)))
                 if registry.record("geometry", key) is not None:
                     record, reason = registry.acquire_live("geometry", key)
                     if record is None:
-                        return [TextContent(type="text", text=json.dumps({"ok": False, "error": f"Geometry session unavailable: {reason}"}))]
+                        return _as_text_content(structured_envelope(ok=False, verified=False, error=f"Geometry session unavailable: {reason}"))
                     try:
                         registry.set_current("geometry", key)
-                        return [TextContent(type="text", text=f"已連線 SpaceClaim ({arguments.get('host', 'localhost')}:{port})")]
+                        return _as_text_content(
+                            structured_envelope(
+                                ok=True,
+                                verified=True,
+                                host=arguments.get("host", "localhost"),
+                                port=int(port),
+                                key=key,
+                                output=f"已連線 SpaceClaim ({arguments.get('host', 'localhost')}:{port})",
+                            )
+                        )
                     finally:
                         record.lock.release()
             result = await _call_tool_impl(name, arguments, progress)
-            return [TextContent(type="text", text=result)] if isinstance(result, str) else result
+            return _as_text_content(result) if isinstance(result, (str, dict)) else result
         finally:
             _launch_handoff.reset(handoff_token)
             if not handoff[0]:
@@ -466,23 +544,18 @@ async def call_tool(name: str, arguments: dict[str, Any],
     if name == "geometry_import_file" and isinstance(arguments, dict):
         raw_path = arguments.get("file_path", "")
         if not raw_path or not str(raw_path).strip():
-            return [TextContent(type="text", text=json.dumps({"ok": False, "error": "file_path 不得為空。"}, ensure_ascii=False))]
+            return _as_text_content(structured_envelope(ok=False, verified=False, error="file_path 不得為空。"))
         try:
             security_middleware.guard_path(os.path.abspath(raw_path), access_type="read")
         except SecurityGatePermissionError as exc:
-            return [
-                TextContent(
-                    type="text",
-                    text=json.dumps(security_middleware.format_security_error(exc), ensure_ascii=False),
-                )
-            ]
+            return _as_text_content(security_middleware.format_security_error(exc))
 
     key = registry.current_key("geometry")
     if key is None:
-        return [TextContent(type="text", text=json.dumps({"ok": False, "error": "Geometry 未連線，請先執行 geometry_launch"}, ensure_ascii=False))]
+        return _as_text_content(structured_envelope(ok=False, verified=False, error="Geometry 未連線，請先執行 geometry_launch"))
     record, reason = registry.acquire_live("geometry", key)
     if record is None:
-        return [TextContent(type="text", text=json.dumps({"ok": False, "error": f"Geometry session unavailable: {reason}"}))]
+        return _as_text_content(structured_envelope(ok=False, verified=False, error=f"Geometry session unavailable: {reason}"))
     handoff = [False]
     record_token = active_record.set(record)
     key_token = _active_key.set(key)

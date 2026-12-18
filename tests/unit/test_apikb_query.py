@@ -94,3 +94,33 @@ def test_existing_kb_rebuilds_when_a_snapshot_is_added(tmp_path, monkeypatch):
         assert conn.execute("SELECT count(*) FROM symbols WHERE product='mapdl'").fetchone()[0] == 1
     finally:
         conn.close()
+
+
+def test_search_short_prefix_synonym_and_kind_filters():
+    short_hits = search("Id", product="mechanical", top_k=5)
+    assert len(short_hits) > 0
+    assert any(h["name"].lower().startswith("id") for h in short_hits)
+
+    yplus_hits = search("y+", top_k=5)
+    assert len(yplus_hits) > 0
+
+    class_hits = search("Analysis", product="mechanical", kind="class", top_k=5)
+    assert len(class_hits) > 0
+    assert all(h["kind"] == "class" for h in class_hits)
+
+    prop_hits = search("Solution", product="mechanical", kind="property", top_k=5)
+    assert len(prop_hits) > 0
+    assert all(h["kind"] == "property" for h in prop_hits)
+
+
+def test_get_compact_and_path_ambiguity_default():
+    compact = get("Analysis", product="mechanical", include_docs=False)
+    assert compact is not None
+    assert "summary" in compact
+    assert "doc" not in compact
+    assert "doc" not in compact["members"][0]
+
+    ambig = path("Analysis", "EquivalentStress")
+    assert isinstance(ambig, dict)
+    assert ambig["ambiguous"] is True
+    assert len(ambig["from_candidates"]) > 1

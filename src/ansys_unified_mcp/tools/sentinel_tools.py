@@ -17,9 +17,11 @@ from ansys_unified_mcp.core.sentinel.daemon import get_sentinel_queue
 logger = logging.getLogger("ansys-unified-mcp.tools.sentinel")
 
 from ansys_unified_mcp.shared import mcp
+from ansys_unified_mcp.schemas import SubmitSimulationJobInput, validate_flat_pydantic
 
 
 @mcp.tool()
+@validate_flat_pydantic(SubmitSimulationJobInput)
 def submit_simulation_job(workflow_type: str, config: dict) -> dict:
     """立即建立作業沙盒並送入非同步執行隊列，500ms 內返回，防止 MCP 客戶端逾時。
 

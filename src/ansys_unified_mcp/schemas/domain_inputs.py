@@ -8,7 +8,7 @@ All comments and docstrings in this module strictly use ASCII English.
 
 from __future__ import annotations
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -549,5 +549,192 @@ class MotorCADEfficiencyInput(BaseModel):
         default=15.0,
         gt=0.0,
         description="Target electromagnetic output torque in Nm.",
+    )
+
+
+# -----------------------------------------------------------------------------
+# Tool-Specific Raw-Dict Validation Schemas
+# -----------------------------------------------------------------------------
+
+class FluentSetBoundaryInput(BaseModel):
+    """Input parameters for fluent_set_boundary."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    zone: str = Field(
+        ...,
+        description="Target boundary zone name.",
+    )
+    bc_type: str = Field(
+        ...,
+        description="Boundary condition type.",
+    )
+    params: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Dictionary of boundary condition parameters.",
+    )
+
+
+class GeometrySimplifyHeatsinkInput(BaseModel):
+    """Input parameters for geometry_simplify_heatsink."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: str = Field(..., description="Primary heatsink body name.")
+    result_name: Optional[str] = Field(default=None, description="Simplified body name.")
+    density: Optional[float] = Field(default=None, description="Material density in kg/m^3.")
+    material: str = Field(default="aluminum", description="Default material key.")
+    keep_source: bool = Field(default=True, description="Keep original heatsink bodies.")
+    named_selection: str = Field(default="hs_bottom", description="Named selection for bottom mating face.")
+    name_density_suffix: bool = Field(default=True, description="Append equivalent density suffix.")
+    hole_min_dia_mm: float = Field(default=2.5, ge=0.0, description="Minimum mounting hole throat diameter in mm.")
+    extra_sources: Optional[List[str]] = Field(default=None, description="Additional body names or glob patterns.")
+    body_densities: Optional[Dict[str, Any]] = Field(default=None, description="Per-body density map.")
+    all_instances: bool = Field(default=False, description="Process all component instances.")
+    contact_body: Optional[str] = Field(default=None, description="Contact base body name or glob pattern.")
+    fin_box: str = Field(default="largest", description="Fin bounding mode ('largest' or 'all').")
+    hole_select: str = Field(default="screw", description="Hole filter mode ('screw', 'outer', or 'all').")
+    timeout_s: float = Field(default=600.0, gt=0.0, description="Overall timeout in seconds.")
+    diagnose_only: bool = Field(default=False, description="Detect geometry and holes without building solids.")
+
+
+class GeometryExecuteBatchInput(BaseModel):
+    """Input parameters for geometry_execute_batch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    operations: List[Dict[str, Any]] = Field(
+        ...,
+        description="List of geometry operation dictionaries.",
+    )
+    stop_on_error: bool = Field(
+        default=False,
+        description="Stop immediately on first failed step.",
+    )
+
+
+class MechanicalAssignMaterialsFromBOMInput(BaseModel):
+    """Input parameters for mechanical_assign_materials_from_bom."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    bom_items: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="List of BOM dictionaries with body_name, material_name, and optional density.",
+    )
+    csv_path: str = Field(
+        default="",
+        description="Absolute path to CSV file with BodyName and Material columns.",
+    )
+
+
+class OptislangSetupMopInput(BaseModel):
+    """Input parameters for optislang_setup_mop."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    input_parameters: List[Dict[str, Any]] = Field(
+        ...,
+        description="List of parameter dictionaries with name, min, max, and default.",
+    )
+    output_responses: List[str] = Field(
+        ...,
+        description="List of response names to evaluate.",
+    )
+    samples: int = Field(
+        default=100,
+        ge=1,
+        description="Number of DOE sample points.",
+    )
+    execute_now: bool = Field(
+        default=False,
+        description="Execute generated script immediately if connected.",
+    )
+
+
+class RandomVibrationWorkflowInput(BaseModel):
+    """Input parameters for workflow_run_random_vibration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    cad_path: str = Field(..., description="Path to CAD geometry file.")
+    psd_table: List[Tuple[float, float]] = Field(..., description="PSD table [(freq_Hz, G^2/Hz), ...].")
+    direction: str = Field(default="Z", description="Excitation direction ('X', 'Y', 'Z').")
+    num_modes: int = Field(default=50, ge=1, description="Number of modal modes to extract.")
+    damping_ratio: float = Field(default=0.02, ge=0.0, description="Structural damping ratio.")
+    sigma_levels: List[int] = Field(
+        default_factory=lambda: [1, 2, 3],
+        description="Statistical sigma response levels.",
+    )
+    material_yield_strength_mpa: float = Field(default=250.0, gt=0.0, description="Yield strength in MPa.")
+    effective_mass_ratio: Optional[Dict[str, float]] = Field(
+        default=None,
+        description="Cumulative effective modal mass ratio dictionary.",
+    )
+    cutoff_frequency_hz: Optional[float] = Field(default=None, gt=0.0, description="Modal cutoff frequency in Hz.")
+    youngs_modulus_pa: float = Field(default=2.0e11, gt=0.0, description="Young's modulus in Pa.")
+    density_kg_m3: float = Field(default=7850.0, gt=0.0, description="Material density in kg/m^3.")
+    tag: str = Field(default="random_vibration", description="Custom job tag.")
+
+
+class TrainSurrogateModelInput(BaseModel):
+    """Input parameters for workflow_train_surrogate_model."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_config: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Underlying coupled analysis configuration dictionary.",
+    )
+    design_parameters: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        description="Parametric design variable definitions.",
+    )
+    target_responses: Optional[List[str]] = Field(
+        default=None,
+        description="Target response variable names.",
+    )
+    num_samples: int = Field(default=50, ge=1, description="Number of DOE samples.")
+    sampling_method: str = Field(default="LHS", description="Sampling method ('LHS' or 'Sobol').")
+    cop_target: float = Field(default=0.80, ge=0.0, le=1.0, description="Target Coefficient of Prognosis.")
+    tag: str = Field(default="surrogate_mop", description="Custom job tag.")
+
+
+class SubmitSimulationJobInput(BaseModel):
+    """Input parameters for submit_simulation_job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    workflow_type: str = Field(..., description="Workflow type identifier.")
+    config: Dict[str, Any] = Field(..., description="Workflow configuration dictionary.")
+
+
+class SessionLifecycleInput(BaseModel):
+    """Input parameters for ans_session_{connect,launch,status,disconnect}."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    product: str = Field(..., description="Target ANSYS product name.")
+    options: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Product-specific native options dictionary.",
+    )
+
+
+class CaptureScreenshotInput(BaseModel):
+    """Input parameters for ans_capture_screenshot."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    product: str = Field(default="mechanical", description="Target product name.")
+    file_path: str = Field(default="", description="Output image file path.")
+    view: str = Field(default="iso", description="Camera view name.")
+    target_name: Optional[str] = Field(default=None, description="Mechanical tree target object name.")
+    width: int = Field(default=1920, ge=1, description="Image width in pixels.")
+    height: int = Field(default=1080, ge=1, description="Image height in pixels.")
+    return_image: bool = Field(default=True, description="Verify and report image readability.")
+    options: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="Product-specific additional options dictionary.",
     )
 

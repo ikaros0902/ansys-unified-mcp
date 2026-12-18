@@ -9,6 +9,7 @@ import anyio
 
 from ansys_unified_mcp.products.geometry.session_state import active_record
 from ansys_unified_mcp.products.geometry.spaceclaim_scripts import load_script
+from ansys_unified_mcp.shared import looks_like_error, structured_envelope
 
 from .dispatch_primitives import _cd_resolve
 from .simplify_heatsink import _geom_simplify_heatsink
@@ -65,6 +66,39 @@ def _parse_int(values: dict[str, Any], key: str, *, allow_negative: bool = False
     return int(raw) if valid else 0
 
 
+def _err_dict(msg: str, **extra: Any) -> dict[str, Any]:
+    return structured_envelope(ok=False, verified=False, error=msg, **extra)
+
+
+def _parse_json_list(raw: Any) -> list[Any]:
+    if isinstance(raw, list):
+        return list(raw)
+    if isinstance(raw, str) and raw.strip():
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, list):
+                return parsed
+        except (TypeError, ValueError):
+            pass
+    return []
+
+
+def _parse_json_or_lines(raw: Any) -> list[str]:
+    if isinstance(raw, list):
+        return [str(x) for x in raw if str(x).strip()]
+    if isinstance(raw, str) and raw.strip():
+        stripped = raw.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    return [str(x) for x in parsed if str(x).strip()]
+            except (TypeError, ValueError):
+                pass
+        return [line.strip() for line in stripped.splitlines() if line.strip()]
+    return []
+
+
 def _err_json(msg: str) -> str:
     return json.dumps({"ok": False, "error": msg}, ensure_ascii=False)
 
@@ -118,23 +152,23 @@ def _geom_suppress_hide(patterns, exclude=None, suppress=True, hide=True):
 
 def _geom_screenshot(file_path: str, image_format: str | None = None,
                      fit: bool = True, view: str = "current",
-                     bodies: list[str] | None = None) -> str:
+                     bodies: list[str] | None = None) -> dict[str, Any]:
     """送 IronPython 腳本到 SpaceClaim 伺服器端，將 3D 視窗出圖為影像檔。"""
     if active_record.get() is None:
-        return _err_json("Geometry 未連線，請先執行 geometry_launch")
+        return _err_dict("Geometry 未連線，請先執行 geometry_launch")
 
     out_path = os.path.abspath(file_path)
     ext = os.path.splitext(out_path)[1].lower().lstrip(".")
     if image_format:
         fmt = _SCREENSHOT_FORMATS.get(image_format.lower())
         if fmt is None:
-            return _err_json(f"不支援的影像格式 '{image_format}'，可用: {sorted(_SCREENSHOT_FORMATS)}")
+            return _err_dict(f"不支援的影像格式 '{image_format}'，可用: {sorted(_SCREENSHOT_FORMATS)}")
         if ext and _SCREENSHOT_FORMATS.get(ext) != fmt:
-            return _err_json(f"image_format='{image_format}' 與副檔名 '.{ext}' 不一致")
+            return _err_dict(f"image_format='{image_format}' 與副檔名 '.{ext}' 不一致")
     elif ext:
         fmt = _SCREENSHOT_FORMATS.get(ext)
         if fmt is None:
-            return _err_json(f"無法由副檔名 '.{ext}' 推斷影像格式，可用: {sorted(_SCREENSHOT_FORMATS)}")
+            return _err_dict(f"無法由副檔名 '.{ext}' 推斷影像格式，可用: {sorted(_SCREENSHOT_FORMATS)}")
     else:
         fmt = "png"
     if not ext:
@@ -142,14 +176,14 @@ def _geom_screenshot(file_path: str, image_format: str | None = None,
 
     view = (view or "current").lower()
     if view not in _SCREENSHOT_VIEWS:
-        return _err_json(f"不支援的視角 '{view}'，可用: {list(_SCREENSHOT_VIEWS)}")
+        return _err_dict(f"不支援的視角 '{view}'，可用: {list(_SCREENSHOT_VIEWS)}")
 
     out_dir = os.path.dirname(out_path)
     if out_dir and not os.path.isdir(out_dir):
         try:
             os.makedirs(out_dir, exist_ok=True)
         except Exception as e:
-            return _err_json(f"無法建立輸出目錄 '{out_dir}': {e}")
+            return _err_dict(f"無法建立輸出目錄 '{out_dir}': {e}")
 
     script_args = {
         "out_path_hex": out_path.encode("utf-8").hex(),
@@ -162,15 +196,16 @@ def _geom_screenshot(file_path: str, image_format: str | None = None,
         _SCREENSHOT_SCRIPT, script_args, "SpaceClaim 截圖腳本執行失敗"
     )
     if err is not None:
-        return _err_json(err)
+        return _err_dict(err)
 
     assert values is not None
     if str(values.get("ok", "")).lower() != "yes":
-        return _err_json(f"截圖失敗: {values.get('error', '未知錯誤')}（view={view}, fit={fit}）")
+        return _err_dict(f"截圖失敗: {values.get('error', '未知錯誤')}（view={view}, fit={fit}）")
 
     size = str(values.get("bytes", ""))
-    out = {
-        "ok": True,
+    warnings = [f"{k}: {values[k]}" for k in ("view_warn", "fit_warn", "isolate_warn", "restore_warn")
+                if values.get(k)]
+    extra: dict[str, Any] = {
         "file_path": out_path,
         "format": fmt,
         "bytes": int(size) if size.isdigit() else None,
@@ -180,28 +215,29 @@ def _geom_screenshot(file_path: str, image_format: str | None = None,
         "local_file_exists": os.path.isfile(out_path),
     }
     if bodies:
-        out["isolated_bodies"] = list(bodies)
-    warnings = [f"{k}: {values[k]}" for k in ("view_warn", "fit_warn", "isolate_warn", "restore_warn")
-                if values.get(k)]
-    if warnings:
-        out["warnings"] = warnings
-    return json.dumps(out, ensure_ascii=False)
+        extra["isolated_bodies"] = list(bodies)
+    return structured_envelope(
+        ok=True,
+        verified=True,
+        warnings=warnings if warnings else None,
+        **extra,
+    )
 
 
 def _geom_midsurface(max_thickness_mm: float = 6.0, main_surface_ratio: float = 0.7,
                      area_difference_ratio: float = 0.1, complex_area_diff: float = 0.05,
                      enable_sheet_metal_check: bool = True,
                      hide_source_bodies: bool = True,
-                     min_thickness_mm: float = 0.300) -> str:
+                     min_thickness_mm: float = 0.300) -> dict[str, Any]:
     """送 IronPython 腳本到 SpaceClaim 伺服器端，對目前「已選取」的 body 批次建立中曲面。"""
     if active_record.get() is None:
-        return _err_json("Geometry 未連線，請先執行 geometry_launch")
+        return _err_dict("Geometry 未連線，請先執行 geometry_launch")
     if max_thickness_mm is None or max_thickness_mm <= 0:
-        return _err_json("max_thickness_mm 必須大於 0")
+        return _err_dict("max_thickness_mm 必須大於 0")
     if min_thickness_mm is None or not 0.0 <= min_thickness_mm < float("inf"):
-        return _err_json("min_thickness_mm 必須為非負有限數值")
+        return _err_dict("min_thickness_mm 必須為非負有限數值")
     if min_thickness_mm > max_thickness_mm:
-        return _err_json("min_thickness_mm 不得大於 max_thickness_mm")
+        return _err_dict("min_thickness_mm 不得大於 max_thickness_mm")
 
     script_args = {
         "max_thickness_mm": str(max_thickness_mm),
@@ -216,30 +252,63 @@ def _geom_midsurface(max_thickness_mm: float = 6.0, main_surface_ratio: float = 
         _MIDSURFACE_SCRIPT, script_args, "SpaceClaim 中曲面腳本執行失敗"
     )
     if err is not None:
-        return _err_json(err)
+        return _err_dict(err)
 
     assert values is not None
     if str(values.get("ok", "")).lower() != "yes":
-        return _err_json(f"中曲面建立失敗: {values.get('error', '未知錯誤')}")
+        return _err_dict(f"中曲面建立失敗: {values.get('error', '未知錯誤')}")
 
-    out = {
-        "ok": True,
-        "selected_count": _parse_int(values, "selected_count"),
-        "success": _parse_int(values, "success"),
-        "skipped": _parse_int(values, "skipped"),
-        "failed": _parse_int(values, "failed"),
-        "incomplete": _parse_int(values, "incomplete"),
-        "api": values.get("api"),
-    }
+    selected_count = _parse_int(values, "selected_count")
+    success_count = _parse_int(values, "success")
+    skipped_count = _parse_int(values, "skipped")
+    failed_count = _parse_int(values, "failed")
+    incomplete_count = _parse_int(values, "incomplete")
     try:
         metrics = json.loads(values.get("metrics", "[]"))
     except (TypeError, ValueError):
         metrics = []
-    out["metrics"] = metrics if isinstance(metrics, list) else []
+    if not isinstance(metrics, list):
+        metrics = []
+
+    is_partial = failed_count > 0 or incomplete_count > 0
+    failed_items: list[Any] = []
+    warnings: list[str] = []
+    if is_partial:
+        for entry in metrics:
+            if isinstance(entry, dict) and entry.get("status") in ("FAIL", "INCOMPLETE"):
+                failed_items.append({
+                    "name": entry.get("name"),
+                    "status": entry.get("status"),
+                    "reason": entry.get("reason"),
+                    "error_stage": entry.get("error_stage"),
+                })
+        if not failed_items:
+            failed_items.append({"failed": failed_count, "incomplete": incomplete_count})
+        warnings.append(
+            f"Midsurface completed with partial issues: failed={failed_count}, incomplete={incomplete_count}"
+        )
+
+    extra: dict[str, Any] = {
+        "selected_count": selected_count,
+        "success": success_count,
+        "skipped": skipped_count,
+        "failed": failed_count,
+        "incomplete": incomplete_count,
+        "api": values.get("api"),
+        "metrics": metrics,
+    }
     details = values.get("details")
     if details:
-        out["details"] = details.split("\n")
-    return json.dumps(out, ensure_ascii=False)
+        extra["details"] = details.split("\n")
+
+    return structured_envelope(
+        ok=True,
+        verified=True,
+        partial_failure=is_partial,
+        failed_items=failed_items if is_partial else None,
+        warnings=warnings if is_partial else None,
+        **extra,
+    )
 
 
 def _geom_create_hole_groups(diameter_min_mm: float = 2.0, diameter_max_mm: float = 20.0,
@@ -251,12 +320,12 @@ def _geom_create_hole_groups(diameter_min_mm: float = 2.0, diameter_max_mm: floa
                              index_rm_start: int = 1, grp_name_not_go: str = "NOTGoConnections",
                              enable_distance_grouping: bool = False,
                              distance_level1_mm: float = 5.0,
-                             distance_level2_mm: float = 20.0) -> str:
+                             distance_level2_mm: float = 20.0) -> dict[str, Any]:
     """偵測圓孔並建立 named selection 群組，再對同軸、距離在門檻內的孔兩兩配對建立 RM 連接群組。"""
     if active_record.get() is None:
-        return _err_json("Geometry 未連線，請先執行 geometry_launch")
+        return _err_dict("Geometry 未連線，請先執行 geometry_launch")
     if mode not in (0, 1):
-        return _err_json("mode 僅支援 0 (僅圓孔邊) 或 1 (任意邊)")
+        return _err_dict("mode 僅支援 0 (僅圓孔邊) 或 1 (任意邊)")
 
     script_args = {
         "diameter_min_mm": str(diameter_min_mm),
@@ -281,14 +350,13 @@ def _geom_create_hole_groups(diameter_min_mm: float = 2.0, diameter_max_mm: floa
         _RM_GROUP_SCRIPT, script_args, "SpaceClaim 孔配對腳本執行失敗"
     )
     if err is not None:
-        return _err_json(err)
+        return _err_dict(err)
 
     assert values is not None
     if str(values.get("ok", "")).lower() != "yes":
-        return _err_json(f"孔配對群組建立失敗: {values.get('error', '未知錯誤')}")
+        return _err_dict(f"孔配對群組建立失敗: {values.get('error', '未知錯誤')}")
 
-    out = {
-        "ok": True,
+    extra: dict[str, Any] = {
         "selected_count": _parse_int(values, "selected_count", allow_negative=True),
         "holes_found": _parse_int(values, "holes_found", allow_negative=True),
         "holes_group_name": values.get("holes_group_name") or None,
@@ -302,12 +370,12 @@ def _geom_create_hole_groups(diameter_min_mm: float = 2.0, diameter_max_mm: floa
         "api": values.get("api"),
     }
     if enable_distance_grouping:
-        out["distance_grouping"] = {
+        extra["distance_grouping"] = {
             "near": _parse_int(values, "dist_near", allow_negative=True),
             "medium": _parse_int(values, "dist_medium", allow_negative=True),
             "far": _parse_int(values, "dist_far", allow_negative=True),
         }
-    return json.dumps(out, ensure_ascii=False)
+    return structured_envelope(ok=True, verified=True, **extra)
 
 
 def _geom_defeature_features(defeature_face_exe: bool = True, defeature_edge_exe: bool = True,
@@ -315,10 +383,10 @@ def _geom_defeature_features(defeature_face_exe: bool = True, defeature_edge_exe
                              r_min_circle: float = 0.0, r_max_circle: float = 3.5,
                              fs_grp_sizefilter: float = 1.5,
                              grp_dont_defeature: str = "Scr_UserInput_DONT_DEFEATURE_GRP",
-                             target_body_name: str = "") -> str:
+                             target_body_name: str = "") -> dict[str, Any]:
     """送 IronPython 腳本至 SpaceClaim 伺服器端：自動消除圓柱孔、小圓弧邊與倒角特徵。"""
     if active_record.get() is None:
-        return _err_json("Geometry 未連線，請先執行 geometry_launch")
+        return _err_dict("Geometry 未連線，請先執行 geometry_launch")
 
     script_args = {
         "defeature_face_exe": "1" if defeature_face_exe else "0",
@@ -335,18 +403,37 @@ def _geom_defeature_features(defeature_face_exe: bool = True, defeature_edge_exe
         _DEFEATURE_SCRIPT, script_args, "SpaceClaim 去特徵腳本執行失敗"
     )
     if err is not None:
-        return _err_json(err)
+        return _err_dict(err)
 
     assert values is not None
     if str(values.get("ok", "")).lower() != "yes":
-        return _err_json(f"去特徵失敗: {values.get('error', '未知錯誤')}")
+        return _err_dict(f"去特徵失敗: {values.get('error', '未知錯誤')}")
 
-    return json.dumps({
-        "ok": True,
-        "message": values.get("message", "Defeature completed"),
-        "elapsed_sec": values.get("elapsed_sec"),
-        "api": values.get("api"),
-    }, ensure_ascii=False)
+    failed_count = _parse_int(values, "failed")
+    incomplete_count = _parse_int(values, "incomplete")
+    failed_items = _parse_json_list(values.get("failed_items"))
+    warnings = _parse_json_or_lines(values.get("warnings"))
+    is_partial = failed_count > 0 or incomplete_count > 0 or bool(failed_items)
+    if is_partial:
+        if not failed_items:
+            failed_items.append({"failed": failed_count, "incomplete": incomplete_count})
+        if not warnings:
+            warnings.append(
+                f"Defeature completed with partial issues: failed={failed_count}, incomplete={incomplete_count}"
+            )
+
+    return structured_envelope(
+        ok=True,
+        verified=True,
+        partial_failure=is_partial,
+        failed_items=failed_items if is_partial else None,
+        warnings=warnings if (is_partial or warnings) else None,
+        failed=failed_count,
+        incomplete=incomplete_count,
+        message=values.get("message", "Defeature completed"),
+        elapsed_sec=values.get("elapsed_sec"),
+        api=values.get("api"),
+    )
 
 
 def _geom_create_bga_array(bga_diameter_mm: float = 0.65, bga_height_mm: float = 0.51,
@@ -354,10 +441,10 @@ def _geom_create_bga_array(bga_diameter_mm: float = 0.65, bga_height_mm: float =
                            high_pad_d_mm: float = 0.50, high_pad_h_mm: float = 0.02,
                            n_dir1: int = 10, n_dir2: int = 10,
                            pitch_dir1_mm: float = 1.0, pitch_dir2_mm: float = 1.0,
-                           array_type: int = 0, mating_face: str = "bottom") -> str:
+                           array_type: int = 0, mating_face: str = "bottom") -> dict[str, Any]:
     """送 IronPython 腳本至 SpaceClaim 伺服器端：自動建立 BGA 錫球與陣列幾何。"""
     if active_record.get() is None:
-        return _err_json("Geometry 未連線，請先執行 geometry_launch")
+        return _err_dict("Geometry 未連線，請先執行 geometry_launch")
 
     script_args = {
         "bga_diameter_mm": str(bga_diameter_mm),
@@ -377,26 +464,34 @@ def _geom_create_bga_array(bga_diameter_mm: float = 0.65, bga_height_mm: float =
         _BGA_ARRAY_SCRIPT, script_args, "SpaceClaim BGA 陣列腳本執行失敗"
     )
     if err is not None:
-        return _err_json(err)
+        return _err_dict(err)
 
     assert values is not None
     if str(values.get("ok", "")).lower() != "yes":
-        return _err_json(f"BGA 陣列建立失敗: {values.get('error', '未知錯誤')}")
+        return _err_dict(f"BGA 陣列建立失敗: {values.get('error', '未知錯誤')}")
 
-    return json.dumps({
-        "ok": True,
-        "total_balls": _parse_int(values, "total_balls", allow_negative=True),
-        "message": values.get("message"),
-        "elapsed_sec": values.get("elapsed_sec"),
-        "api": values.get("api"),
-    }, ensure_ascii=False)
+    total_balls = _parse_int(values, "total_balls", allow_negative=True)
+    if n_dir1 > 0 and n_dir2 > 0 and total_balls <= 0:
+        return _err_dict(
+            f"BGA 陣列建立未產生錫球 (total_balls={total_balls})",
+            total_balls=total_balls,
+        )
+
+    return structured_envelope(
+        ok=True,
+        verified=True,
+        total_balls=total_balls,
+        message=values.get("message"),
+        elapsed_sec=values.get("elapsed_sec"),
+        api=values.get("api"),
+    )
 
 
 def _geom_imprint_contacts(distance_range_mm: float = 0.51, imprint_curves: bool = True,
-                           imprint_distance_range_mm: float = 0.01) -> str:
+                           imprint_distance_range_mm: float = 0.01) -> dict[str, Any]:
     """送 IronPython 腳本至 SpaceClaim 伺服器端：自動執行面壓印與距離共拓撲 Named Selection。"""
     if active_record.get() is None:
-        return _err_json("Geometry 未連線，請先執行 geometry_launch")
+        return _err_dict("Geometry 未連線，請先執行 geometry_launch")
 
     script_args = {
         "distance_range_mm": str(distance_range_mm),
@@ -407,18 +502,46 @@ def _geom_imprint_contacts(distance_range_mm: float = 0.51, imprint_curves: bool
         _IMPRINT_CONTACTS_SCRIPT, script_args, "SpaceClaim 壓印與接觸腳本執行失敗"
     )
     if err is not None:
-        return _err_json(err)
+        return _err_dict(err)
 
     assert values is not None
     if str(values.get("ok", "")).lower() != "yes":
-        return _err_json(f"接觸壓印失敗: {values.get('error', '未知錯誤')}")
+        return _err_dict(f"接觸壓印失敗: {values.get('error', '未知錯誤')}")
 
-    return json.dumps({
-        "ok": True,
-        "message": values.get("message"),
-        "elapsed_sec": values.get("elapsed_sec"),
-        "api": values.get("api"),
-    }, ensure_ascii=False)
+    failed_count = _parse_int(values, "failed")
+    incomplete_count = _parse_int(values, "incomplete")
+    failed_items = _parse_json_list(values.get("failed_items"))
+    warnings = _parse_json_or_lines(values.get("warnings"))
+
+    for stage_key, stage_name in (
+        ("imprint_warning", "FixImprint"),
+        ("share_topology_warning", "ShareTopologyNamedSelection"),
+    ):
+        warn_val = values.get(stage_key)
+        if warn_val:
+            warnings.append(f"{stage_name}: {warn_val}")
+            failed_items.append({"stage": stage_name, "error": str(warn_val)})
+
+    is_partial = failed_count > 0 or incomplete_count > 0 or bool(failed_items) or bool(warnings)
+    if is_partial and not failed_items:
+        failed_items.append({"failed": failed_count, "incomplete": incomplete_count})
+    if is_partial and not warnings:
+        warnings.append(
+            f"Imprint contacts completed with partial issues: failed={failed_count}, incomplete={incomplete_count}"
+        )
+
+    return structured_envelope(
+        ok=True,
+        verified=True,
+        partial_failure=is_partial,
+        failed_items=failed_items if is_partial else None,
+        warnings=warnings if (is_partial or warnings) else None,
+        failed=failed_count,
+        incomplete=incomplete_count,
+        message=values.get("message"),
+        elapsed_sec=values.get("elapsed_sec"),
+        api=values.get("api"),
+    )
 
 
 _SYNC_SIMPLIFICATION_TOOLS = frozenset({
@@ -531,12 +654,30 @@ def _dispatch_sync_simplification(name: str, arguments: dict[str, Any]) -> str |
         )
     if name == "geometry_suppress_and_hide":
         fn = _cd_resolve("_geom_suppress_hide", _geom_suppress_hide, _DEFAULT_SUPPRESS_HIDE)
-        return fn(
+        raw = fn(
             patterns=arguments.get("patterns") or [],
             exclude=arguments.get("exclude"),
             suppress=arguments.get("suppress", True),
             hide=arguments.get("hide", True),
         )
+        if isinstance(raw, dict):
+            return raw
+        if isinstance(raw, str):
+            stripped = raw.strip()
+            if stripped.startswith("{"):
+                try:
+                    parsed = json.loads(stripped)
+                    if isinstance(parsed, dict):
+                        return structured_envelope(
+                            ok=bool(parsed.get("ok", False)),
+                            verified=bool(parsed.get("ok", False)),
+                            **{k: v for k, v in parsed.items() if k != "ok"},
+                        )
+                except (TypeError, ValueError):
+                    pass
+            ok_flag = stripped.startswith("✓") or not looks_like_error(stripped)
+            return structured_envelope(ok=ok_flag, verified=ok_flag, output=raw)
+        return raw
     if name == "geometry_screenshot":
         fn = _cd_resolve("_geom_screenshot", _geom_screenshot, _DEFAULT_SCREENSHOT)
         return fn(

@@ -23,13 +23,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 import uuid
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List
 
 from ansys_unified_mcp.products.geometry import call_dispatch as sim_impl
-from ansys_unified_mcp.shared import looks_like_error
+from ansys_unified_mcp.shared import looks_like_error, structured_envelope
 
 logger = logging.getLogger("ansys-unified-mcp.geometry.batch_executor")
 
@@ -71,71 +72,129 @@ async def execute_batch(
     failed = 0
 
     if not operations:
-        return {
-            "ok": True,
-            "batch_id": batch_id,
-            "total_operations": 0,
-            "succeeded": 0,
-            "failed": 0,
-            "results": [],
-            "execution_time_ms": 0.0,
-            "note": "操作清單為空，無任何步驟執行。",
-        }
+        return structured_envelope(
+            ok=True,
+            verified=True,
+            partial_failure=False,
+            batch_id=batch_id,
+            total_operations=0,
+            succeeded=0,
+            failed=0,
+            results=[],
+            execution_time_ms=0.0,
+            note="操作清單為空，無任何步驟執行。",
+        )
 
     start = time.perf_counter()
+    all_verified = True
+    any_partial = False
+    failed_items: List[Dict[str, Any]] = []
+    warnings: List[str] = []
 
     for step_index, op in enumerate(operations, start=1):
         op_name = op.get("operation")
         op_args = op.get("args") or {}
 
         if not op_name:
+            err_msg = "操作項目缺少 'operation' 欄位。"
             results.append(
                 {
                     "step": step_index,
                     "operation": op_name,
                     "ok": False,
-                    "error": "操作項目缺少 'operation' 欄位。",
+                    "verified": False,
+                    "partial_failure": False,
+                    "error": err_msg,
                 }
             )
+            failed_items.append({"step": step_index, "operation": op_name, "error": err_msg})
             failed += 1
+            all_verified = False
             if stop_on_error:
                 break
             continue
 
+        parsed_payload: Dict[str, Any] | None = None
         try:
             # 委派既有分派器，不重寫 gRPC 連線邏輯。
             content_list = await sim_impl.call_tool(op_name, op_args)
             text = "\n".join(c.text for c in content_list) if content_list else ""
-            step_ok = not _is_step_failure(text)
+            stripped = text.strip()
+            if stripped.startswith("{"):
+                try:
+                    candidate = json.loads(stripped)
+                    if isinstance(candidate, dict):
+                        parsed_payload = candidate
+                except (ValueError, TypeError):
+                    parsed_payload = None
+            if parsed_payload is not None:
+                step_ok = bool(parsed_payload.get("ok", not bool(parsed_payload.get("error"))))
+                step_verified = bool(parsed_payload.get("verified", step_ok))
+                step_partial = bool(parsed_payload.get("partial_failure", False))
+                display_result = str(
+                    parsed_payload.get("output")
+                    or parsed_payload.get("error")
+                    or parsed_payload.get("message")
+                    or text
+                )
+            else:
+                step_ok = not _is_step_failure(text)
+                step_verified = step_ok
+                step_partial = False
+                display_result = text
         except Exception as exc:  # noqa: BLE001 - 批次執行須隔離單步例外，不中斷整批
             logger.exception(f"批次第 {step_index} 步 [{op_name}] 執行發生未捕捉例外")
-            text = str(exc)
+            display_result = str(exc)
             step_ok = False
+            step_verified = False
+            step_partial = False
 
-        results.append(
-            {
-                "step": step_index,
-                "operation": op_name,
-                "ok": step_ok,
-                "result": text,
-            }
-        )
+        step_entry: Dict[str, Any] = {
+            "step": step_index,
+            "operation": op_name,
+            "ok": step_ok,
+            "verified": step_verified,
+            "partial_failure": step_partial,
+            "result": display_result,
+        }
+        if parsed_payload is not None:
+            step_entry["data"] = parsed_payload
+            if parsed_payload.get("error"):
+                step_entry["error"] = parsed_payload["error"]
+            if parsed_payload.get("warnings"):
+                warnings.extend(str(w) for w in parsed_payload["warnings"])
+            if parsed_payload.get("failed_items"):
+                for item in parsed_payload["failed_items"]:
+                    failed_items.append({"step": step_index, "operation": op_name, "detail": item})
+        if not step_verified:
+            all_verified = False
+        if step_partial:
+            any_partial = True
+        results.append(step_entry)
 
         if step_ok:
             succeeded += 1
         else:
             failed += 1
+            if parsed_payload is None or not parsed_payload.get("failed_items"):
+                failed_items.append({"step": step_index, "operation": op_name, "error": display_result})
             if stop_on_error:
                 break
 
     elapsed_ms = (time.perf_counter() - start) * 1000.0
+    batch_ok = failed == 0
+    batch_partial = batch_ok and any_partial
 
-    return {
-        "ok": failed == 0,
-        "batch_id": batch_id,
-        "total_operations": len(operations),
-        "succeeded": succeeded,
-        "failed": failed,
-        "results": results,
-        "execution_time_ms": round(elapsed_ms, 2),
-    }
+    return structured_envelope(
+        ok=batch_ok,
+        verified=batch_ok and all_verified,
+        partial_failure=batch_partial,
+        failed_items=failed_items if (batch_partial or failed_items) else None,
+        warnings=warnings if (batch_partial or warnings) else None,
+        batch_id=batch_id,
+        total_operations=len(operations),
+        succeeded=succeeded,
+        failed=failed,
+        results=results,
+        execution_time_ms=round(elapsed_ms, 2),
+    )

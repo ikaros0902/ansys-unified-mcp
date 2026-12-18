@@ -68,7 +68,7 @@ all = [
     "ansys-tools-visualization-interface",
     "ansys-units>=0.12.0",
 ]
-dev = ["pytest", "ruff"]
+dev = ["pytest", "ruff", "pyright"]
 
 [project.scripts]
 ansys-unified-mcp = "ansys_unified_mcp.__main__:main"
@@ -181,3 +181,10 @@ ignore = [
 "scripts/pcb_warpage_analysis/*.py" = ["F821"]
 "workbench_plugin/**/*.py" = ["F821"]
 "samples/*.py" = ["F821"]
+
+[tool.pyright]
+typeCheckingMode = "basic"
+include = ["src/ansys_unified_mcp"]
+pythonVersion = "3.12"
+venvPath = "."
+venv = ".venv"

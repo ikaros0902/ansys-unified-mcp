@@ -1,6 +1,7 @@
 """Workbench 直接批次執行、求解器調度與非同步工作管理 MCP 工具。"""
 from __future__ import annotations
 
+import re
 import subprocess
 
 from ansys_unified_mcp.bridges import transport as _transport
@@ -27,7 +28,21 @@ from ansys_unified_mcp.products.workbench.journal_templates import (
     resolve_workbench_command,
     run_guarded_process,
 )
-from ansys_unified_mcp.shared import aliased_tool, as_envelope as _envelope, mcp
+from ansys_unified_mcp.shared import aliased_tool, as_envelope as _envelope, mcp, structured_envelope
+
+_LOG_ERROR_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:error|fatal(?:\s+error)?|critical|severe)\b\s*(?:[:\-]|$)"
+    r"|traceback\s*\(most\s+recent\s+call\s+last\):"
+    r"|[A-Za-z_][\w.]*(?:Error|Exception)\s*:"
+    r")",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+
+def _has_log_error(text: str) -> bool:
+    """以行首錨定正則偵測日誌或 stderr 中的錯誤/例外，避免 '0 errors' 誤報。"""
+    return bool(text and _LOG_ERROR_RE.search(text))
 
 
 @mcp.tool()
@@ -47,11 +62,11 @@ def run_workbench_journal(
     """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     if not runwb2.exists():
-        return _envelope({"ok": False, "error": f"RunWB2 not found: {runwb2}"})
+        return structured_envelope(False, verified=False, error=f"RunWB2 not found: {runwb2}")
 
     journal = _transport.as_path(journal_path)
     if not journal.exists():
-        return _envelope({"ok": False, "error": f"Journal not found: {journal}"})
+        return structured_envelope(False, verified=False, error=f"Journal not found: {journal}")
 
     cwd = _transport.as_path(workdir) if workdir else journal.parent
     cwd.mkdir(parents=True, exist_ok=True)
@@ -62,11 +77,18 @@ def run_workbench_journal(
             cwd,
             timeout_seconds,
         )
-        return _envelope({"ok": result["returncode"] == 0, "journal": str(journal), **result})
+        rc = result.get("returncode")
+        stderr = str(result.get("stderr") or "")
+        stdout = str(result.get("stdout") or "")
+        ok = (rc == 0) and not _has_log_error(stderr) and not _has_log_error(stdout)
+        extra = {"journal": str(journal), **result}
+        if not ok:
+            extra["error"] = f"Workbench journal failed (returncode={rc})"
+        return structured_envelope(ok, verified=ok, **extra)
     except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
-        return security_middleware.format_security_error(exc)
+        return _envelope(security_middleware.format_security_error(exc))
     except subprocess.TimeoutExpired:
-        return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal)})
+        return structured_envelope(False, verified=False, error=f"Timed out after {timeout_seconds}s", journal=str(journal))
 
 
 @mcp.tool()
@@ -94,17 +116,17 @@ def create_workbench_analysis_system(
     """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     if not runwb2.exists():
-        return _envelope({"ok": False, "error": f"RunWB2 not found: {runwb2}"})
+        return structured_envelope(False, verified=False, error=f"RunWB2 not found: {runwb2}")
 
     try:
         candidates = _transport.analysis_candidates(analysis_type, template_name, solver)
     except ValueError as exc:
-        return _envelope({"ok": False, "error": str(exc)})
+        return structured_envelope(False, verified=False, error=str(exc))
 
     if geometry_file:
         geom = _transport.as_path(geometry_file)
         if not geom.exists():
-            return _envelope({"ok": False, "error": f"Geometry file not found: {geom}"})
+            return structured_envelope(False, verified=False, error=f"Geometry file not found: {geom}")
         geometry_file = str(geom)
 
     key = _transport.analysis_key(analysis_type)
@@ -134,25 +156,31 @@ def create_workbench_analysis_system(
             timeout_seconds,
         )
     except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
-        return security_middleware.format_security_error(exc)
+        return _envelope(security_middleware.format_security_error(exc))
     except subprocess.TimeoutExpired:
-        return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal_file)})
+        return structured_envelope(False, verified=False, error=f"Timed out after {timeout_seconds}s", journal=str(journal_file))
 
-    marker_seen = _transport.wait_for_log_marker(log_file, marker, min(timeout_seconds, 120))
     log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else ""
-    ok = project_file.exists() and marker_seen and "ERROR" not in log_text
-    return _envelope(
-        {
-            "ok": ok,
-            "analysis_type": key,
-            "project_file": str(project_file),
-            "journal_file": str(journal_file),
-            "log_file": str(log_file),
-            "marker_seen": marker_seen,
-            "process": process_result,
-            "log_tail": log_text[-8000:],
-        }
-    )
+    marker_seen = marker in log_text
+    rc = process_result.get("returncode")
+    stderr_text = str(process_result.get("stderr") or "")
+    log_has_err = _has_log_error(log_text) or _has_log_error(stderr_text)
+    ok = (rc == 0) and project_file.exists() and marker_seen and not log_has_err
+    extra: dict = {
+        "analysis_type": key,
+        "project_file": str(project_file),
+        "journal_file": str(journal_file),
+        "log_file": str(log_file),
+        "marker_seen": marker_seen,
+        "process": process_result,
+        "log_tail": log_text[-8000:],
+    }
+    if not ok:
+        extra["error"] = (
+            f"Workbench analysis system creation failed "
+            f"(returncode={rc}, project_exists={project_file.exists()}, marker_seen={marker_seen}, log_error={log_has_err})"
+        )
+    return structured_envelope(ok, verified=ok, **extra)
 
 
 @mcp.tool()
@@ -174,7 +202,7 @@ def create_steady_state_thermal_system(
     """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     if not runwb2.exists():
-        return _envelope({"ok": False, "error": f"RunWB2 not found: {runwb2}"})
+        return structured_envelope(False, verified=False, error=f"RunWB2 not found: {runwb2}")
 
     out_dir = _transport.as_path(project_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -186,7 +214,7 @@ def create_steady_state_thermal_system(
     if geometry_file:
         geom = _transport.as_path(geometry_file)
         if not geom.exists():
-            return _envelope({"ok": False, "error": f"Geometry file not found: {geom}"})
+            return structured_envelope(False, verified=False, error=f"Geometry file not found: {geom}")
         geom_line = (
             "    geometry = system.GetContainer(ComponentName='Geometry')\n"
             f"    geometry.SetFile(FilePath={str(geom)!r})\n"
@@ -209,24 +237,30 @@ def create_steady_state_thermal_system(
             timeout_seconds,
         )
     except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
-        return security_middleware.format_security_error(exc)
+        return _envelope(security_middleware.format_security_error(exc))
     except subprocess.TimeoutExpired:
-        return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal_file)})
+        return structured_envelope(False, verified=False, error=f"Timed out after {timeout_seconds}s", journal=str(journal_file))
 
-    marker_seen = _transport.wait_for_log_marker(log_file, marker, min(timeout_seconds, 120))
     log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else ""
-    ok = project_file.exists() and marker_seen and "ERROR" not in log_text
-    return _envelope(
-        {
-            "ok": ok,
-            "project_file": str(project_file),
-            "journal_file": str(journal_file),
-            "log_file": str(log_file),
-            "marker_seen": marker_seen,
-            "process": process_result,
-            "log_tail": log_text[-8000:],
-        }
-    )
+    marker_seen = marker in log_text
+    rc = process_result.get("returncode")
+    stderr_text = str(process_result.get("stderr") or "")
+    log_has_err = _has_log_error(log_text) or _has_log_error(stderr_text)
+    ok = (rc == 0) and project_file.exists() and marker_seen and not log_has_err
+    extra = {
+        "project_file": str(project_file),
+        "journal_file": str(journal_file),
+        "log_file": str(log_file),
+        "marker_seen": marker_seen,
+        "process": process_result,
+        "log_tail": log_text[-8000:],
+    }
+    if not ok:
+        extra["error"] = (
+            f"Steady-state thermal system creation failed "
+            f"(returncode={rc}, project_exists={project_file.exists()}, marker_seen={marker_seen}, log_error={log_has_err})"
+        )
+    return structured_envelope(ok, verified=ok, **extra)
 
 
 @mcp.tool()
@@ -246,11 +280,11 @@ def run_mapdl_input(
     """
     mapdl = resolve_tools_attr("MAPDL", _transport.get_mapdl)
     if not mapdl.exists():
-        return _envelope({"ok": False, "error": f"MAPDL not found: {mapdl}"})
+        return structured_envelope(False, verified=False, error=f"MAPDL not found: {mapdl}")
 
     inp = _transport.as_path(input_file)
     if not inp.exists():
-        return _envelope({"ok": False, "error": f"Input file not found: {inp}"})
+        return structured_envelope(False, verified=False, error=f"Input file not found: {inp}")
 
     cwd = _transport.as_path(workdir) if workdir else inp.parent
     cwd.mkdir(parents=True, exist_ok=True)
@@ -262,18 +296,21 @@ def run_mapdl_input(
     except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
         return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
-        return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "input_file": str(inp)})
+        return structured_envelope(False, verified=False, error=f"Timed out after {timeout_seconds}s", input_file=str(inp))
 
     out_tail = out_file.read_text(encoding="utf-8", errors="replace")[-12000:] if out_file.exists() else ""
-    return _envelope(
-        {
-            "ok": result["returncode"] == 0,
-            "input_file": str(inp),
-            "out_file": str(out_file),
-            "process": result,
-            "out_tail": out_tail,
-        }
-    )
+    rc = result.get("returncode")
+    stderr_text = str(result.get("stderr") or "")
+    ok = (rc == 0) and not _has_log_error(out_tail) and not _has_log_error(stderr_text)
+    extra = {
+        "input_file": str(inp),
+        "out_file": str(out_file),
+        "process": result,
+        "out_tail": out_tail,
+    }
+    if not ok:
+        extra["error"] = f"MAPDL run failed (returncode={rc})"
+    return structured_envelope(ok, verified=ok, **extra)
 
 
 @mcp.tool()
@@ -301,25 +338,25 @@ def run_fluent_journal(
     """
     fluent = resolve_tools_attr("FLUENT", _transport.get_fluent)
     if not fluent.exists():
-        return _envelope({"ok": False, "error": f"Fluent not found: {fluent}"})
+        return structured_envelope(False, verified=False, error=f"Fluent not found: {fluent}")
 
     journal = _transport.as_path(journal_path)
     if not journal.exists():
-        return _envelope({"ok": False, "error": f"Journal not found: {journal}"})
+        return structured_envelope(False, verified=False, error=f"Journal not found: {journal}")
 
     cwd = _transport.as_path(workdir) if workdir else journal.parent
     cwd.mkdir(parents=True, exist_ok=True)
 
     dim = dimension.strip().lower()
     if dim not in {"2d", "3d"}:
-        return _envelope({"ok": False, "error": "dimension must be 2d or 3d"})
+        return structured_envelope(False, verified=False, error="dimension must be 2d or 3d")
     prec = precision.strip().lower()
     if prec in {"double", "dp"}:
         fluent_mode = dim + "dp"
     elif prec in {"single", "sp"}:
         fluent_mode = dim
     else:
-        return _envelope({"ok": False, "error": "precision must be single or double"})
+        return structured_envelope(False, verified=False, error="precision must be single or double")
 
     args = [str(fluent), fluent_mode]
     if int(processors) > 1:
@@ -334,17 +371,21 @@ def run_fluent_journal(
     except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
         return security_middleware.format_security_error(exc)
     except subprocess.TimeoutExpired:
-        return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(journal)})
+        return structured_envelope(False, verified=False, error=f"Timed out after {timeout_seconds}s", journal=str(journal))
 
-    return _envelope(
-        {
-            "ok": result["returncode"] == 0,
-            "journal": str(journal),
-            "workdir": str(cwd),
-            "command": args,
-            "process": result,
-        }
-    )
+    rc = result.get("returncode")
+    stderr_text = str(result.get("stderr") or "")
+    stdout_text = str(result.get("stdout") or "")
+    ok = (rc == 0) and not _has_log_error(stderr_text) and not _has_log_error(stdout_text)
+    extra = {
+        "journal": str(journal),
+        "workdir": str(cwd),
+        "command": args,
+        "process": result,
+    }
+    if not ok:
+        extra["error"] = f"Fluent journal run failed (returncode={rc})"
+    return structured_envelope(ok, verified=ok, **extra)
 
 
 @mcp.tool()
@@ -370,11 +411,11 @@ def run_cfx_solver(
     """
     cfx_solve = resolve_tools_attr("CFX_SOLVE", _transport.get_cfx_solve)
     if not cfx_solve.exists():
-        return _envelope({"ok": False, "error": f"CFX solver not found: {cfx_solve}"})
+        return structured_envelope(False, verified=False, error=f"CFX solver not found: {cfx_solve}")
 
     definition = _transport.as_path(definition_file)
     if not definition.exists():
-        return _envelope({"ok": False, "error": f"Definition file not found: {definition}"})
+        return structured_envelope(False, verified=False, error=f"Definition file not found: {definition}")
 
     cwd = _transport.as_path(workdir) if workdir else definition.parent
     cwd.mkdir(parents=True, exist_ok=True)
@@ -395,15 +436,19 @@ def run_cfx_solver(
     except subprocess.TimeoutExpired:
         return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "definition_file": str(definition)})
 
-    return _envelope(
-        {
-            "ok": result["returncode"] == 0,
-            "definition_file": str(definition),
-            "workdir": str(cwd),
-            "command": args,
-            "process": result,
-        }
-    )
+    rc = result.get("returncode")
+    stderr_text = str(result.get("stderr") or "")
+    stdout_text = str(result.get("stdout") or "")
+    ok = (rc == 0) and not _has_log_error(stderr_text) and not _has_log_error(stdout_text)
+    extra = {
+        "definition_file": str(definition),
+        "workdir": str(cwd),
+        "command": args,
+        "process": result,
+    }
+    if not ok:
+        extra["error"] = f"CFX solver run failed (returncode={rc})"
+    return structured_envelope(ok, verified=ok, **extra)
 
 
 @mcp.tool()
@@ -441,29 +486,36 @@ def create_and_run_thermal_bar_demo(
             timeout_seconds,
         )
     except (SecurityGatePermissionError, SessionZeroExecutionError) as exc:
-        return security_middleware.format_security_error(exc)
+        return _envelope(security_middleware.format_security_error(exc))
     except subprocess.TimeoutExpired:
-        return _envelope({"ok": False, "error": f"Timed out after {timeout_seconds}s", "journal": str(wbjn)})
+        return structured_envelope(False, verified=False, error=f"Timed out after {timeout_seconds}s", journal=str(wbjn))
 
-    marker_seen = _transport.wait_for_log_marker(log_file, marker, min(timeout_seconds, 180))
     log_text = log_file.read_text(encoding="utf-8", errors="replace") if log_file.exists() else ""
+    marker_seen = marker in log_text
+    rc = process_result.get("returncode")
+    stderr_text = str(process_result.get("stderr") or "")
+    log_has_err = _has_log_error(log_text) or _has_log_error(stderr_text)
     temps = parse_thermal_bar_temperatures(result_txt)
-    ok = result_txt.exists() and marker_seen and "ERROR" not in log_text
-    return _envelope(
-        {
-            "ok": ok,
-            "project_file": str(wbpj),
-            "input_file": str(inp),
-            "journal_file": str(wbjn),
-            "log_file": str(log_file),
-            "result_file": str(result_txt),
-            "node_count": len(temps),
-            "min_temperature": min(temps) if temps else None,
-            "max_temperature": max(temps) if temps else None,
-            "process": process_result,
-            "log_tail": log_text[-8000:],
-        }
-    )
+    ok = (rc == 0) and result_txt.exists() and marker_seen and not log_has_err
+    extra = {
+        "project_file": str(wbpj),
+        "input_file": str(inp),
+        "journal_file": str(wbjn),
+        "log_file": str(log_file),
+        "result_file": str(result_txt),
+        "marker_seen": marker_seen,
+        "node_count": len(temps),
+        "min_temperature": min(temps) if temps else None,
+        "max_temperature": max(temps) if temps else None,
+        "process": process_result,
+        "log_tail": log_text[-8000:],
+    }
+    if not ok:
+        extra["error"] = (
+            f"Thermal bar demo failed "
+            f"(returncode={rc}, result_exists={result_txt.exists()}, marker_seen={marker_seen}, log_error={log_has_err})"
+        )
+    return structured_envelope(ok, verified=ok, **extra)
 
 
 @aliased_tool(name="workbench_detect_environment", alias="workbench_detect_tool")

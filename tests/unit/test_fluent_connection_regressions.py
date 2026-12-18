@@ -576,3 +576,93 @@ def test_fluent_probe_auto_drops_stale_session_and_offloads_sync_rpc(monkeypatch
     assert second["ok"] is True
     assert registry.get("fluent", first["key"]) is fresh
     registry.clear_all()
+
+
+def test_fluent_residuals_empty_array_and_iterate_convergence(monkeypatch):
+    """fluent_get_residuals handles empty lists without IndexError; fluent_iterate reports residuals & converged."""
+    import json
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.fluent.call_dispatch import call_tool
+
+    registry.clear_all()
+    state = {"residuals": {"continuity": [], "x-velocity": [1e-2, 2e-4]}, "iterated": []}
+
+    class FakeSession:
+        setup = True
+        scheme_eval = SimpleNamespace(string_eval=lambda expr: "ok")
+        solution = SimpleNamespace(
+            monitors=SimpleNamespace(get_residuals=lambda: state["residuals"]),
+            run_calculation=SimpleNamespace(iterate=lambda iter_count: state["iterated"].append(iter_count)),
+        )
+
+    registry.put("fluent", "res-test", FakeSession())
+    try:
+        # 1. Partial empty residual list must not raise IndexError
+        r1 = json.loads(asyncio.run(call_tool("fluent_get_residuals", {}))[0].text)
+        assert r1["ok"] is True
+        assert r1["verified"] is True
+        assert r1["residuals"] == {"x-velocity": 2e-4}
+        assert r1["empty_equations"] == ["continuity"]
+
+        # 2. All empty residual lists -> ok=True, verified=False, has_residuals=False
+        state["residuals"] = {"continuity": []}
+        r2 = json.loads(asyncio.run(call_tool("fluent_get_residuals", {}))[0].text)
+        assert r2["ok"] is True
+        assert r2["verified"] is False
+        assert r2["has_residuals"] is False
+
+        # 3. fluent_iterate returns latest residuals and convergence flag
+        state["residuals"] = {"continuity": [1e-1, 4e-4], "energy": [1e-2, 5e-7]}
+        it_ok = json.loads(asyncio.run(call_tool("fluent_iterate", {"iterations": 25}))[0].text)
+        assert it_ok["ok"] is True
+        assert it_ok["verified"] is True
+        assert it_ok["converged"] is True
+        assert it_ok["residuals"] == {"continuity": 4e-4, "energy": 5e-7}
+
+        # 4. Non-finite residual during iterate fails cleanly
+        state["residuals"] = {"continuity": [float("nan")]}
+        it_nan = json.loads(asyncio.run(call_tool("fluent_iterate", {"iterations": 10}))[0].text)
+        assert it_nan["ok"] is False
+        assert it_nan["verified"] is False
+        assert it_nan["converged"] is False
+    finally:
+        registry.clear_all()
+
+
+def test_fluent_udf_missing_file_zone_and_phase_return_structured_failure(tmp_path):
+    """fluent_load_udf and fluent_hook_udf return ok=False, verified=False on missing files, zones, or phases."""
+    import json
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.fluent.call_dispatch import call_tool
+
+    registry.clear_all()
+
+    class FakeBC:
+        def get_state(self):
+            return {"phase": {"air": {"momentum": {}}}}
+
+    fake_session = SimpleNamespace(
+        setup=SimpleNamespace(boundary_conditions={"inlet": FakeBC()}),
+        scheme_eval=SimpleNamespace(string_eval=lambda expr: "ok"),
+    )
+    registry.put("fluent", "udf-err", fake_session)
+    try:
+        missing_src = tmp_path / "does_not_exist.c"
+        r_load = json.loads(asyncio.run(call_tool("fluent_load_udf", {"source_file": str(missing_src)}))[0].text)
+        assert r_load["ok"] is False
+        assert r_load["verified"] is False
+        assert "error" in r_load
+
+        r_zone = json.loads(
+            asyncio.run(call_tool("fluent_hook_udf", {"zone_name": "no_zone", "profile_name": "p1"}))[0].text
+        )
+        assert r_zone["ok"] is False
+        assert r_zone["verified"] is False
+
+        r_phase = json.loads(
+            asyncio.run(call_tool("fluent_hook_udf", {"zone_name": "inlet", "phase_name": "water", "profile_name": "p1"}))[0].text
+        )
+        assert r_phase["ok"] is False
+        assert r_phase["verified"] is False
+    finally:
+        registry.clear_all()

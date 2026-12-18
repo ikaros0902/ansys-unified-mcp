@@ -597,3 +597,81 @@ class TestMockSolverDriverIntegration:
         driver = mock_cls()
         assert driver.solver_name == expected_name
         assert isinstance(driver, BaseSolverDriverContract)
+
+
+class TestFluentDriverArtifactsVerification:
+    """驗證 FluentDriver.extract_artifacts 從真實 fluent.log 解析殘差，不使用預設假數值。"""
+
+    def test_missing_log_returns_fail_and_none_residual(self, tmp_path: Path) -> None:
+        job_dir = tmp_path / "fluent_missing_log"
+        (job_dir / "workspace").mkdir(parents=True, exist_ok=True)
+        driver = FluentDriver()
+
+        res = driver.extract_artifacts(job_dir)
+        assert res["verdict"] == "FAIL"
+        assert res["metrics"]["final_convergence_residual"] is None
+        assert res["artifacts"] == {}
+        assert res["is_converged"] is False
+        assert res["failure_reasons"]
+
+    def test_empty_log_returns_fail_and_none_residual(self, tmp_path: Path) -> None:
+        job_dir = tmp_path / "fluent_empty_log"
+        ws = job_dir / "workspace"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / "fluent.log").write_text("Fluent 2026 R1 started\n", encoding="utf-8")
+        driver = FluentDriver()
+
+        res = driver.extract_artifacts(job_dir)
+        assert res["verdict"] == "FAIL"
+        assert res["metrics"]["final_convergence_residual"] is None
+
+    def test_unconverged_log_fails_with_parsed_residual(self, tmp_path: Path) -> None:
+        job_dir = tmp_path / "fluent_unconverged"
+        ws = job_dir / "workspace"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / "fluent.log").write_text(
+            "  iter  continuity  x-velocity  y-velocity  z-velocity\n"
+            "     1  1.0000e-01  5.0000e-02  4.0000e-02  3.0000e-02\n"
+            "     2  2.5000e-02  1.2000e-02  9.0000e-03  8.0000e-03\n",
+            encoding="utf-8",
+        )
+        driver = FluentDriver()
+
+        res = driver.extract_artifacts(job_dir)
+        assert res["verdict"] == "FAIL"
+        assert res["is_converged"] is False
+        assert res["metrics"]["final_convergence_residual"] == pytest.approx(2.5e-2)
+
+    def test_diverged_nan_log_fails_with_none_residual(self, tmp_path: Path) -> None:
+        job_dir = tmp_path / "fluent_nan"
+        ws = job_dir / "workspace"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / "fluent.log").write_text(
+            "  iter  continuity  x-velocity\n"
+            "     1  1.0000e-01  5.0000e-02\n"
+            "     2  nan         nan\n",
+            encoding="utf-8",
+        )
+        driver = FluentDriver()
+
+        res = driver.extract_artifacts(job_dir)
+        assert res["verdict"] == "FAIL"
+        assert res["metrics"]["final_convergence_residual"] is None
+
+    def test_converged_log_passes_with_parsed_residual(self, tmp_path: Path) -> None:
+        job_dir = tmp_path / "fluent_converged"
+        ws = job_dir / "workspace"
+        ws.mkdir(parents=True, exist_ok=True)
+        (ws / "fluent.log").write_text(
+            "  iter  continuity  x-velocity  y-velocity  z-velocity\n"
+            "    50  1.2000e-04  2.1000e-05  1.5000e-05  1.0000e-05\n"
+            "! solution is converged\n",
+            encoding="utf-8",
+        )
+        driver = FluentDriver()
+
+        res = driver.extract_artifacts(job_dir)
+        assert res["verdict"] == "PASS"
+        assert res["is_converged"] is True
+        assert res["metrics"]["final_convergence_residual"] == pytest.approx(1.2e-4)
+        assert res["artifacts"] == {"fluent_log": str((ws / "fluent.log").relative_to(job_dir))}

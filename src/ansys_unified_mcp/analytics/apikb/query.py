@@ -16,6 +16,7 @@ from collections import defaultdict, deque
 
 from ansys_unified_mcp.analytics.apikb import config as cfg
 from ansys_unified_mcp.analytics.apikb.build import _schema_is_current
+from ansys_unified_mcp.analytics.apikb.synonyms import expand_query_terms
 
 def _source_fingerprint() -> tuple:
     # 等長覆寫並還原 mtime 的變更無法由檔案中繼資料指紋偵測。
@@ -167,6 +168,79 @@ def _api_status(interface: str, doc: str) -> tuple[str, str]:
     return "not_classified", "snapshot_only; runtime_unverified"
 
 
+def _summarize_doc(doc: str, max_len: int = 160) -> str:
+    snippet = " ".join((doc or "").strip().split())
+    if len(snippet) > max_len:
+        return snippet[: max_len - 3] + "..."
+    return snippet
+
+
+def _format_search_row(r: sqlite3.Row, score_override: Optional[float] = None) -> dict:
+    doc_snippet = _summarize_doc(r["doc"] or "")
+    public_status, validation_status = _api_status(r["interface"], r["doc"] or "")
+    score = score_override if score_override is not None else round(-float(r["rank"]), 3)
+    return {
+        "item_type": r["item_type"],
+        "kind": r["kind"],
+        "product": r["product"],
+        "fqname": r["fqname"],
+        "name": r["name"],
+        "signature": r["signature"] or "",
+        "doc": doc_snippet,
+        "public_status": public_status,
+        "validation_status": validation_status,
+        "score": score,
+        "release": r["release"],
+        "interface": r["interface"],
+        "source": {
+            "path": r["source_path"],
+            "sha256": r["sha256"],
+            "sdk_version": r["sdk_version"],
+            "artifact_sha256": r["artifact_sha256"],
+            "rea_evidence_id": r["rea_evidence_id"],
+        },
+    }
+
+
+def _append_fts_clauses(
+    sql_parts: list[str],
+    params: list[Any],
+    *,
+    product: Optional[str],
+    kind_norm: Optional[str],
+    release: Optional[str],
+    interface: Optional[str],
+    alias: str = "f",
+    sym_alias: str = "sym",
+    mem_alias: Optional[str] = "mem",
+) -> None:
+    if product:
+        sql_parts.append(f"AND {alias}.product = ?")
+        params.append(product.lower())
+    if release:
+        sql_parts.append(f"AND {alias}.release = ?")
+        params.append(release)
+    if interface:
+        sql_parts.append(f"AND {alias}.interface = ?")
+        params.append(interface)
+    if kind_norm:
+        if mem_alias is None:
+            if kind_norm == "member":
+                sql_parts.append("AND 1 = 0")
+            elif kind_norm != "symbol":
+                sql_parts.append(f"AND LOWER({sym_alias}.kind) = ?")
+                params.append(kind_norm)
+        elif kind_norm in ("symbol", "member"):
+            sql_parts.append(f"AND {alias}.item_type = ?")
+            params.append(kind_norm)
+        else:
+            sql_parts.append(
+                f"AND (({alias}.item_type = 'symbol' AND LOWER({sym_alias}.kind) = ?) "
+                f"OR ({alias}.item_type = 'member' AND LOWER({mem_alias}.kind) = ?))"
+            )
+            params.extend((kind_norm, kind_norm))
+
+
 def search(
     query: str,
     product: Optional[str] = None,
@@ -175,7 +249,7 @@ def search(
     release: Optional[str] = None,
     interface: Optional[str] = None,
 ) -> list[dict]:
-    """檢索 API 符號與成員 (FTS5 trigram 匹配)"""
+    """檢索 API 符號與成員 (FTS5 trigram 匹配，含短詞前綴與工程同義詞擴展)"""
     if not query or not query.strip():
         return []
 
@@ -184,89 +258,164 @@ def search(
     if not clean_q:
         return []
 
+    kind_norm = kind.strip().lower() if kind and kind.strip() else None
     conn = _get_connection()
     cur = conn.cursor()
     try:
-        words = clean_q.split()
-        query_variants = [f'"{clean_q}"']
-        if len(words) > 1:
-            query_variants.append(" AND ".join(f'"{w}"' for w in words))
-            query_variants.append(" OR ".join(f'"{w}"' for w in words))
+        results: list[dict] = []
+        seen: set[tuple] = set()
 
-        rows = []
-        base_sql = """
-            SELECT f.item_type, f.ref_id, f.product, f.fqname, f.name, f.signature, f.doc,
-                   f.release, f.interface, a.source_path, a.sha256, a.sdk_version,
-                   a.artifact_sha256, a.rea_evidence_id, bm25(search_fts) as rank
-            FROM search_fts AS f
-            LEFT JOIN api_sources AS a ON a.id = CAST(f.source_id AS INTEGER)
-            WHERE search_fts MATCH ?
-        """
-        if product:
-            base_sql += " AND f.product = ?"
-        if release:
-            base_sql += " AND f.release = ?"
-        if interface:
-            base_sql += " AND f.interface = ?"
-        base_sql += " ORDER BY rank LIMIT ?"
-
-        for fts_expr in query_variants:
-            params = [fts_expr]
-            if product:
-                params.append(product.lower())
-            if release:
-                params.append(release)
-            if interface:
-                params.append(interface)
-            params.append(top_k * 3)
-
-            try:
-                cur.execute(base_sql, params)
-                rows = cur.fetchall()
-                if rows:
+        def _collect_rows(rows: list[sqlite3.Row], score_override: Optional[float] = None) -> None:
+            for r in rows:
+                version_key = (r["product"], r["release"], r["interface"], r["fqname"])
+                if version_key in seen:
+                    continue
+                seen.add(version_key)
+                results.append(_format_search_row(r, score_override=score_override))
+                if len(results) >= top_k:
                     break
-            except Exception:
-                continue
 
-        results = []
-        seen = set()
+        def _run_fts(term: str, score_scale: float = 1.0) -> None:
+            t_words = term.split()
+            variants = [f'"{term}"']
+            if len(t_words) > 1:
+                variants.append(" AND ".join(f'"{w}"' for w in t_words))
+                variants.append(" OR ".join(f'"{w}"' for w in t_words))
 
-        for r in rows:
-            fqname = r["fqname"]
-            version_key = (r["product"], r["release"], r["interface"], fqname)
-            if version_key in seen:
-                continue
-            seen.add(version_key)
+            sql_parts = [
+                """
+                SELECT f.item_type, f.ref_id, f.product, f.fqname, f.name, f.signature, f.doc,
+                       f.release, f.interface, a.source_path, a.sha256, a.sdk_version,
+                       a.artifact_sha256, a.rea_evidence_id, bm25(search_fts) as rank,
+                       COALESCE(sym.kind, mem.kind, f.item_type) AS kind
+                FROM search_fts AS f
+                LEFT JOIN api_sources AS a ON a.id = CAST(f.source_id AS INTEGER)
+                LEFT JOIN symbols AS sym ON f.item_type = 'symbol' AND sym.id = f.ref_id
+                LEFT JOIN members AS mem ON f.item_type = 'member' AND mem.id = f.ref_id
+                WHERE search_fts MATCH ?
+                """
+            ]
+            filter_params: list[Any] = []
+            _append_fts_clauses(
+                sql_parts,
+                filter_params,
+                product=product,
+                kind_norm=kind_norm,
+                release=release,
+                interface=interface,
+            )
+            sql_parts.append("ORDER BY rank LIMIT ?")
+            full_sql = "\n".join(sql_parts)
 
-            doc_snippet = (r["doc"] or "").strip().replace("\n", " ")
-            if len(doc_snippet) > 160:
-                doc_snippet = doc_snippet[:157] + "..."
-            public_status, validation_status = _api_status(r["interface"], r["doc"] or "")
+            for fts_expr in variants:
+                try:
+                    cur.execute(full_sql, [fts_expr, *filter_params, top_k * 3])
+                    rows = cur.fetchall()
+                    if rows:
+                        if score_scale == 1.0:
+                            _collect_rows(rows)
+                        else:
+                            for r in rows:
+                                version_key = (r["product"], r["release"], r["interface"], r["fqname"])
+                                if version_key in seen:
+                                    continue
+                                seen.add(version_key)
+                                results.append(
+                                    _format_search_row(
+                                        r,
+                                        score_override=round(-float(r["rank"]) * score_scale, 3),
+                                    )
+                                )
+                                if len(results) >= top_k:
+                                    break
+                        break
+                except Exception:
+                    continue
 
-            results.append({
-                "item_type": r["item_type"],
-                "product": r["product"],
-                "fqname": fqname,
-                "name": r["name"],
-                "signature": r["signature"] or "",
-                "doc": doc_snippet,
-                "public_status": public_status,
-                "validation_status": validation_status,
-                "score": round(-float(r["rank"]), 3),
-                "release": r["release"],
-                "interface": r["interface"],
-                "source": {
-                    "path": r["source_path"], "sha256": r["sha256"],
-                    "sdk_version": r["sdk_version"],
-                    "artifact_sha256": r["artifact_sha256"],
-                    "rea_evidence_id": r["rea_evidence_id"],
-                },
-            })
+        def _run_prefix_fallback(term: str) -> None:
+            escaped = term.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            if kind_norm not in ("member", "method", "property"):
+                sym_parts = [
+                    """
+                    SELECT 'symbol' AS item_type, s.id AS ref_id, s.product, s.fqname, s.name,
+                           '' AS signature, s.doc, s.release, s.interface,
+                           a.source_path, a.sha256, a.sdk_version, a.artifact_sha256, a.rea_evidence_id,
+                           s.kind AS kind
+                    FROM symbols AS s
+                    LEFT JOIN api_sources AS a ON a.id = s.source_id
+                    WHERE s.name LIKE ? || '%' ESCAPE '\\'
+                    """
+                ]
+                sym_params: list[Any] = [escaped]
+                _append_fts_clauses(
+                    sym_parts,
+                    sym_params,
+                    product=product,
+                    kind_norm=kind_norm,
+                    release=release,
+                    interface=interface,
+                    alias="s",
+                    sym_alias="s",
+                    mem_alias=None,
+                )
+                sym_parts.append("ORDER BY LENGTH(s.name) ASC, s.name ASC LIMIT 20")
+                cur.execute("\n".join(sym_parts), sym_params)
+                _collect_rows(cur.fetchall(), score_override=1.0)
 
-            if len(results) >= top_k:
-                break
+            if len(results) < top_k and kind_norm in (None, "member", "method", "property"):
+                mem_parts = [
+                    """
+                    SELECT 'member' AS item_type, m.id AS ref_id, s.product,
+                           s.fqname || '.' || m.name AS fqname, m.name, m.signature, m.doc,
+                           s.release, s.interface, a.source_path, a.sha256, a.sdk_version,
+                           a.artifact_sha256, a.rea_evidence_id, m.kind AS kind
+                    FROM members AS m
+                    JOIN symbol_members AS sm ON sm.member_id = m.id
+                    JOIN symbols AS s ON s.id = sm.symbol_id
+                    LEFT JOIN api_sources AS a ON a.id = s.source_id
+                    WHERE m.name LIKE ? || '%' ESCAPE '\\' AND sm.is_inherited = 0
+                    """
+                ]
+                mem_params: list[Any] = [escaped]
+                if product:
+                    mem_parts.append("AND s.product = ?")
+                    mem_params.append(product.lower())
+                if release:
+                    mem_parts.append("AND s.release = ?")
+                    mem_params.append(release)
+                if interface:
+                    mem_parts.append("AND s.interface = ?")
+                    mem_params.append(interface)
+                if kind_norm in ("method", "property"):
+                    mem_parts.append("AND LOWER(m.kind) = ?")
+                    mem_params.append(kind_norm)
+                mem_parts.append("ORDER BY LENGTH(m.name) ASC, m.name ASC LIMIT 20")
+                cur.execute("\n".join(mem_parts), mem_params)
+                _collect_rows(cur.fetchall(), score_override=0.9)
 
-        return results
+        words = clean_q.split()
+        if len(clean_q) < 3:
+            _run_prefix_fallback(clean_q)
+        else:
+            _run_fts(clean_q)
+            if not results and any(len(w) < 3 for w in words):
+                for w in words:
+                    if len(w) < 3 and len(results) < top_k:
+                        _run_prefix_fallback(w)
+
+        if len(results) < top_k:
+            for syn in expand_query_terms(clean_q):
+                if len(results) >= top_k:
+                    break
+                clean_syn = re.sub(r'["\';]', "", syn.strip())
+                if not clean_syn:
+                    continue
+                if len(clean_syn) < 3:
+                    _run_prefix_fallback(clean_syn)
+                else:
+                    _run_fts(clean_syn, score_scale=0.8)
+
+        return results[:top_k]
     finally:
         cur.close()
 
@@ -278,6 +427,7 @@ def get(
     release: Optional[str] = None,
     interface: Optional[str] = None,
     conn: Optional[sqlite3.Connection] = None,
+    include_docs: bool = True,
 ) -> Optional[dict]:
     """獲取特定符號 (Symbol) 之詳細定義、所屬成員與相連型別"""
     conn = conn or _get_connection()
@@ -309,21 +459,41 @@ def get(
         row = rows[0]
 
         sym_id = row["id"]
-        symbol_info = {
-            "id": sym_id,
-            "product": row["product"],
-            "kind": row["kind"],
-            "fqname": row["fqname"],
-            "name": row["name"],
-            "doc": row["doc"] or "",
-            "release": row["release"],
-            "interface": row["interface"],
-            "public_status": _api_status(row["interface"], row["doc"] or "")[0],
-            "validation_status": _api_status(row["interface"], row["doc"] or "")[1],
-            "members": [],
-            "edges_out": [],
-            "edges_in": []
-        }
+        raw_doc = row["doc"] or ""
+        if include_docs:
+            symbol_info: dict[str, Any] = {
+                "id": sym_id,
+                "product": row["product"],
+                "kind": row["kind"],
+                "fqname": row["fqname"],
+                "name": row["name"],
+                "doc": raw_doc,
+                "release": row["release"],
+                "interface": row["interface"],
+                "public_status": _api_status(row["interface"], raw_doc)[0],
+                "validation_status": _api_status(row["interface"], raw_doc)[1],
+                "members": [],
+                "edges_out": [],
+                "edges_in": [],
+            }
+        else:
+            sig = ""
+            if row["kind"] == "module_function" and raw_doc.lstrip().startswith("("):
+                sig = raw_doc.splitlines()[0].strip()
+            symbol_info = {
+                "id": sym_id,
+                "product": row["product"],
+                "kind": row["kind"],
+                "fqname": row["fqname"],
+                "name": row["name"],
+                "signature": sig,
+                "summary": _summarize_doc(raw_doc),
+                "release": row["release"],
+                "interface": row["interface"],
+                "members": [],
+                "edges_out": [],
+                "edges_in": [],
+            }
         source = cur.execute(
             "SELECT source_path, sha256, sdk_version, artifact_sha256, rea_evidence_id "
             "FROM api_sources WHERE id = ?",
@@ -341,18 +511,20 @@ def get(
                 LIMIT ?
             """, (sym_id, limit))
             for m in cur.fetchall():
-                member_doc = (m["doc"] or "").strip()
-                public_status, validation_status = _api_status(row["interface"], member_doc)
-                symbol_info["members"].append({
+                member_entry: dict[str, Any] = {
                     "kind": m["kind"],
                     "name": m["name"],
                     "signature": m["signature"] or "",
                     "return_type": m["return_type"] or "",
                     "is_inherited": bool(m["is_inherited"]),
-                    "doc": member_doc,
-                    "public_status": public_status,
-                    "validation_status": validation_status
-                })
+                }
+                if include_docs:
+                    member_doc = (m["doc"] or "").strip()
+                    public_status, validation_status = _api_status(row["interface"], member_doc)
+                    member_entry["doc"] = member_doc
+                    member_entry["public_status"] = public_status
+                    member_entry["validation_status"] = validation_status
+                symbol_info["members"].append(member_entry)
 
         if "edges" in include:
             # 出邊 (此型別返回或擁有哪些型別)
@@ -400,7 +572,7 @@ def path(
     max_depth: int = 4,
     release: Optional[str] = None,
     interface: Optional[str] = None,
-    report_ambiguity: bool = False,
+    report_ambiguity: bool = True,
 ) -> list[dict] | dict:
     """在型別關係圖上進行 BFS 搜尋，找出物件存取路徑"""
     conn = _get_connection()

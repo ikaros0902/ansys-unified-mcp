@@ -8,6 +8,11 @@ from ansys_unified_mcp.core.security_middleware import (
     security_middleware,
 )
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
+from ansys_unified_mcp.schemas import (
+    GeometryExecuteBatchInput,
+    GeometrySimplifyHeatsinkInput,
+    validate_flat_pydantic,
+)
 from ansys_unified_mcp.products.geometry import call_dispatch as sim_impl
 from typing import Any, List, Dict
 import functools
@@ -282,6 +287,7 @@ async def geometry_simplify_ram_batch(ram: str, socket: str, motherboard: str = 
     return "\n".join([c.text for c in res])
 
 @tool_geometry(name='geometry_simplify_heatsink')
+@validate_flat_pydantic(GeometrySimplifyHeatsinkInput)
 async def geometry_simplify_heatsink(source: str, result_name: str = None, density: float = None, material: str = 'aluminum', keep_source: bool = True, named_selection: str = 'hs_bottom', name_density_suffix: bool = True, hole_min_dia_mm: float = 2.5, extra_sources: List[str] = None, body_densities: Dict[str, Any] = None, all_instances: bool = False, contact_body: str = None, fin_box: str = 'largest', hole_select: str = 'screw', timeout_s: float = 600, diagnose_only: bool = False) -> dict:
     """Simplify a heatsink into a block assembly with equivalent density.
 
@@ -704,6 +710,7 @@ async def geometry_close() -> dict:
 
 
 @tool_geometry(name='geometry_execute_batch')
+@validate_flat_pydantic(GeometryExecuteBatchInput)
 async def geometry_execute_batch(operations: List[Dict[str, Any]], stop_on_error: bool = False) -> dict:
     """Run a sequence of geometry operations in one batch call.
 

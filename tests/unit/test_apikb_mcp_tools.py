@@ -137,3 +137,90 @@ def test_federated_ro_no_empty_sqlite_created(tmp_path):
     assert query_cross_domain_bridge(coupling_type="FSI", subgraphs_dir=subgraphs_dir) == []
     assert not (subgraphs_dir / "multiphysics_bridge.sqlite").exists()
     assert not (tmp_path / "multiphysics_bridge.sqlite").exists()
+
+
+def test_api_get_compact_projection_default_and_include_docs():
+    compact = api_get("Analysis", product="mechanical")
+    assert compact["ok"] is True
+    sym = compact["symbol"]
+    for key in ("fqname", "name", "kind", "signature", "summary", "edges_out", "edges_in"):
+        assert key in sym
+    assert "doc" not in sym
+    assert "public_status" not in sym
+    assert "validation_status" not in sym
+    assert len(sym["members"]) > 0
+    first_member = sym["members"][0]
+    assert "doc" not in first_member
+    assert "public_status" not in first_member
+    assert "validation_status" not in first_member
+
+    full = api_get("Analysis", product="mechanical", include_docs=True)
+    assert full["ok"] is True
+    full_sym = full["symbol"]
+    assert "doc" in full_sym
+    assert "public_status" in full_sym
+    assert "validation_status" in full_sym
+    assert "doc" in full_sym["members"][0]
+    assert "public_status" in full_sym["members"][0]
+
+
+def test_api_search_kind_filter_sources_dedup_prefix_and_synonyms():
+    from ansys_unified_mcp.analytics.apikb.synonyms import ENGINEERING_SYNONYMS
+
+    assert len(ENGINEERING_SYNONYMS) >= 20
+
+    res = api_search("Analysis", product="mechanical", kind="class", top_k=5)
+    assert res["ok"] is True
+    assert isinstance(res["sources"], dict) and len(res["sources"]) >= 1
+    assert len(res["results"]) > 0
+    for item in res["results"]:
+        assert "source" not in item
+        assert item["source_id"] in res["sources"]
+        assert item["item_type"] == "symbol"
+        assert item["kind"] == "class"
+
+    method_res = api_search("AddFixedSupport", product="mechanical", kind="method", top_k=5)
+    assert method_res["ok"] is True
+    assert len(method_res["results"]) > 0
+    assert all(r["kind"] == "method" for r in method_res["results"])
+
+    short_res = api_search("Id", product="mechanical", top_k=5)
+    assert short_res["ok"] is True
+    assert len(short_res["results"]) > 0
+
+    syn_res = api_search("cantilever", top_k=5)
+    assert syn_res["ok"] is True
+    assert len(syn_res["results"]) > 0
+
+
+def test_api_path_reports_ambiguity_by_default():
+    res = api_path("Analysis", "EquivalentStress")
+    assert res["ok"] is False
+    assert res["ambiguous"] is True
+    assert len(res["from_candidates"]) > 1
+
+
+def test_ans_search_official_examples_compact_and_cached(monkeypatch):
+    import json
+    from ansys_unified_mcp.tools.apikb_tools import ans_search_official_examples
+
+    compact_res = ans_search_official_examples("cantilever", top_k=3)
+    assert compact_res["ok"] is True
+    assert compact_res["compact"] is True
+    assert compact_res["count"] >= 1
+    for item in compact_res["results"]:
+        assert "steps" not in item["example"]
+
+    calls = []
+    orig_load = json.load
+
+    def tracked_load(*args, **kwargs):
+        calls.append(1)
+        return orig_load(*args, **kwargs)
+
+    monkeypatch.setattr(json, "load", tracked_load)
+    full_res = ans_search_official_examples("cantilever", top_k=3, compact=False)
+    assert full_res["ok"] is True
+    assert full_res["compact"] is False
+    assert "steps" in full_res["results"][0]["example"]
+    assert calls == []

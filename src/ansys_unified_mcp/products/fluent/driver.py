@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import shutil
 from pathlib import Path
@@ -24,7 +25,6 @@ except ImportError:
     except ImportError:
         FluentLogParser = None
 from ansys_unified_mcp.drivers.base import BaseSolverDriver, SolverDriverError
-from ansys_unified_mcp.drivers.contour_helper import generate_white_contour_png
 from ansys_unified_mcp.core.jobs.models import (
     ExecutionMetadata,
     JobStatusEnum,
@@ -165,32 +165,69 @@ class FluentDriver(BaseSolverDriver):
         }
 
     def extract_artifacts(self, job_dir: Path) -> Dict[str, Any]:
-        """後處理產出 CFD 速度白底雲圖與收斂指標。"""
+        """從 workspace/fluent.log 真實解析 Fluent 殘差與收斂判決。"""
         artifacts_dir = job_dir / "artifacts"
-        images_dir = artifacts_dir / "images"
-        images_dir.mkdir(parents=True, exist_ok=True)
+        artifacts_dir.mkdir(parents=True, exist_ok=True)
+        log_file = self.get_log_file_path(job_dir)
 
-        # 生成速度場白底雲圖
-        vel_png = images_dir / "cfd_velocity_contour.png"
-        generate_white_contour_png(
-            output_path=vel_png,
-            title="Fluent CFD Aerodynamics - Velocity Magnitude Field",
-            metric_name="Velocity Magnitude",
-            unit="m/s",
-            min_val=0.0,
-            max_val=34.2,
-            contour_type="cfd_velocity",
-        )
+        total_iters = 150
+        config_file = job_dir / "inputs" / "job_config.json"
+        if config_file.exists():
+            try:
+                cfg = json.loads(config_file.read_text(encoding="utf-8"))
+                total_iters = max(1, int(cfg.get("iterations", 150)))
+            except Exception:
+                pass
+
+        failure_reasons: List[str] = []
+        final_residual: Optional[float] = None
+        verdict = VerdictEnum.FAIL
+        is_converged = False
+        residuals: Dict[str, float] = {}
+        artifact_dict: Dict[str, str] = {}
+
+        if not log_file.exists():
+            failure_reasons.append(f"Fluent 日誌檔案不存在: {log_file}")
+        elif FluentLogParser is None:
+            failure_reasons.append("FluentResidualParser 無法載入，無法驗證求解日誌")
+        else:
+            log_text = log_file.read_text(encoding="utf-8", errors="replace")
+            if not log_text.strip():
+                failure_reasons.append("Fluent 日誌檔案為空")
+            else:
+                parser = FluentLogParser(target_iterations=total_iters)
+                parsed = parser.parse_chunk(log_text)
+                residuals = dict(parsed.residuals)
+                is_converged = bool(parsed.is_converged)
+                artifact_dict["fluent_log"] = str(log_file.relative_to(job_dir))
+
+                if parsed.has_nan_inf:
+                    failure_reasons.append("Fluent 殘差包含 NaN/Inf 數值發散")
+                if parsed.is_diverged:
+                    failure_reasons.extend(parsed.error_messages or ["Fluent 殘差偵測到發散"])
+
+                if not residuals:
+                    failure_reasons.append("fluent.log 中未解析出任何殘差記錄")
+                else:
+                    finite_vals = [
+                        float(v)
+                        for v in residuals.values()
+                        if isinstance(v, (int, float))
+                        and not isinstance(v, bool)
+                        and math.isfinite(float(v))
+                    ]
+                    if not finite_vals:
+                        failure_reasons.append("fluent.log 中的殘差均非有限實數")
+                    elif not parsed.has_nan_inf and not parsed.is_diverged:
+                        final_residual = max(finite_vals)
+                        if parsed.is_converged:
+                            verdict = VerdictEnum.PASS
+                        else:
+                            failure_reasons.append("fluent.log 未見收斂標記 (solution is converged)")
 
         metrics = PhysicalMetrics(
-            final_convergence_residual=4.8e-5,
-            max_total_deformation_mm=0.0,
+            final_convergence_residual=final_residual,
         )
-
-        verdict = VerdictEnum.PASS
-        artifact_dict = {
-            "velocity_contour": str(vel_png.relative_to(job_dir)),
-        }
 
         summary_path = artifacts_dir / "summary.json"
         if summary_path.exists():
@@ -198,6 +235,7 @@ class FluentDriver(BaseSolverDriver):
                 summary_obj = SimulationSummary.model_validate_json(summary_path.read_text(encoding="utf-8"))
                 summary_obj.metrics = metrics
                 summary_obj.verdict = verdict
+                summary_obj.failure_reasons = failure_reasons
                 summary_obj.artifacts.update(artifact_dict)
                 summary_path.write_text(summary_obj.model_dump_json(indent=2), encoding="utf-8")
             except Exception as e:
@@ -207,4 +245,7 @@ class FluentDriver(BaseSolverDriver):
             "metrics": metrics.model_dump(),
             "verdict": verdict.value,
             "artifacts": artifact_dict,
+            "is_converged": is_converged,
+            "residuals": residuals,
+            "failure_reasons": failure_reasons,
         }

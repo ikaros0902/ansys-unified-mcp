@@ -1034,3 +1034,238 @@ def test_api_check_connection_avoids_duplicate_probe_roundtrip(controller, monke
     assert len(fake.scripts_run) == 2
     assert fake.scripts_run[0] == "pass"
 
+
+def test_api_run_checks_script_result_status(controller, monkeypatch):
+    """api._run detects non-success MechanicalScriptResult.status even if stdout looks like JSON."""
+    from ansys_unified_mcp.products.mechanical import api
+    from ansys_unified_mcp.products.mechanical.facade import MechanicalScriptResult
+
+    monkeypatch.setattr(api, "controller", controller)
+    monkeypatch.setattr(controller, "run_script", lambda script, timeout=None: MechanicalScriptResult('{"ok": true}', "error"))
+    res_err = api._run("print(1)")
+    assert res_err.status == "error"
+    parsed_err = api._parse_mechanical_output(res_err)
+    assert parsed_err["ok"] is False
+    assert parsed_err["verified"] is False
+
+    monkeypatch.setattr(controller, "run_script", lambda script, timeout=None: MechanicalScriptResult("", "unknown"))
+    res_unk = api._run("print(1)")
+    assert res_unk.status == "unknown"
+    parsed_unk = api._parse_mechanical_output(res_unk)
+    assert parsed_unk["ok"] is False
+    assert parsed_unk["verified"] is False
+
+
+def test_solve_analysis_verifies_solution_status(monkeypatch):
+    """solve_analysis rejects non-solved Solution.Status (SolveRequired, SolveFailed) and passes Done/Solved."""
+    import json
+    from ansys_unified_mcp.products.mechanical import api, solution_ops
+
+    monkeypatch.setattr(api, "_check_connection", lambda: None)
+
+    monkeypatch.setattr(api, "_run", lambda s, timeout=None: json.dumps({"ok": True, "solution_status": "SolutionStatusType.Done", "message": "Solve complete."}))
+    ok_res = solution_ops.solve_analysis()
+    assert ok_res["ok"] is True
+    assert ok_res["verified"] is True
+
+    for bad_status in ("SolutionStatusType.SolveRequired", "ObjectState.SolveFailed", "Unknown"):
+        monkeypatch.setattr(api, "_run", lambda s, timeout=None, st=bad_status: json.dumps({"ok": True, "solution_status": st, "message": f"Solve complete. Status: {st}"}))
+        bad_res = solution_ops.solve_analysis()
+        assert bad_res["ok"] is False
+        assert bad_res["verified"] is False
+
+
+def test_tune_cfl_mesh_returns_estimate_only_without_fake_verified(monkeypatch):
+    """tune_cfl_mesh computes target element size and explicitly sets estimate_only=True, verified=False."""
+    import json
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.mechanical import api, mesh_ops
+
+    captured_scripts: list[str] = []
+
+    class FakeMesh:
+        Nodes = 1200
+        Elements = 800
+
+    fake_ext_api = SimpleNamespace(
+        DataModel=SimpleNamespace(Project=SimpleNamespace(Model=SimpleNamespace(Mesh=FakeMesh())))
+    )
+
+    def run_in_fake_env(script, timeout=None):
+        captured_scripts.append(script)
+        import io
+        from contextlib import redirect_stdout
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exec(script, {"ExtAPI": fake_ext_api})
+        return buf.getvalue()
+
+    monkeypatch.setattr(api, "_check_connection", lambda: None)
+    monkeypatch.setattr(api, "_run", run_in_fake_env)
+
+    res = mesh_ops.tune_cfl_mesh(target_timestep=1e-7)
+    assert "Mesh verified" not in captured_scripts[0]
+    assert res["ok"] is True
+    assert res["estimate_only"] is True
+    assert res["verified"] is False
+    assert res["target_element_size_mm"] == pytest.approx(0.5)
+    assert res["cfl_diagnostic"]["estimate_only"] is True
+
+    bad = mesh_ops.tune_cfl_mesh(target_timestep=0.0)
+    assert bad["ok"] is False
+    assert bad["verified"] is False
+
+
+def test_assign_materials_from_bom_exact_priority_and_ambiguous_rejection(monkeypatch):
+    """assign_materials_from_bom prefers exact match and flags multi-target substring matches without corrupting."""
+    import io
+    from contextlib import redirect_stdout
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.mechanical import api, solution_ops
+
+    class FakeBody:
+        def __init__(self, name: str):
+            self.Name = name
+            self.Material = "Unassigned"
+
+    bodies = [FakeBody("Chip"), FakeBody("Chip_Heatsink"), FakeBody("Plate_A"), FakeBody("Plate_B")]
+    fake_ext_api = SimpleNamespace(
+        DataModel=SimpleNamespace(
+            Project=SimpleNamespace(
+                Model=SimpleNamespace(
+                    Geometry=SimpleNamespace(GetChildren=lambda cat, rec: bodies)
+                )
+            )
+        )
+    )
+
+    def run_in_fake_env(script, timeout=None):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exec(
+                script,
+                {
+                    "ExtAPI": fake_ext_api,
+                    "DataModelObjectCategory": SimpleNamespace(Body="Body"),
+                },
+            )
+        return buf.getvalue()
+
+    monkeypatch.setattr(api, "_check_connection", lambda: None)
+    monkeypatch.setattr(api, "_run", run_in_fake_env)
+
+    res = solution_ops.assign_materials_from_bom(
+        bom_items=[
+            {"body_name": "Chip", "material_name": "Silicon"},
+            {"body_name": "Plate", "material_name": "Aluminum"},
+            {"body_name": "NoSuchBody", "material_name": "Copper"},
+        ]
+    )
+    assert res["ok"] is True
+    assert res["partial_failure"] is True
+    assert res["assigned_count"] == 1
+    assert bodies[0].Material == "Silicon"
+    assert bodies[1].Material == "Unassigned"
+    assert bodies[2].Material == "Unassigned"
+    assert bodies[3].Material == "Unassigned"
+    assert len(res["ambiguous"]) == 1
+    assert sorted(res["ambiguous"][0]["candidates"]) == ["Plate_A", "Plate_B"]
+
+    # If all items are ambiguous, ok must be False
+    res_all_amb = solution_ops.assign_materials_from_bom(
+        bom_items=[{"body_name": "Plate", "material_name": "Aluminum"}]
+    )
+    assert res_all_amb["ok"] is False
+    assert res_all_amb["verified"] is False
+
+
+def test_boundary_ops_verify_named_selection_ids_count(monkeypatch):
+    """All NamedSelection-based boundary_ops verify Location.Ids.Count > 0 before adding BCs."""
+    import io
+    from contextlib import redirect_stdout
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.mechanical import api, boundary_ops
+
+    added_bcs: list[str] = []
+
+    class FakeBC:
+        def __init__(self, kind: str):
+            self.kind = kind
+            self.Location = None
+            self.DefineBy = None
+            self.Magnitude = SimpleNamespace(Output=SimpleNamespace(SetDiscreteValue=lambda i, q: None))
+            comp = SimpleNamespace(Output=SimpleNamespace(SetDiscreteValue=lambda i, q: None))
+            self.XComponent = comp
+            self.YComponent = comp
+            self.ZComponent = comp
+            self.XRotation = comp
+            self.YRotation = comp
+            self.ZRotation = comp
+            added_bcs.append(kind)
+
+    class FakeAnalysis:
+        AddFixedSupport = lambda self: FakeBC("FixedSupport")
+        AddForce = lambda self: FakeBC("Force")
+        AddPressure = lambda self: FakeBC("Pressure")
+        AddFrictionlessSupport = lambda self: FakeBC("FrictionlessSupport")
+        AddDisplacement = lambda self: FakeBC("Displacement")
+        AddRemoteDisplacement = lambda self: FakeBC("RemoteDisplacement")
+        AddRemoteForce = lambda self: FakeBC("RemoteForce")
+        AddMoment = lambda self: FakeBC("Moment")
+
+    ns_empty = SimpleNamespace(Name="NS_Empty", Location=SimpleNamespace(Ids=SimpleNamespace(Count=0)))
+    ns_valid = SimpleNamespace(Name="NS_Valid", Location=SimpleNamespace(Ids=SimpleNamespace(Count=3)))
+
+    fake_ext_api = SimpleNamespace(
+        DataModel=SimpleNamespace(
+            Project=SimpleNamespace(
+                Model=SimpleNamespace(
+                    Analyses=[FakeAnalysis()],
+                    GetChildren=lambda cat, rec: [ns_empty, ns_valid],
+                )
+            )
+        )
+    )
+
+    def run_in_fake_env(script, timeout=None):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            exec(
+                script,
+                {
+                    "ExtAPI": fake_ext_api,
+                    "DataModelObjectCategory": SimpleNamespace(NamedSelection="NS"),
+                    "LoadDefineBy": SimpleNamespace(Components="Components"),
+                    "Quantity": lambda v, u: (v, u),
+                },
+            )
+        return buf.getvalue()
+
+    monkeypatch.setattr(api, "_check_connection", lambda: None)
+    monkeypatch.setattr(api, "_run", run_in_fake_env)
+
+    bc_calls = [
+        lambda ns: boundary_ops.add_fixed_support(ns),
+        lambda ns: boundary_ops.add_force(ns, fx_n=10.0),
+        lambda ns: boundary_ops.add_pressure(ns, magnitude_pa=100.0),
+        lambda ns: boundary_ops.add_frictionless_support(ns),
+        lambda ns: boundary_ops.add_displacement(ns, x_mm=0.0),
+        lambda ns: boundary_ops.add_remote_displacement(ns, x_mm=0.0),
+        lambda ns: boundary_ops.add_remote_force(ns, fx_n=5.0),
+        lambda ns: boundary_ops.add_moment(ns, mz_nm=2.0),
+    ]
+
+    for call in bc_calls:
+        res_empty = call("NS_Empty")
+        assert res_empty["ok"] is False
+        assert res_empty["verified"] is False
+        assert res_empty["entity_count"] == 0
+    assert added_bcs == []
+
+    for call in bc_calls:
+        res_ok = call("NS_Valid")
+        assert res_ok["ok"] is True
+        assert res_ok["verified"] is True
+        assert res_ok["entity_count"] == 3
+    assert len(added_bcs) == 8
+

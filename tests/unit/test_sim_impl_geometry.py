@@ -77,7 +77,12 @@ def test_list_named_selections_empty():
          patch.object(sim_impl, "_geom_get_design", return_value=design):
         text = _call("geometry_list_named_selections")
 
-    assert text == "當前設計無具名選擇"
+    payload = json.loads(text)
+    assert payload["ok"] is True
+    assert payload["verified"] is True
+    assert payload["partial_failure"] is False
+    assert payload["named_selections"] == []
+    assert "當前設計無具名選擇" in payload["output"]
 
 
 def test_list_named_selections_not_connected():

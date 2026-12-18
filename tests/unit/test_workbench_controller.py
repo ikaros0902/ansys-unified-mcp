@@ -1205,3 +1205,77 @@ def test_probe_cache_keys_by_client_id_and_record_token_preventing_id_reuse_coll
     # Keys are 2-tuples (id(client), record_token)
     keys = list(WorkbenchController._PROBE_CACHE.keys())
     assert all(isinstance(k, tuple) and len(k) == 2 and k[0] == id(first) for k in keys)
+
+
+def test_tools_batch_checks_returncode_anchored_errors_and_skips_log_polling(tmp_path, monkeypatch):
+    """Workbench batch tools require returncode==0, use line-anchored error regex, and do not poll post-exit."""
+    from pathlib import Path
+    from ansys_unified_mcp.bridges import transport as _transport
+    from ansys_unified_mcp.products.workbench import tools_batch
+
+    fake_runwb2 = tmp_path / "RunWB2.exe"
+    fake_runwb2.write_text("stub", encoding="utf-8")
+    monkeypatch.setattr(_transport, "get_runwb2", lambda: fake_runwb2)
+    monkeypatch.setattr(tools_batch, "resolve_workbench_command", lambda j, batch=True: [str(fake_runwb2), "-B", "-R", str(j)])
+    monkeypatch.setattr(
+        _transport,
+        "wait_for_log_marker",
+        lambda *args, **kwargs: (_ for _ in ()).throw(AssertionError("wait_for_log_marker must not be called")),
+    )
+
+    state = {"rc": 0, "log": "", "create_proj": True, "create_temps": False}
+
+    def fake_run_guarded(cmd, cwd, timeout_seconds):
+        out = Path(cwd)
+        if state["create_proj"]:
+            for wb in out.glob("*_create_*.wbjn"):
+                proj_name = wb.name.split("_create_")[0] + ".wbpj"
+                (out / proj_name).write_text("wbpj", encoding="utf-8")
+                log_name = wb.with_suffix(".log")
+                log_name.write_text(state["log"], encoding="utf-8")
+        if (out / "run_thermal_bar.wbjn").exists():
+            (out / "workbench_run.log").write_text(state["log"], encoding="utf-8")
+            if state["create_temps"]:
+                (out / "thermal_nodal_temperatures.txt").write_text("1 25.0\n2 85.0\n", encoding="utf-8")
+        return {"returncode": state["rc"], "stdout": "", "stderr": ""}
+
+    monkeypatch.setattr(tools_batch, "run_guarded_process", fake_run_guarded)
+
+    # 1. Non-zero returncode must fail even if project and marker exist
+    state.update({"rc": 1, "log": "ANSYS_WORKBENCH_MCP_DONE\n", "create_proj": True})
+    res_rc = tools_batch.create_workbench_analysis_system(
+        analysis_type="static_structural",
+        project_dir=str(tmp_path / "case_rc"),
+        project_name="proj_rc",
+    )
+    assert res_rc["ok"] is False
+    assert res_rc["verified"] is False
+
+    # 2. Benign substring like "0 errors" must pass when returncode == 0
+    state.update({"rc": 0, "log": "0 errors, 0 warnings\nANSYS_WORKBENCH_MCP_DONE\n"})
+    res_benign = tools_batch.create_workbench_analysis_system(
+        analysis_type="static_structural",
+        project_dir=str(tmp_path / "case_ok"),
+        project_name="proj_ok",
+    )
+    assert res_benign["ok"] is True
+    assert res_benign["verified"] is True
+
+    # 3. Line-anchored ERROR must fail steady-state thermal creation
+    state.update({"rc": 0, "log": "ERROR: License checkout failed\nANSYS_WORKBENCH_MCP_DONE\n"})
+    res_err = tools_batch.create_steady_state_thermal_system(
+        project_dir=str(tmp_path / "case_thermal_err"),
+        project_name="proj_therm",
+    )
+    assert res_err["ok"] is False
+    assert res_err["verified"] is False
+
+    # 4. Thermal bar demo succeeds post-exit without polling
+    demo_dir = tmp_path / "demo"
+    demo_dir.mkdir(parents=True, exist_ok=True)
+    monkeypatch.setattr(tools_batch.security_middleware, "guard_path", lambda p, access_type="write": Path(p))
+    state.update({"rc": 0, "log": "Solver summary: 0 errors\nANSYS_WORKBENCH_MCP_DONE\n", "create_temps": True})
+    res_demo = tools_batch.create_and_run_thermal_bar_demo(project_dir=str(demo_dir))
+    assert res_demo["ok"] is True
+    assert res_demo["verified"] is True
+    assert res_demo["node_count"] == 2

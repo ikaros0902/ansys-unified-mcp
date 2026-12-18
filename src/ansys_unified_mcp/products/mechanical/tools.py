@@ -7,11 +7,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Annotated, Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Optional, Sequence
 
 from pydantic import Field, WithJsonSchema
 
 from ansys_unified_mcp.shared import mcp, aliased_tool, as_envelope
+from ansys_unified_mcp.schemas import (
+    MechanicalAssignMaterialsFromBOMInput,
+    validate_flat_pydantic,
+)
 from ansys_unified_mcp.products.mechanical import api as mechanical_api
 from ansys_unified_mcp.products.mechanical.facade import (
     _UNPATCHED_IS_CONNECTED,
@@ -583,7 +587,7 @@ def setup_and_solve_static_structural(
     fixed_support_ns: str,
     load_ns: str,
     force_magnitude_n: float,
-    force_direction: List[float] = [0.0, -1.0, 0.0],
+    force_direction: Sequence[float] = (0.0, -1.0, 0.0),
     mesh_element_size_mm: float = 5.0,
     analysis_index: int = 0,
 ) -> dict:
@@ -824,6 +828,7 @@ def mechanical_get_tree_hierarchy(max_depth: int = 5) -> dict:
 
 
 @aliased_tool(name="mechanical_assign_materials_from_bom", alias="assign_materials_from_bom")
+@validate_flat_pydantic(MechanicalAssignMaterialsFromBOMInput)
 def mechanical_assign_materials_from_bom(
     bom_items: Optional[List[Dict[str, Any]]] = None,
     csv_path: str = "",

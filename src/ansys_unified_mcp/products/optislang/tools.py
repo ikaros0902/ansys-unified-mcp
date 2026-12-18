@@ -13,6 +13,7 @@ SessionRegistry（與 Mechanical 一致），不再使用模組全域 session。
 from __future__ import annotations
 
 from ansys_unified_mcp.shared import mcp, aliased_tool, as_envelope as _envelope
+from ansys_unified_mcp.schemas import OptislangSetupMopInput, validate_flat_pydantic
 from ansys_unified_mcp.products.optislang import controller
 
 
@@ -62,6 +63,7 @@ def disconnect_optislang(shutdown: bool = True) -> dict:
 
 
 @aliased_tool(name="optislang_setup_mop", alias="setup_optislang_mop")
+@validate_flat_pydantic(OptislangSetupMopInput)
 def optislang_setup_mop(
     input_parameters: list[dict],
     output_responses: list[str],

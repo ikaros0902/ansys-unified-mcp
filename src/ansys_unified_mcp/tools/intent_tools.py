@@ -22,6 +22,11 @@ from typing import Any, Dict, List, Optional, Tuple
 logger = logging.getLogger("ansys-unified-mcp.tools.intent")
 
 from ansys_unified_mcp.shared import mcp, aliased_tool
+from ansys_unified_mcp.schemas import (
+    RandomVibrationWorkflowInput,
+    TrainSurrogateModelInput,
+    validate_flat_pydantic,
+)
 
 
 @aliased_tool(name="workflow_run_drop_test", alias="run_drop_test")
@@ -137,6 +142,7 @@ def run_shock_analysis(
 
 
 @aliased_tool(name="workflow_run_random_vibration", alias="run_random_vibration")
+@validate_flat_pydantic(RandomVibrationWorkflowInput)
 def run_random_vibration(
     cad_path: str,
     psd_table: List[Tuple[float, float]],
@@ -241,6 +247,7 @@ def run_thermal_warpage(
 
 
 @aliased_tool(name="workflow_train_surrogate_model", alias="train_surrogate_model")
+@validate_flat_pydantic(TrainSurrogateModelInput)
 def train_surrogate_model(
     workflow_config: Optional[Dict[str, Any]] = None,
     design_parameters: Optional[List[Dict[str, Any]]] = None,

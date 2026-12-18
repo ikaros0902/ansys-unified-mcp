@@ -1,7 +1,7 @@
 from __future__ import annotations
 import json
 import os
-from typing import Callable, Any, Sequence
+from typing import Any, Callable, Sequence, TypedDict
 from fastmcp import FastMCP
 
 from ansys_unified_mcp.core.data_sanitizer import sanitize_envelope_payload
@@ -62,11 +62,53 @@ def looks_like_error(text: str) -> bool:
     return any(marker in lowered for marker in _ERROR_MARKERS)
 
 
+class StructuredEnvelope(TypedDict, total=False):
+    """Canonical structured envelope contract for MCP tool responses.
+
+    - ``ok``: Overall success indicator (``partial_failure=True`` keeps ``ok=True``).
+    - ``verified``: Whether post-conditions / physical measurements were verified.
+    - ``partial_failure``: True when ``ok=True`` with non-fatal ``failed_items``/``warnings``.
+    """
+
+    ok: bool
+    verified: bool
+    partial_failure: bool
+    error: str
+    failed_items: list[Any]
+    warnings: list[str]
+
+
+def structured_envelope(
+    ok: bool = True,
+    *,
+    verified: bool | None = None,
+    partial_failure: bool = False,
+    failed_items: Sequence[Any] | None = None,
+    warnings: Sequence[str] | None = None,
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build a structured dict envelope conforming to the ok/verified/partial_failure contract."""
+    is_partial = bool(partial_failure)
+    effective_ok = True if is_partial else bool(ok)
+    effective_verified = effective_ok if verified is None else bool(verified)
+    env: dict[str, Any] = {
+        "ok": effective_ok,
+        "verified": effective_verified,
+        "partial_failure": is_partial,
+        **extra,
+    }
+    if is_partial or failed_items is not None:
+        env["failed_items"] = list(failed_items or [])
+    if is_partial or warnings is not None:
+        env["warnings"] = list(warnings or [])
+    return sanitize_envelope_payload(env)
+
+
 def as_envelope(data: Any = None) -> dict:
     """
     將工具回傳值正規化為扁平信封 dict（ARCHITECTURE.md 第 3 節慣例）：
 
-    - 成功：``{"ok": True, ...其他欄位}``
+    - 成功：``{"ok": True, ...其他欄位}``（結構化工具附帶 ``verified`` / ``partial_failure``）
     - 失敗：``{"ok": False, "error": "可讀的錯誤訊息"}``
 
     工具層一律回傳 dict 而非 JSON 字串：FastMCP 會自行序列化，回字串等於
@@ -75,9 +117,9 @@ def as_envelope(data: Any = None) -> dict:
 
     本函式容忍既有各種回傳形態，使遷移可逐檔進行：
 
-    - dict：補齊缺少的 ``ok``（預設 True）後原樣回傳
+    - dict：補齊缺少的 ``ok``（預設 True；若 ``partial_failure=True`` 則維持 True）後原樣回傳
     - str：優先嘗試解析為 JSON 物件；失敗則依 :func:`looks_like_error` 判定成敗後，
-      包裝為 ``{"ok": <判定結果>, "output": <原字串>}``
+      包裝為 ``{"ok": <判定結果>, "output": <原字串>}``（Wave C 前保留給未遷移字串工具）
     - None：視為無輸出的成功，回傳 ``{"ok": True}``
     - 其他型別：包裝為 ``{"ok": True, "result": <值>}``
     """
@@ -85,10 +127,21 @@ def as_envelope(data: Any = None) -> dict:
         return {"ok": True}
 
     if isinstance(data, dict):
-        if "ok" not in data:
-            # 僅含 error 欄位者視為失敗，其餘預設成功
-            data = {"ok": not bool(data.get("error")), **data}
-        return sanitize_envelope_payload(data)
+        out = dict(data)
+        is_partial = bool(out.get("partial_failure", False))
+        if "ok" not in out:
+            # 僅含 error 欄位者視為失敗；partial_failure=True 且無致命 error 視為部分成功
+            out = {"ok": True if (is_partial and not out.get("error")) else not bool(out.get("error")), **out}
+        else:
+            out["ok"] = True if is_partial else bool(out["ok"])
+        if "verified" in out:
+            out["verified"] = bool(out["verified"])
+        if "partial_failure" in out:
+            out["partial_failure"] = is_partial
+        if is_partial:
+            out.setdefault("failed_items", [])
+            out.setdefault("warnings", [])
+        return sanitize_envelope_payload(out)
 
     if isinstance(data, str):
         text = data.strip()
@@ -105,12 +158,25 @@ def as_envelope(data: Any = None) -> dict:
     return sanitize_envelope_payload({"ok": True, "result": data})
 
 
-def error_envelope(message: str, suggested_actions: Sequence[str] | None = None, **extra: Any) -> dict:
-    """建立失敗信封：``{"ok": False, "error": message, ...extra}``
-    
+def error_envelope(
+    message: str,
+    suggested_actions: Sequence[str] | None = None,
+    *,
+    verified: bool = False,
+    partial_failure: bool = False,
+    **extra: Any,
+) -> dict:
+    """建立失敗信封：``{"ok": False, "verified": False, "partial_failure": False, "error": message, ...extra}``
+
     遵循 mcp-builder 規範：若提供 suggested_actions，將包含可操作的下一步建議。
     """
-    env: dict[str, Any] = {"ok": False, "error": message, **extra}
+    env: dict[str, Any] = {
+        "ok": False,
+        "verified": bool(verified),
+        "partial_failure": bool(partial_failure),
+        "error": message,
+        **extra,
+    }
     if suggested_actions:
         env["suggested_actions"] = list(suggested_actions)
     return sanitize_envelope_payload(env)

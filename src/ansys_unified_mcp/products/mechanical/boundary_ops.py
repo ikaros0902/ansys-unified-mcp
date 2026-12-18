@@ -12,28 +12,62 @@ from typing import Optional
 
 from ansys_unified_mcp.products.mechanical import api
 
+_NS_VALIDATE = (
+    "if _ns is None:\n"
+    '    print(json.dumps({"ok": False, "verified": False, "partial_failure": False, "error": "Named selection not found: " + _NS_NAME}))\n'
+    "else:\n"
+    "    _ns_loc = getattr(_ns, 'Location', None)\n"
+    "    _ns_ids = getattr(_ns_loc, 'Ids', None) if _ns_loc is not None else None\n"
+    "    try:\n"
+    "        _ns_count = int(_ns_ids.Count) if hasattr(_ns_ids, 'Count') else (len(_ns_ids) if _ns_ids is not None else 0)\n"
+    "    except Exception:\n"
+    "        _ns_count = 0\n"
+    "    if _ns_count <= 0:\n"
+    '        print(json.dumps({"ok": False, "verified": False, "partial_failure": False, "entity_count": 0, "error": "Named selection is empty (0 scoped entities): " + _NS_NAME}))\n'
+    "    else:\n"
+)
+
+
+def _build_ns_bc_script(named_selection: str, body_lines: list[str]) -> str:
+    """組合具名選擇查詢與 Ids.Count > 0 前檢的純 ASCII IronPython 腳本。"""
+    safe_ns = api._esc(named_selection)
+    indented = "\n".join("        " + line for line in body_lines)
+    return (
+        "import json\n"
+        '_NS_NAME = "' + safe_ns + '"\n'
+        + api._NS_LOOKUP
+        + _NS_VALIDATE
+        + indented
+        + "\n"
+    )
+
+
+def _parse_bc_result(result: str) -> dict:
+    """解析邊界條件腳本輸出並標準化信封欄位 (ok, verified, partial_failure)。"""
+    try:
+        data = json.loads(result)
+        if isinstance(data, dict):
+            return api._normalize_dict_envelope(data)
+    except Exception:
+        pass
+    return api._parse_mechanical_output(result)
+
 
 def add_fixed_support(named_selection: str, analysis_index: int = 0) -> dict:
     """為指定具名選擇 (Named Selection) 施加固定支承 (Fixed Support)。"""
     err = api._check_connection()
     if err:
         return err
-    safe_ns = api._esc(named_selection)
-    script = (
-        "import json\n"
-        '_NS_NAME = "' + safe_ns + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _analysis = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "]\n"
-        "    _bc = _analysis.AddFixedSupport()\n"
-        "    _bc.Location = _ns\n"
-        '    print(json.dumps({"ok": True, "message": "Fixed Support added"}))\n'
+    script = _build_ns_bc_script(
+        named_selection,
+        [
+            "_analysis = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "]",
+            "_bc = _analysis.AddFixedSupport()",
+            "_bc.Location = _ns",
+            'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Fixed Support added"}))',
+        ],
     )
-    result = api._run(script)
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(script))
 
 
 def add_force(
@@ -47,26 +81,20 @@ def add_force(
     err = api._check_connection()
     if err:
         return err
-    safe_ns = api._esc(named_selection)
-    script = (
-        "import json\n"
-        '_NS_NAME = "' + safe_ns + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _analysis = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "]\n"
-        "    _bc = _analysis.AddForce()\n"
-        "    _bc.Location = _ns\n"
-        "    _bc.DefineBy = LoadDefineBy.Components\n"
-        "    _bc.XComponent.Output.SetDiscreteValue(0, Quantity(" + str(fx_n) + ', "N"))\n'
-        "    _bc.YComponent.Output.SetDiscreteValue(0, Quantity(" + str(fy_n) + ', "N"))\n'
-        "    _bc.ZComponent.Output.SetDiscreteValue(0, Quantity(" + str(fz_n) + ', "N"))\n'
-        '    print(json.dumps({"ok": True, "message": "Force added"}))\n'
+    script = _build_ns_bc_script(
+        named_selection,
+        [
+            "_analysis = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "]",
+            "_bc = _analysis.AddForce()",
+            "_bc.Location = _ns",
+            "_bc.DefineBy = LoadDefineBy.Components",
+            "_bc.XComponent.Output.SetDiscreteValue(0, Quantity(" + str(fx_n) + ', "N"))',
+            "_bc.YComponent.Output.SetDiscreteValue(0, Quantity(" + str(fy_n) + ', "N"))',
+            "_bc.ZComponent.Output.SetDiscreteValue(0, Quantity(" + str(fz_n) + ', "N"))',
+            'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Force added"}))',
+        ],
     )
-    result = api._run(script)
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(script))
 
 
 def add_pressure(named_selection: str, magnitude_pa: float, analysis_index: int = 0) -> dict:
@@ -74,23 +102,17 @@ def add_pressure(named_selection: str, magnitude_pa: float, analysis_index: int 
     err = api._check_connection()
     if err:
         return err
-    safe_ns = api._esc(named_selection)
-    script = (
-        "import json\n"
-        '_NS_NAME = "' + safe_ns + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _analysis = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "]\n"
-        "    _bc = _analysis.AddPressure()\n"
-        "    _bc.Location = _ns\n"
-        "    _bc.Magnitude.Output.SetDiscreteValue(0, Quantity(" + str(magnitude_pa) + ', "Pa"))\n'
-        '    print(json.dumps({"ok": True, "message": "Pressure added"}))\n'
+    script = _build_ns_bc_script(
+        named_selection,
+        [
+            "_analysis = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "]",
+            "_bc = _analysis.AddPressure()",
+            "_bc.Location = _ns",
+            "_bc.Magnitude.Output.SetDiscreteValue(0, Quantity(" + str(magnitude_pa) + ', "Pa"))',
+            'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Pressure added"}))',
+        ],
     )
-    result = api._run(script)
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(script))
 
 
 def list_boundary_conditions(analysis_index: int = 0) -> dict:
@@ -104,11 +126,7 @@ def list_boundary_conditions(analysis_index: int = 0) -> dict:
         'bcs = [{"name": str(c.Name), "type": str(c.GetType().Name)} for c in analysis.Children]\n'
         'print(json.dumps({"boundary_conditions": bcs}))\n'
     )
-    result = api._run(script)
-    try:
-        return {"ok": True, **json.loads(result)}
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(script))
 
 
 def add_frictionless_support(named_selection: str, analysis_index: int = 0) -> dict:
@@ -116,21 +134,15 @@ def add_frictionless_support(named_selection: str, analysis_index: int = 0) -> d
     err = api._check_connection()
     if err:
         return err
-    result = api._run(
-        "import json\n"
-        '_NS_NAME = "' + api._esc(named_selection) + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _bc = ExtAPI.DataModel.Project.Model.Analyses["
-        + str(analysis_index)
-        + "].AddFrictionlessSupport()\n"
-        "    _bc.Location = _ns\n"
-        '    print(json.dumps({"ok": True, "message": "Frictionless Support added"}))\n'
+    script = _build_ns_bc_script(
+        named_selection,
+        [
+            "_bc = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "].AddFrictionlessSupport()",
+            "_bc.Location = _ns",
+            'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Frictionless Support added"}))',
+        ],
     )
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(script))
 
 
 def add_displacement(
@@ -145,36 +157,30 @@ def add_displacement(
     if err:
         return err
 
-    def comp_line(comp, val):
+    def comp_line(comp: str, val: float | None) -> str | None:
         if val is None:
-            return ""
+            return None
         return (
-            "    _bc."
+            "_bc."
             + comp
             + "Component.Output.SetDiscreteValue(0, Quantity("
             + str(val / 1000.0)
-            + ', "m"))\n'
+            + ', "m"))'
         )
 
-    result = api._run(
-        "import json\n"
-        '_NS_NAME = "' + api._esc(named_selection) + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _bc = ExtAPI.DataModel.Project.Model.Analyses["
-        + str(analysis_index)
-        + "].AddDisplacement()\n"
-        "    _bc.Location = _ns\n"
-        "    _bc.DefineBy = LoadDefineBy.Components\n"
-        + comp_line("X", x_mm)
-        + comp_line("Y", y_mm)
-        + comp_line("Z", z_mm)
-        + '    print(json.dumps({"ok": True, "message": "Displacement added"}))\n'
+    lines = [
+        "_bc = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "].AddDisplacement()",
+        "_bc.Location = _ns",
+        "_bc.DefineBy = LoadDefineBy.Components",
+    ]
+    for comp, val in (("X", x_mm), ("Y", y_mm), ("Z", z_mm)):
+        cl = comp_line(comp, val)
+        if cl:
+            lines.append(cl)
+    lines.append(
+        'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Displacement added"}))'
     )
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(_build_ns_bc_script(named_selection, lines)))
 
 
 def add_remote_displacement(
@@ -192,49 +198,44 @@ def add_remote_displacement(
     if err:
         return err
 
-    def trans_line(comp, val):
+    def trans_line(comp: str, val: float | None) -> str | None:
         if val is None:
-            return ""
+            return None
         return (
-            "    _bc."
+            "_bc."
             + comp
             + "Component.Output.SetDiscreteValue(0, Quantity("
             + str(val / 1000.0)
-            + ', "m"))\n'
+            + ', "m"))'
         )
 
-    def rot_line(comp, val):
+    def rot_line(comp: str, val: float | None) -> str | None:
         if val is None:
-            return ""
+            return None
         return (
-            "    _bc."
+            "_bc."
             + comp
             + "Rotation.Output.SetDiscreteValue(0, Quantity("
             + str(val)
-            + ', "deg"))\n'
+            + ', "deg"))'
         )
 
-    result = api._run(
-        "import json\n"
-        '_NS_NAME = "' + api._esc(named_selection) + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _bc = ExtAPI.DataModel.Project.Model.Analyses["
-        + str(analysis_index)
-        + "].AddRemoteDisplacement()\n"
-        "    _bc.Location = _ns\n"
-        + trans_line("X", x_mm)
-        + trans_line("Y", y_mm)
-        + trans_line("Z", z_mm)
-        + rot_line("X", rot_x_deg)
-        + rot_line("Y", rot_y_deg)
-        + rot_line("Z", rot_z_deg)
-        + '    print(json.dumps({"ok": True, "message": "Remote Displacement added"}))\n'
+    lines = [
+        "_bc = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "].AddRemoteDisplacement()",
+        "_bc.Location = _ns",
+    ]
+    for comp, val in (("X", x_mm), ("Y", y_mm), ("Z", z_mm)):
+        tl = trans_line(comp, val)
+        if tl:
+            lines.append(tl)
+    for comp, val in (("X", rot_x_deg), ("Y", rot_y_deg), ("Z", rot_z_deg)):
+        rl = rot_line(comp, val)
+        if rl:
+            lines.append(rl)
+    lines.append(
+        'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Remote Displacement added"}))'
     )
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(_build_ns_bc_script(named_selection, lines)))
 
 
 def add_standard_gravity(
@@ -262,12 +263,9 @@ def add_standard_gravity(
         "_grav.ZComponent.Output.SetDiscreteValue(0, Quantity("
         + str(z_component * 9.80665)
         + ', "m s^-2"))\n'
-        'print(json.dumps({"ok": True, "message": "Standard Earth Gravity added"}))\n'
+        'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "message": "Standard Earth Gravity added"}))\n'
     )
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(result)
 
 
 def add_remote_force(
@@ -281,25 +279,19 @@ def add_remote_force(
     err = api._check_connection()
     if err:
         return err
-    result = api._run(
-        "import json\n"
-        '_NS_NAME = "' + api._esc(named_selection) + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _bc = ExtAPI.DataModel.Project.Model.Analyses["
-        + str(analysis_index)
-        + "].AddRemoteForce()\n"
-        "    _bc.Location = _ns\n"
-        "    _bc.DefineBy = LoadDefineBy.Components\n"
-        "    _bc.XComponent.Output.SetDiscreteValue(0, Quantity(" + str(fx_n) + ', "N"))\n'
-        "    _bc.YComponent.Output.SetDiscreteValue(0, Quantity(" + str(fy_n) + ', "N"))\n'
-        "    _bc.ZComponent.Output.SetDiscreteValue(0, Quantity(" + str(fz_n) + ', "N"))\n'
-        '    print(json.dumps({"ok": True, "message": "Remote Force added"}))\n'
+    script = _build_ns_bc_script(
+        named_selection,
+        [
+            "_bc = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "].AddRemoteForce()",
+            "_bc.Location = _ns",
+            "_bc.DefineBy = LoadDefineBy.Components",
+            "_bc.XComponent.Output.SetDiscreteValue(0, Quantity(" + str(fx_n) + ', "N"))',
+            "_bc.YComponent.Output.SetDiscreteValue(0, Quantity(" + str(fy_n) + ', "N"))',
+            "_bc.ZComponent.Output.SetDiscreteValue(0, Quantity(" + str(fz_n) + ', "N"))',
+            'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Remote Force added"}))',
+        ],
     )
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(script))
 
 
 def add_moment(
@@ -313,22 +305,16 @@ def add_moment(
     err = api._check_connection()
     if err:
         return err
-    result = api._run(
-        "import json\n"
-        '_NS_NAME = "' + api._esc(named_selection) + '"\n' + api._NS_LOOKUP + "if _ns is None:\n"
-        '    print(json.dumps({"ok": False, "error": "Named selection not found"}))\n'
-        "else:\n"
-        "    _bc = ExtAPI.DataModel.Project.Model.Analyses["
-        + str(analysis_index)
-        + "].AddMoment()\n"
-        "    _bc.Location = _ns\n"
-        "    _bc.DefineBy = LoadDefineBy.Components\n"
-        "    _bc.XComponent.Output.SetDiscreteValue(0, Quantity(" + str(mx_nm) + ', "N m"))\n'
-        "    _bc.YComponent.Output.SetDiscreteValue(0, Quantity(" + str(my_nm) + ', "N m"))\n'
-        "    _bc.ZComponent.Output.SetDiscreteValue(0, Quantity(" + str(mz_nm) + ', "N m"))\n'
-        '    print(json.dumps({"ok": True, "message": "Moment added"}))\n'
+    script = _build_ns_bc_script(
+        named_selection,
+        [
+            "_bc = ExtAPI.DataModel.Project.Model.Analyses[" + str(analysis_index) + "].AddMoment()",
+            "_bc.Location = _ns",
+            "_bc.DefineBy = LoadDefineBy.Components",
+            "_bc.XComponent.Output.SetDiscreteValue(0, Quantity(" + str(mx_nm) + ', "N m"))',
+            "_bc.YComponent.Output.SetDiscreteValue(0, Quantity(" + str(my_nm) + ', "N m"))',
+            "_bc.ZComponent.Output.SetDiscreteValue(0, Quantity(" + str(mz_nm) + ', "N m"))',
+            'print(json.dumps({"ok": True, "verified": True, "partial_failure": False, "entity_count": _ns_count, "message": "Moment added"}))',
+        ],
     )
-    try:
-        return json.loads(result)
-    except Exception:
-        return api._parse_mechanical_output(result)
+    return _parse_bc_result(api._run(script))
