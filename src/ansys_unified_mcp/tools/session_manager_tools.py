@@ -21,11 +21,14 @@ processors/cwd/ip/password/project_path/ini_timeout/key/shutdown），若展開
 
 from __future__ import annotations
 
+from functools import partial
 import importlib.metadata
 import importlib
 import os
 from pathlib import Path
 from typing import Any, Optional
+
+import anyio
 
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope, _VISIBILITY_STATE_KEY
 from ansys_unified_mcp.connection.session_manager import session_manager
@@ -286,17 +289,20 @@ async def ans_capture_screenshot(
         from ansys_unified_mcp.products.mechanical.tools import mechanical_screenshot
 
         return _envelope(
-            mechanical_screenshot(
-                file_path=file_path or "mechanical_screenshot.png",
-                target_name=target_name,
-                analysis_index=int(opts.get("analysis_index", 0)),
-                view=view,
-                fit=bool(opts.get("fit", True)),
-                width=width,
-                height=height,
-                background=str(opts.get("background", "white")),
-                capture_type=str(opts.get("capture_type", "image_and_legend")),
-                return_image=return_image,
+            await anyio.to_thread.run_sync(
+                partial(
+                    mechanical_screenshot,
+                    file_path=file_path or "mechanical_screenshot.png",
+                    target_name=target_name,
+                    analysis_index=int(opts.get("analysis_index", 0)),
+                    view=view,
+                    fit=bool(opts.get("fit", True)),
+                    width=width,
+                    height=height,
+                    background=str(opts.get("background", "white")),
+                    capture_type=str(opts.get("capture_type", "image_and_legend")),
+                    return_image=return_image,
+                )
             )
         )
 
@@ -337,12 +343,15 @@ async def ans_capture_screenshot(
         from ansys_unified_mcp.products.dpf.tools import dpf_screenshot
 
         return _envelope(
-            dpf_screenshot(
-                rst_path=str(rst_path),
-                file_path=file_path or "dpf_screenshot.png",
-                result_type=str(opts.get("result_type", "stress")),
-                copy_to_sandbox=bool(opts.get("copy_to_sandbox", True)),
-                return_image=return_image,
+            await anyio.to_thread.run_sync(
+                partial(
+                    dpf_screenshot,
+                    rst_path=str(rst_path),
+                    file_path=file_path or "dpf_screenshot.png",
+                    result_type=str(opts.get("result_type", "stress")),
+                    copy_to_sandbox=bool(opts.get("copy_to_sandbox", True)),
+                    return_image=return_image,
+                )
             )
         )
 
@@ -353,15 +362,18 @@ async def ans_capture_screenshot(
         from ansys_unified_mcp.products.dyna.tools import dyna_screenshot
 
         return _envelope(
-            dyna_screenshot(
-                d3plot_path=str(d3plot_path),
-                file_path=file_path or "dyna_screenshot.png",
-                fringe_component=int(opts.get("fringe_component", 9)),
-                view=view,
-                state=int(opts.get("state", -1)),
-                dry_run=bool(opts.get("dry_run", False)),
-                timeout=float(opts.get("timeout", 120.0)),
-                return_image=return_image,
+            await anyio.to_thread.run_sync(
+                partial(
+                    dyna_screenshot,
+                    d3plot_path=str(d3plot_path),
+                    file_path=file_path or "dyna_screenshot.png",
+                    fringe_component=int(opts.get("fringe_component", 9)),
+                    view=view,
+                    state=int(opts.get("state", -1)),
+                    dry_run=bool(opts.get("dry_run", False)),
+                    timeout=float(opts.get("timeout", 120.0)),
+                    return_image=return_image,
+                )
             )
         )
 

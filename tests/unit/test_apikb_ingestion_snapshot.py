@@ -61,10 +61,10 @@ def test_ingestion_fts_and_source_isolation(tmp_path):
         expected = conn.execute(
             "SELECT 'member', m.id, s.source_id FROM members m "
             "JOIN symbol_members sm ON sm.member_id=m.id "
-            "JOIN symbols s ON s.id=sm.symbol_id GROUP BY m.id, s.source_id"
+            "JOIN symbols s ON s.id=sm.symbol_id GROUP BY m.id, s.id"
         ).fetchall()
         assert sorted(rows) == sorted(expected)
-        assert len(rows) == 2
+        assert len(rows) == 4
     finally:
         conn.close()
 

@@ -12,6 +12,7 @@ future semantic layer.
 from __future__ import annotations
 
 import sqlite3
+import logging
 import os
 import tempfile
 import hashlib
@@ -26,6 +27,7 @@ from ansys_unified_mcp.analytics.docsearch import config as cfg
 from ansys_unified_mcp.analytics.docsearch.clean import clean_markdown
 
 _lock = threading.Lock()
+logger = logging.getLogger(__name__)
 
 # Column order in the FTS5 table: 0=doc, 1=ord, 2=heading, 3=body
 _BODY_COL = 3
@@ -143,7 +145,7 @@ def _needs_rebuild() -> bool:
         finally:
             con.close()
         if json.loads(state.get("extra_source_roots", "[]")) != sorted(
-            str(root.resolve()) for root in cfg.EXTRA_SOURCE_DIRS
+            str(root.resolve()) for root in cfg.EXTRA_SOURCE_DIRS if root.is_dir()
         ):
             return True
         manifest = cfg.DOCS_ROOT / "ANSYS_Document" / "_catalog" / "documents.json"
@@ -428,14 +430,19 @@ def build_index() -> dict:
 
             missing_extra_roots = [str(root) for root in cfg.EXTRA_SOURCE_DIRS if not root.is_dir()]
             if missing_extra_roots:
-                raise RuntimeError(
-                    "外部文件來源暫時不可用；保留現有索引，不以不完整來源重建。"
-                    f" missing_roots={missing_extra_roots}"
+                if cfg.INDEX_PATH.exists():
+                    raise RuntimeError(
+                        "外部文件來源暫時不可用；保留現有索引，不以不完整來源重建。"
+                        f" missing_roots={missing_extra_roots}"
+                    )
+                logger.warning(
+                    "冷啟動略過不存在的外部文件來源: missing_roots=%s",
+                    missing_extra_roots,
                 )
 
             con.execute(
                 "INSERT INTO index_state(key, value) VALUES ('extra_source_roots', ?)",
-                (json.dumps(sorted(str(root.resolve()) for root in cfg.EXTRA_SOURCE_DIRS)),),
+                (json.dumps(sorted(str(root.resolve()) for root in cfg.EXTRA_SOURCE_DIRS if root.is_dir())),),
             )
             if catalog_fingerprint != _catalog_fingerprint(force=True, documents=catalog_documents):
                 raise RuntimeError("建置期間文件清冊或正文已變更；保留現有索引。")

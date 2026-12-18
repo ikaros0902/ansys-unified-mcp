@@ -78,6 +78,12 @@ CREATE VIRTUAL TABLE IF NOT EXISTS search_fts USING fts5(
 );
 
 
+CREATE INDEX IF NOT EXISTS idx_edges_src ON edges(src_symbol_id);
+CREATE INDEX IF NOT EXISTS idx_edges_dst ON edges(dst_symbol_id);
+CREATE INDEX IF NOT EXISTS idx_symbols_name ON symbols(name);
+CREATE INDEX IF NOT EXISTS idx_symbols_fqname ON symbols(fqname);
+CREATE INDEX IF NOT EXISTS idx_sm_member ON symbol_members(member_id);
+
 -- Stage 3: Transitive Closure & Navigation
 CREATE TABLE IF NOT EXISTS api_navigation_closure (
     from_uid INTEGER NOT NULL,

@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 from pathlib import Path
+from unittest.mock import patch
+import base64
 import pytest
 
 from ansys_unified_mcp.core.jobs.manager import JobManager
@@ -280,3 +282,41 @@ class TestReportGenerator:
         assert "215.00 Hz" in md_text
         assert "PASS" in md_text
         assert (sandbox.artifacts_dir / "report_summary.md").exists()
+
+    def test_reporting_single_base64_and_cached_summary(self, tmp_path: Path) -> None:
+        """驗證雲圖 Base64 僅於 <img> 內嵌一次且 sandbox.get_summary() 在圖庫迴圈外只快取呼叫一次。"""
+        manager = JobManager(base_jobs_dir=tmp_path / "jobs")
+        sandbox = manager.create_job("drop_test", tag="dedup_and_cache")
+
+        png_header = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06"
+            b"\x00\x00\x00\x1f\x15c4\x00\x00\x00\nIDATx\x9cc\x00\x01\x00\x00\x05\x00\x01"
+            b"\r\n-\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+        img_payloads = {
+            "contour_a.png": png_header + b"A",
+            "contour_b.png": png_header + b"BB",
+            "contour_c.png": png_header + b"CCC",
+        }
+        for name, payload in img_payloads.items():
+            (sandbox.images_dir / name).write_bytes(payload)
+
+        generator = ReportGenerator()
+
+        with patch.object(sandbox, "get_summary", wraps=sandbox.get_summary) as get_summary_spy:
+            html_path = generator.build_overview_html(sandbox=sandbox, embed_images_base64=True)
+            assert get_summary_spy.call_count == 1
+
+        content = html_path.read_text(encoding="utf-8")
+        assert content.count("data:image/png;base64,") == len(img_payloads)
+        assert 'onclick="openModal(this)"' in content
+        assert "onclick=\"openModal('data:" not in content
+        assert "source.querySelector('img')" in content
+        for payload in img_payloads.values():
+            b64 = base64.b64encode(payload).decode("ascii")
+            assert content.count(f"data:image/png;base64,{b64}") == 1
+
+        with patch.object(sandbox, "get_summary", wraps=sandbox.get_summary) as gallery_spy:
+            gallery_html = generator._build_gallery_html(sandbox, embed_base64=True)
+            assert gallery_spy.call_count == 1
+        assert gallery_html.count("data:image/png;base64,") == len(img_payloads)

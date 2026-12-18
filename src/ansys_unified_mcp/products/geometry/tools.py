@@ -732,12 +732,17 @@ async def spaceclaim_run_script(
         dry_run: If True, check inputs and return the command without starting SpaceClaim.
         timeout: Execution timeout in seconds (default 120).
     """
+    import anyio
     from ansys_unified_mcp.products.geometry import controller
-    return controller.run_spaceclaim_headless(
-        script_content=script_content,
-        script_path=script_path,
-        working_dir=working_dir,
-        dry_run=dry_run,
-        timeout=timeout,
+
+    return await anyio.to_thread.run_sync(
+        functools.partial(
+            controller.run_spaceclaim_headless,
+            script_content=script_content,
+            script_path=script_path,
+            working_dir=working_dir,
+            dry_run=dry_run,
+            timeout=timeout,
+        )
     )
 

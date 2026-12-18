@@ -97,53 +97,52 @@ def validate_script(code: str, product: str, release: Optional[str] = None,
 
     conn = _get_connection()
     cur = conn.cursor()
+    try:
+        if release or interface:
+            cur.execute(
+                "SELECT 1 FROM api_sources WHERE product = ? "
+                "AND (? IS NULL OR release = ?) AND (? IS NULL OR interface = ?) LIMIT 1",
+                (product.lower(), release, release, interface, interface),
+            )
+            if cur.fetchone() is None:
+                return {
+                    **base,
+                    "verification_status": "coverage_unavailable",
+                    "coverage_available": False,
+                    "valid": None,
+                    "product": product,
+                    "release": release,
+                    "interface": interface,
+                    "checked_count": len(target_attrs),
+                    "error_count": 0,
+                    "errors": [],
+                    "message": "API 字典沒有此產品／版本／介面的來源快照；無法判定名稱是否存在。",
+                }
 
-    if release or interface:
-        cur.execute(
-            "SELECT 1 FROM api_sources WHERE product = ? "
-            "AND (? IS NULL OR release = ?) AND (? IS NULL OR interface = ?) LIMIT 1",
-            (product.lower(), release, release, interface, interface),
-        )
-        if cur.fetchone() is None:
-            conn.close()
-            return {
-                **base,
-                "verification_status": "coverage_unavailable",
-                "coverage_available": False,
-                "valid": None,
-                "product": product,
-                "release": release,
-                "interface": interface,
-                "checked_count": len(target_attrs),
-                "error_count": 0,
-                "errors": [],
-                "message": "API 字典沒有此產品／版本／介面的來源快照；無法判定名稱是否存在。",
-            }
+        # 載入該產品下的所有已知有效成員名稱與符號簡稱
+        clauses = ["s.product = ?"]
+        params: list = [product.lower()]
+        if release:
+            clauses.append("s.release = ?")
+            params.append(release)
+        if interface:
+            clauses.append("s.interface = ?")
+            params.append(interface)
+        where = " AND ".join(clauses)
+        cur.execute(f"""
+            SELECT DISTINCT m.name
+            FROM members m
+            JOIN symbol_members sm ON m.id = sm.member_id
+            JOIN symbols s ON sm.symbol_id = s.id
+            WHERE {where}
+        """, params)
+        valid_names = {row["name"] for row in cur.fetchall()}
 
-    # 載入該產品下的所有已知有效成員名稱與符號簡稱
-    clauses = ["s.product = ?"]
-    params: list = [product.lower()]
-    if release:
-        clauses.append("s.release = ?")
-        params.append(release)
-    if interface:
-        clauses.append("s.interface = ?")
-        params.append(interface)
-    where = " AND ".join(clauses)
-    cur.execute(f"""
-        SELECT DISTINCT m.name
-        FROM members m
-        JOIN symbol_members sm ON m.id = sm.member_id
-        JOIN symbols s ON sm.symbol_id = s.id
-        WHERE {where}
-    """, params)
-    valid_names = {row["name"] for row in cur.fetchall()}
-
-    cur.execute(f"SELECT DISTINCT name FROM symbols s WHERE {where}", params)
-    valid_symbols = {row["name"] for row in cur.fetchall()}
-    all_valid_pool = valid_names | valid_symbols
-
-    conn.close()
+        cur.execute(f"SELECT DISTINCT name FROM symbols s WHERE {where}", params)
+        valid_symbols = {row["name"] for row in cur.fetchall()}
+        all_valid_pool = valid_names | valid_symbols
+    finally:
+        cur.close()
 
     errors = []
     for attr in target_attrs:

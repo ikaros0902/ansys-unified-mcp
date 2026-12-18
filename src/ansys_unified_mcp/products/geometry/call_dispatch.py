@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable
 
+import anyio
 from mcp.types import TextContent
 
 from ansys_unified_mcp.core.security_middleware import (
@@ -348,7 +349,7 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> str:
             try:
                 registry.put("geometry", key, modeler, cache={"endpoint": endpoint_key(host, port, transport_mode)})
             except Exception:
-                cleanup_late_modeler(modeler)
+                await anyio.to_thread.run_sync(cleanup_late_modeler, modeler)
                 raise
             return f"已連線 SpaceClaim ({host}:{port})"
         except Exception as e:
@@ -366,7 +367,7 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> str:
                 return f"已連線 SpaceClaim ({host}:{scan_port})"
             finally:
                 record.lock.release()
-        if not await loop.run_in_executor(None, _tcp_ping, host, scan_port):
+        if not await anyio.to_thread.run_sync(_tcp_ping, host, scan_port):
             continue
         try:
             modeler = await _connect_modeler(host, scan_port, transport_mode, connect_timeout)
@@ -374,7 +375,7 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> str:
             try:
                 registry.put("geometry", key, modeler, cache={"endpoint": endpoint_key(host, scan_port, transport_mode)})
             except Exception:
-                cleanup_late_modeler(modeler)
+                await anyio.to_thread.run_sync(cleanup_late_modeler, modeler)
                 raise
             logger.info(f"Connected to SpaceClaim on port {scan_port}")
             return f"已連線 SpaceClaim ({host}:{scan_port})"
@@ -408,7 +409,9 @@ async def _call_tool_impl(name: str, arguments: dict[str, Any],
             if active_record.get() is None:
                 result = "Geometry 未連線，請先執行 geometry_launch"
             else:
-                handled = _handle_primitive_tool(name, arguments, _active_key.get())
+                handled = await anyio.to_thread.run_sync(
+                    _handle_primitive_tool, name, arguments, _active_key.get()
+                )
                 if handled is None:
                     handled = await _handle_simplification_tool(name, arguments, progress, _run_geom_long)
                 if handled is not None:

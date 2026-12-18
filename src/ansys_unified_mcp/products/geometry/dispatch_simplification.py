@@ -5,6 +5,8 @@ import os
 import tempfile
 from typing import Any, Callable
 
+import anyio
+
 from ansys_unified_mcp.products.geometry.session_state import active_record
 from ansys_unified_mcp.products.geometry.spaceclaim_scripts import load_script
 
@@ -419,13 +421,21 @@ def _geom_imprint_contacts(distance_range_mm: float = 0.51, imprint_curves: bool
     }, ensure_ascii=False)
 
 
-async def _handle_simplification_tool(
-    name: str,
-    arguments: dict[str, Any],
-    progress: Callable[[str], None] | None,
-    run_long: Callable[..., Any],
-) -> str | None:
-    """Dispatch geometry simplification, repair, suppression, and screenshot tools."""
+_SYNC_SIMPLIFICATION_TOOLS = frozenset({
+    "geometry_simplify_ram",
+    "geometry_simplify_ram_batch",
+    "geometry_midsurface",
+    "geometry_defeature_features",
+    "geometry_create_bga_array",
+    "geometry_imprint_contacts",
+    "geometry_create_hole_groups",
+    "geometry_suppress_and_hide",
+    "geometry_screenshot",
+})
+
+
+def _dispatch_sync_simplification(name: str, arguments: dict[str, Any]) -> str | None:
+    """執行同步的幾何簡化/修復/截圖工具（於背景執行緒呼叫）。"""
     if name == "geometry_simplify_ram":
         fn = _cd_resolve("_geom_simplify_ram", _geom_simplify_ram, _DEFAULT_SIMPLIFY_RAM)
         return fn(
@@ -450,31 +460,6 @@ async def _handle_simplification_tool(
             move_to_component=arguments.get("move_to_component", True),
             component_name=arguments.get("component_name", "RAM_simplified"),
             hide_source=arguments.get("hide_source", True),
-        )
-    if name == "geometry_simplify_heatsink":
-        fn = _cd_resolve("_geom_simplify_heatsink", _geom_simplify_heatsink, _DEFAULT_SIMPLIFY_HEATSINK)
-        return await run_long(
-            lambda prog: fn(
-                progress=prog,
-                source=arguments["source"],
-                result_name=arguments.get("result_name"),
-                density=arguments.get("density"),
-                material=arguments.get("material", "aluminum"),
-                keep_source=arguments.get("keep_source", True),
-                named_selection=arguments.get("named_selection", "hs_bottom"),
-                name_density_suffix=arguments.get("name_density_suffix", True),
-                hole_min_dia_mm=arguments.get("hole_min_dia_mm", 2.5),
-                extra_sources=arguments.get("extra_sources"),
-                body_densities=arguments.get("body_densities"),
-                all_instances=arguments.get("all_instances", False),
-                contact_body=arguments.get("contact_body"),
-                fin_box=arguments.get("fin_box", "largest"),
-                hole_select=arguments.get("hole_select", "screw"),
-                diagnose_only=arguments.get("diagnose_only", False),
-            ),
-            timeout_s=float(arguments.get("timeout_s", 600)),
-            notify=progress,
-            label="散熱片簡化",
         )
     if name == "geometry_midsurface":
         fn = _cd_resolve("_geom_midsurface", _geom_midsurface, _DEFAULT_MIDSURFACE)
@@ -561,6 +546,43 @@ async def _handle_simplification_tool(
             view=arguments.get("view", "current"),
             bodies=arguments.get("bodies"),
         )
+    return None
+
+
+async def _handle_simplification_tool(
+    name: str,
+    arguments: dict[str, Any],
+    progress: Callable[[str], None] | None,
+    run_long: Callable[..., Any],
+) -> str | None:
+    """Dispatch geometry simplification, repair, suppression, and screenshot tools."""
+    if name == "geometry_simplify_heatsink":
+        fn = _cd_resolve("_geom_simplify_heatsink", _geom_simplify_heatsink, _DEFAULT_SIMPLIFY_HEATSINK)
+        return await run_long(
+            lambda prog: fn(
+                progress=prog,
+                source=arguments["source"],
+                result_name=arguments.get("result_name"),
+                density=arguments.get("density"),
+                material=arguments.get("material", "aluminum"),
+                keep_source=arguments.get("keep_source", True),
+                named_selection=arguments.get("named_selection", "hs_bottom"),
+                name_density_suffix=arguments.get("name_density_suffix", True),
+                hole_min_dia_mm=arguments.get("hole_min_dia_mm", 2.5),
+                extra_sources=arguments.get("extra_sources"),
+                body_densities=arguments.get("body_densities"),
+                all_instances=arguments.get("all_instances", False),
+                contact_body=arguments.get("contact_body"),
+                fin_box=arguments.get("fin_box", "largest"),
+                hole_select=arguments.get("hole_select", "screw"),
+                diagnose_only=arguments.get("diagnose_only", False),
+            ),
+            timeout_s=float(arguments.get("timeout_s", 600)),
+            notify=progress,
+            label="散熱片簡化",
+        )
+    if name in _SYNC_SIMPLIFICATION_TOOLS:
+        return await anyio.to_thread.run_sync(_dispatch_sync_simplification, name, arguments)
     return None
 
 

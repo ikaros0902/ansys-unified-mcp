@@ -13,7 +13,11 @@ from pydantic import Field, WithJsonSchema
 
 from ansys_unified_mcp.shared import mcp, aliased_tool, as_envelope
 from ansys_unified_mcp.products.mechanical import api as mechanical_api
-from ansys_unified_mcp.products.mechanical.facade import controller, _esc
+from ansys_unified_mcp.products.mechanical.facade import (
+    _UNPATCHED_IS_CONNECTED,
+    _esc,
+    controller,
+)
 
 _envelope = as_envelope
 logger = logging.getLogger("ansys-unified-mcp.products.mechanical.tools")
@@ -559,8 +563,12 @@ def convert_part_to_point_mass(part_name: str, proximity_multiplier: float = 3.0
 # --- Composite Engineering Workflows ---
 
 def _check_connection() -> Optional[dict]:
-    """若未連線至 Mechanical 則回傳標準錯誤信封。"""
-    if not controller.is_connected():
+    """若未連線至 Mechanical 則回傳標準錯誤信封（不重複發送探活 RPC）。"""
+    if getattr(getattr(controller, "is_connected", None), "__func__", None) is _UNPATCHED_IS_CONNECTED:
+        connected = controller.is_connected(probe=False)
+    else:
+        connected = controller.is_connected()
+    if not connected:
         return {
             "ok": False,
             "error": "尚未連線至 ANSYS Mechanical。請先呼叫 mechanical_connect 或 mechanical_launch 建立 Session。"

@@ -16,6 +16,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable
 
+import anyio
 from mcp.types import Tool, TextContent
 
 from ansys_unified_mcp.core.security_middleware import (
@@ -111,6 +112,191 @@ FLUENT_TOOLS = [
 ALL_TOOLS = FLUENT_TOOLS
 
 
+def _execute_fluent_session_tool(
+    name: str,
+    arguments: dict[str, Any],
+    s: Any,
+    record: Any,
+    session_key: str | None,
+) -> str:
+    """在背景執行緒執行同步 PyFluent gRPC 操作，避免阻塞 MCP event loop。"""
+    result = ""
+    if name == "fluent_read_case":
+        case_path = str(security_middleware.guard_path(os.path.abspath(arguments["file_path"]), access_type="read"))
+        s.file.read(file_type="case", file_name=case_path)
+        result = f"已載入: {arguments['file_path']}"
+    elif name == "fluent_read_mesh":
+        mesh_path = str(security_middleware.guard_path(os.path.abspath(arguments["file_path"]), access_type="read"))
+        s.file.read(file_type="mesh", file_name=mesh_path)
+        result = f"已載入網格: {arguments['file_path']}"
+    elif name == "fluent_set_solver":
+        changes = []
+        if "viscous_model" in arguments:
+            s.setup.models.viscous.model = arguments["viscous_model"]; changes.append(f"湍流={arguments['viscous_model']}")
+        if "energy" in arguments:
+            s.setup.models.energy.enabled = arguments["energy"]; changes.append(f"能量={'on' if arguments['energy'] else 'off'}")
+        if "transient" in arguments:
+            s.setup.general.time = "transient" if arguments["transient"] else "steady"; changes.append(f"求解={'瞬態' if arguments['transient'] else '穩態'}")
+        result = f"求解器: {', '.join(changes)}" if changes else "無變更"
+    elif name == "fluent_set_boundary":
+        s.setup.boundary_conditions.set_zone_type(zone_name=arguments["zone"], zone_type=arguments["bc_type"])
+        for k, v in arguments.get("params", {}).items():
+            try:
+                s.setup.boundary_conditions.set_zone_property(zone_name=arguments["zone"], property_name=k, value=v)
+            except Exception:
+                s.tui.execute(f"/define/boundary-conditions/set/fluid {arguments['zone']} {k} {v}")
+        result = f"邊界 '{arguments['zone']}' → {arguments['bc_type']}"
+    elif name == "fluent_set_material":
+        s.setup.cell_zone_conditions.set_zone_property(zone_name=arguments["zone"], property_name="material", value=arguments["material"])
+        result = f"區域 '{arguments['zone']}' 材料 → {arguments['material']}"
+    elif name == "fluent_initialize":
+        m = arguments.get("method", "hybrid")
+        s.solution.initialization.hybrid_initialize() if m == "hybrid" else s.solution.initialization.standard_initialize()
+        result = f"已完成 {m} 初始化"
+    elif name == "fluent_iterate":
+        s.solution.run_calculation.iterate(iter_count=arguments["iterations"])
+        result = f"已完成 {arguments['iterations']} 步迭代"
+    elif name == "fluent_get_residuals":
+        r = s.solution.monitors.get_residuals()
+        result = "殘差:\n" + "\n".join(f"  {eq}: {v[-1]}" for eq, v in r.items()) if r else "無資料"
+    elif name == "fluent_save":
+        prefix = str(security_middleware.guard_path(os.path.abspath(arguments["prefix"]), access_type="write"))
+        s.file.write(file_type="case-data", file_name=prefix)
+        result = f"已儲存: {prefix}.cas/dat"
+    elif name == "fluent_tui":
+        cmd = arguments["command"]
+        is_safe, warnings = security_middleware.guard_script(
+            cmd,
+            context="fluent.tui",
+            check_python_ast=False,
+        )
+        if not is_safe:
+            raise SecurityGatePermissionError(
+                "Script blocked by security guard: " + "; ".join(warnings),
+                category="script_guard",
+            )
+        try:
+            result = s.tui.execute(cmd) or "TUI 已執行"
+        except AttributeError:
+            result = s.scheme_eval.string_eval(f"(ti-menu-load-string \"{cmd}\")") or "TUI 已執行"
+    elif name == "fluent_load_udf":
+        src = str(security_middleware.guard_path(os.path.abspath(arguments["source_file"]), access_type="read"))
+        if not os.path.exists(src):
+            result = f"UDF 原始檔不存在: {src}"
+        else:
+            if arguments.get("compile"):
+                cmd = f'/define/user-defined/compiled-functions compile "libudf" "{src}" "" ""'
+                s.scheme_eval.string_eval(f'(ti-menu-load-string "{cmd}")')
+                result = f"UDF 已編譯: {src} (libudf)"
+            else:
+                cmd = f"/define/user-defined/interpreted-functions {src}"
+                s.scheme_eval.string_eval(f'(ti-menu-load-string "{cmd}")')
+                s.scheme_eval.string_eval('(ti-menu-load-string "")')
+                s.scheme_eval.string_eval('(ti-menu-load-string "")')
+                result = f"UDF 已解釋: {src}"
+    elif name == "fluent_hook_udf":
+        zone = arguments["zone_name"]
+        phase = arguments.get("phase_name", "water")
+        profile = arguments["profile_name"]
+        field = arguments.get("momentum_field", "mass_flux")
+        bc = s.setup.boundary_conditions[zone]
+        st = bc.get_state()
+        phase_keys = list(st.get("phase", {}).keys())
+        matched = [k for k in phase_keys if phase.lower() in str(k).lower()]
+        if not matched:
+            result = f"未找到相 '{phase}'，可用相: {phase_keys}"
+        else:
+            pkey = matched[0]
+            bc.set_state({
+                "phase": {
+                    pkey: {
+                        "momentum": {
+                            field: {
+                                "option": "profile",
+                                "profile_name": profile,
+                                "field_name": profile,
+                            }
+                        }
+                    }
+                }
+            })
+            result = f"UDF '{profile}' 已掛鉤到 {zone} / {pkey} / {field}"
+    elif name == "fluent_list_udfs":
+        zone_arg = arguments.get("zone_name")
+        if zone_arg:
+            bc = s.setup.boundary_conditions[zone_arg]
+            st = bc.get_state()
+            lines = [f"區域 '{zone_arg}' UDF 掛鉤狀態:"]
+            for pk, pv in st.get("phase", {}).items():
+                mom = pv.get("momentum", {})
+                for field_name in ["mass_flux", "mass_flow_rate"]:
+                    if field_name in mom:
+                        fv = mom[field_name]
+                        if isinstance(fv, dict) and fv.get("option") == "profile":
+                            lines.append(f"  {pk}/{field_name}: profile='{fv.get('profile_name', '')}'")
+            result = "\n".join(lines) if len(lines) > 1 else f"區域 '{zone_arg}' 無 UDF 掛鉤"
+        else:
+            lines = ["已載入區域及其掛鉤狀態:"]
+            for zone_name in s.setup.boundary_conditions:
+                try:
+                    bc = s.setup.boundary_conditions[zone_name]
+                    st = bc.get_state()
+                    for pk, pv in st.get("phase", {}).items():
+                        mom = pv.get("momentum", {})
+                        for fn in ["mass_flux", "mass_flow_rate"]:
+                            if fn in mom:
+                                fv = mom[fn]
+                                if isinstance(fv, dict) and fv.get("option") == "profile":
+                                    lines.append(f"  {zone_name}/{pk}/{fn}: {fv.get('profile_name', 'none')}")
+                except Exception:
+                    pass
+            result = "\n".join(lines) if len(lines) > 1 else "無 UDF 掛鉤"
+    elif name == "fluent_status":
+        result = f"Fluent 已連線 | 版本: {s.get_fluent_version()}"
+    elif name == "fluent_screenshot":
+        from ansys_unified_mcp.core.screenshot_helper import resolve_screenshot_path
+
+        out_path = resolve_screenshot_path(
+            arguments.get("file_path", ""), "fluent_screenshot.png"
+        )
+        view = str(arguments.get("view", "iso") or "iso").strip()
+        width = int(arguments.get("width", 1920) or 1920)
+        height = int(arguments.get("height", 1080) or 1080)
+        warnings_list: list[str] = []
+        if view.lower() != "current":
+            try:
+                s.tui.execute(f"/views/restore-view {view}")
+            except Exception as view_exc:
+                warnings_list.append(f"視角套用略過: {view_exc}")
+        s.tui.execute(f"/display/set/picture/x-resolution {width}")
+        s.tui.execute(f"/display/set/picture/y-resolution {height}")
+        s.tui.execute("/display/set/picture/driver png")
+        s.tui.execute(f'/display/save-picture "{out_path.as_posix()}"')
+        result = json.dumps(
+            {
+                "ok": True,
+                "product": "fluent",
+                "file_path": str(out_path),
+                "view": view,
+                "width": width,
+                "height": height,
+                "warnings": warnings_list,
+            },
+            ensure_ascii=False,
+        )
+    elif name == "fluent_exit":
+        if record.owned:
+            s.exit()
+        registry.drop_if_record("fluent", session_key, record)
+        result = "Fluent 已關閉" if record.owned else "Fluent 已解除綁定"
+
+    # --- MCP-TUI 自動對映（Skill 聯動） ---
+    if map_mcp_call:
+        map_mcp_call(name, arguments)
+
+    return result
+
+
 async def call_tool(name: str, arguments: dict[str, Any],
                     progress: Callable[[str], None] | None = None) -> list[TextContent]:
     """Plain dispatcher invoked directly by the thin tools/ wrappers (Fluent only).
@@ -126,7 +312,10 @@ async def call_tool(name: str, arguments: dict[str, Any],
         "fluent_launch", "fluent_get_script", "fluent_get_mapping_report", "fluent_reset_mapper"
     }:
         if session_key is not None:
-            record, reason = registry.acquire_live("fluent", session_key)
+            probe_fn = None if name == "fluent_exit" else controller._probe_session
+            record, reason = await anyio.to_thread.run_sync(
+                lambda: registry.acquire_live("fluent", session_key, probe_fn=probe_fn)
+            )
         else:
             reason = "not_connected"
         if record is not None:
@@ -178,185 +367,14 @@ async def call_tool(name: str, arguments: dict[str, Any],
             elif name not in {"fluent_status", "fluent_exit", "fluent_tui", "fluent_screenshot"} and not hasattr(_fluent_session, "setup"):
                 result = "錯誤: 此 Fluent session 不支援 solver 操作。"
             else:
-                s = _fluent_session
-                if name == "fluent_read_case":
-                    case_path = str(security_middleware.guard_path(os.path.abspath(arguments["file_path"]), access_type="read"))
-                    s.file.read(file_type="case", file_name=case_path)
-                    result = f"已載入: {arguments['file_path']}"
-                elif name == "fluent_read_mesh":
-                    mesh_path = str(security_middleware.guard_path(os.path.abspath(arguments["file_path"]), access_type="read"))
-                    s.file.read(file_type="mesh", file_name=mesh_path)
-                    result = f"已載入網格: {arguments['file_path']}"
-                elif name == "fluent_set_solver":
-                    changes = []
-                    if "viscous_model" in arguments:
-                        s.setup.models.viscous.model = arguments["viscous_model"]; changes.append(f"湍流={arguments['viscous_model']}")
-                    if "energy" in arguments:
-                        s.setup.models.energy.enabled = arguments["energy"]; changes.append(f"能量={'on' if arguments['energy'] else 'off'}")
-                    if "transient" in arguments:
-                        s.setup.general.time = "transient" if arguments["transient"] else "steady"; changes.append(f"求解={'瞬態' if arguments['transient'] else '穩態'}")
-                    result = f"求解器: {', '.join(changes)}" if changes else "無變更"
-                elif name == "fluent_set_boundary":
-                    s.setup.boundary_conditions.set_zone_type(zone_name=arguments["zone"], zone_type=arguments["bc_type"])
-                    for k, v in arguments.get("params", {}).items():
-                        try:
-                            s.setup.boundary_conditions.set_zone_property(zone_name=arguments["zone"], property_name=k, value=v)
-                        except Exception:
-                            s.tui.execute(f"/define/boundary-conditions/set/fluid {arguments['zone']} {k} {v}")
-                    result = f"邊界 '{arguments['zone']}' → {arguments['bc_type']}"
-                elif name == "fluent_set_material":
-                    s.setup.cell_zone_conditions.set_zone_property(zone_name=arguments["zone"], property_name="material", value=arguments["material"])
-                    result = f"區域 '{arguments['zone']}' 材料 → {arguments['material']}"
-                elif name == "fluent_initialize":
-                    m = arguments.get("method", "hybrid")
-                    s.solution.initialization.hybrid_initialize() if m == "hybrid" else s.solution.initialization.standard_initialize()
-                    result = f"已完成 {m} 初始化"
-                elif name == "fluent_iterate":
-                    s.solution.run_calculation.iterate(iter_count=arguments["iterations"])
-                    result = f"已完成 {arguments['iterations']} 步迭代"
-                elif name == "fluent_get_residuals":
-                    r = s.solution.monitors.get_residuals()
-                    result = "殘差:\n" + "\n".join(f"  {eq}: {v[-1]}" for eq, v in r.items()) if r else "無資料"
-                elif name == "fluent_save":
-                    prefix = str(security_middleware.guard_path(os.path.abspath(arguments["prefix"]), access_type="write"))
-                    s.file.write(file_type="case-data", file_name=prefix)
-                    result = f"已儲存: {prefix}.cas/dat"
-                elif name == "fluent_tui":
-                    cmd = arguments["command"]
-                    is_safe, warnings = security_middleware.guard_script(
-                        cmd,
-                        context="fluent.tui",
-                        check_python_ast=False,
-                    )
-                    if not is_safe:
-                        raise SecurityGatePermissionError(
-                            "Script blocked by security guard: " + "; ".join(warnings),
-                            category="script_guard",
-                        )
-                    try:
-                        result = s.tui.execute(cmd) or "TUI 已執行"
-                    except AttributeError:
-                        result = s.scheme_eval.string_eval(f"(ti-menu-load-string \"{cmd}\")") or "TUI 已執行"
-                elif name == "fluent_load_udf":
-                    src = str(security_middleware.guard_path(os.path.abspath(arguments["source_file"]), access_type="read"))
-                    if not os.path.exists(src):
-                        result = f"UDF 原始檔不存在: {src}"
-                    else:
-                        if arguments.get("compile"):
-                            # Compiled: /define/user-defined/compiled-functions compile "libname" "src" "" ""
-                            cmd = f'/define/user-defined/compiled-functions compile "libudf" "{src}" "" ""'
-                            s.scheme_eval.string_eval(f'(ti-menu-load-string "{cmd}")')
-                            result = f"UDF 已編譯: {src} (libudf)"
-                        else:
-                            # Interpreted: single-shot to avoid Windows drive-colon parsing bug
-                            cmd = f"/define/user-defined/interpreted-functions {src}"
-                            s.scheme_eval.string_eval(f'(ti-menu-load-string "{cmd}")')
-                            s.scheme_eval.string_eval('(ti-menu-load-string "")')
-                            s.scheme_eval.string_eval('(ti-menu-load-string "")')
-                            result = f"UDF 已解釋: {src}"
-
-                elif name == "fluent_hook_udf":
-                    zone = arguments["zone_name"]
-                    phase = arguments.get("phase_name", "water")
-                    profile = arguments["profile_name"]
-                    field = arguments.get("momentum_field", "mass_flux")
-                    bc = s.setup.boundary_conditions[zone]
-                    st = bc.get_state()
-                    # Find matching phase key (case-insensitive)
-                    phase_keys = list(st.get("phase", {}).keys())
-                    matched = [k for k in phase_keys if phase.lower() in str(k).lower()]
-                    if not matched:
-                        result = f"未找到相 '{phase}'，可用相: {phase_keys}"
-                    else:
-                        pkey = matched[0]
-                        bc.set_state({
-                            "phase": {
-                                pkey: {
-                                    "momentum": {
-                                        field: {
-                                            "option": "profile",
-                                            "profile_name": profile,
-                                            "field_name": profile,
-                                        }
-                                    }
-                                }
-                            }
-                        })
-                        result = f"UDF '{profile}' 已掛鉤到 {zone} / {pkey} / {field}"
-
-                elif name == "fluent_list_udfs":
-                    zone_arg = arguments.get("zone_name")
-                    if zone_arg:
-                        bc = s.setup.boundary_conditions[zone_arg]
-                        st = bc.get_state()
-                        lines = [f"區域 '{zone_arg}' UDF 掛鉤狀態:"]
-                        for pk, pv in st.get("phase", {}).items():
-                            mom = pv.get("momentum", {})
-                            for field_name in ["mass_flux", "mass_flow_rate"]:
-                                if field_name in mom:
-                                    fv = mom[field_name]
-                                    if isinstance(fv, dict) and fv.get("option") == "profile":
-                                        lines.append(f"  {pk}/{field_name}: profile='{fv.get('profile_name', '')}'")
-                        result = "\n".join(lines) if len(lines) > 1 else f"區域 '{zone_arg}' 無 UDF 掛鉤"
-                    else:
-                        lines = ["已載入區域及其掛鉤狀態:"]
-                        for zone_name in s.setup.boundary_conditions:
-                            try:
-                                bc = s.setup.boundary_conditions[zone_name]
-                                st = bc.get_state()
-                                for pk, pv in st.get("phase", {}).items():
-                                    mom = pv.get("momentum", {})
-                                    for fn in ["mass_flux", "mass_flow_rate"]:
-                                        if fn in mom:
-                                            fv = mom[fn]
-                                            if isinstance(fv, dict) and fv.get("option") == "profile":
-                                                lines.append(f"  {zone_name}/{pk}/{fn}: {fv.get('profile_name', 'none')}")
-                            except Exception:
-                                pass
-                        result = "\n".join(lines) if len(lines) > 1 else "無 UDF 掛鉤"
-
-                elif name == "fluent_status":
-                    result = f"Fluent 已連線 | 版本: {s.get_fluent_version()}"
-                elif name == "fluent_screenshot":
-                    from ansys_unified_mcp.core.screenshot_helper import resolve_screenshot_path
-
-                    out_path = resolve_screenshot_path(
-                        arguments.get("file_path", ""), "fluent_screenshot.png"
-                    )
-                    view = str(arguments.get("view", "iso") or "iso").strip()
-                    width = int(arguments.get("width", 1920) or 1920)
-                    height = int(arguments.get("height", 1080) or 1080)
-                    warnings: list[str] = []
-                    if view.lower() != "current":
-                        try:
-                            s.tui.execute(f"/views/restore-view {view}")
-                        except Exception as view_exc:
-                            warnings.append(f"視角套用略過: {view_exc}")
-                    s.tui.execute(f"/display/set/picture/x-resolution {width}")
-                    s.tui.execute(f"/display/set/picture/y-resolution {height}")
-                    s.tui.execute("/display/set/picture/driver png")
-                    s.tui.execute(f'/display/save-picture "{out_path.as_posix()}"')
-                    result = json.dumps(
-                        {
-                            "ok": True,
-                            "product": "fluent",
-                            "file_path": str(out_path),
-                            "view": view,
-                            "width": width,
-                            "height": height,
-                            "warnings": warnings,
-                        },
-                        ensure_ascii=False,
-                    )
-                elif name == "fluent_exit":
-                    if record.owned:
-                        s.exit()
-                    registry.drop_if_record("fluent", session_key, record)
-                    result = "Fluent 已關閉" if record.owned else "Fluent 已解除綁定"
-
-                # --- MCP-TUI 自動對映（Skill 聯動） ---
-                if map_mcp_call:
-                    map_mcp_call(name, arguments)
+                result = await anyio.to_thread.run_sync(
+                    _execute_fluent_session_tool,
+                    name,
+                    arguments,
+                    _fluent_session,
+                    record,
+                    session_key,
+                )
 
         else:
             result = f"未知工具: {name}"

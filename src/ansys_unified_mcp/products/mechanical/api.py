@@ -19,7 +19,11 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from ansys_unified_mcp.products.mechanical.facade import controller, _esc
+from ansys_unified_mcp.products.mechanical.facade import (
+    _UNPATCHED_IS_CONNECTED,
+    _esc,
+    controller,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -166,10 +170,13 @@ _safe_json_response = _parse_mechanical_output
 # ---------------------------------------------------------------------------
 
 def _check_connection() -> dict | None:
-    """檢查 Mechanical 連線狀態，若未連線則回傳錯誤字典。"""
+    """檢查 Mechanical 連線狀態（不重複發送探活 RPC；由 _run() 持鎖探活一次）。"""
     connected = False
     try:
-        connected = bool(controller.is_connected())
+        if getattr(getattr(controller, "is_connected", None), "__func__", None) is _UNPATCHED_IS_CONNECTED:
+            connected = bool(controller.is_connected(probe=False))
+        else:
+            connected = bool(controller.is_connected())
     except Exception:
         pass
     if not connected:

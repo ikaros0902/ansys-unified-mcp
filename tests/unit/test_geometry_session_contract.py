@@ -1527,3 +1527,41 @@ def test_geometry_import_file_blocks_dotenv_and_restricted_paths(tmp_path):
     res_lic = asyncio.run(tools.geometry_import_file(str(tmp_path / "license.lic")))
     assert res_lic["ok"] is False
     assert res_lic["security_block"] == "restricted"
+
+
+def test_geometry_sync_calls_and_spaceclaim_run_script_offload_off_event_loop(monkeypatch):
+    """Sync geometry calls (primitives, non-heatsink simplification) and spaceclaim_run_script run off the event loop."""
+    event_thread = threading.get_ident()
+    seen_threads: list[tuple[str, int]] = []
+
+    def fake_read_design():
+        seen_threads.append(("primitive", threading.get_ident()))
+        return SimpleNamespace(name="Design", bodies=[SimpleNamespace(name="B1", id="1")], components=[])
+
+    def fake_run_script_file(file_path, script_args=None):
+        seen_threads.append(("simplification", threading.get_ident()))
+        return ({"ok": "yes", "total_bodies": "1", "matched": "1", "suppressed": "1", "hidden": "1"}, None)
+
+    modeler = SimpleNamespace(
+        read_existing_design=fake_read_design,
+        run_script_file=fake_run_script_file,
+    )
+    registry.put("geometry", "offload-test", modeler)
+    try:
+        bodies_res = asyncio.run(tools.geometry_list_bodies())
+        assert bodies_res["ok"] is True
+        suppress_res = asyncio.run(tools.geometry_suppress_and_hide(patterns=["B1"]))
+        assert suppress_res["ok"] is True
+    finally:
+        registry.drop("geometry", "offload-test")
+
+    def fake_headless(**kwargs):
+        seen_threads.append(("spaceclaim_headless", threading.get_ident()))
+        return {"ok": True, "dry_run": True}
+
+    monkeypatch.setattr(controller, "run_spaceclaim_headless", fake_headless)
+    sc_res = asyncio.run(tools.spaceclaim_run_script(script_content="print(1)", dry_run=True))
+    assert sc_res["ok"] is True
+
+    assert [tag for tag, _ in seen_threads] == ["primitive", "simplification", "spaceclaim_headless"]
+    assert all(tid != event_thread for _, tid in seen_threads)

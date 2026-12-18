@@ -955,12 +955,29 @@ class SentinelQueue:
 
     @staticmethod
     def _read_tail_lines(file_path: Path, lines: int = 100) -> List[str]:
-        """安全從檔案末尾讀取指定行數。"""
-        if not file_path.exists():
+        """以二進位從檔尾分塊尋址讀取指定行數，避免載入超大日誌。"""
+        if lines <= 0 or not file_path.exists():
             return []
 
+        chunk_size = 8192
         try:
-            all_lines = file_path.read_text(encoding="utf-8", errors="ignore").splitlines()
-            return all_lines[-lines:]
+            with open(file_path, "rb") as f:
+                f.seek(0, os.SEEK_END)
+                pos = f.tell()
+                if pos <= 0:
+                    return []
+
+                chunks: List[bytes] = []
+                nl_count = 0
+                while pos > 0 and nl_count <= lines:
+                    read_size = min(chunk_size, pos)
+                    pos -= read_size
+                    f.seek(pos)
+                    chunk = f.read(read_size)
+                    chunks.append(chunk)
+                    nl_count += chunk.count(b"\n")
+
+            raw = b"".join(reversed(chunks))
+            return raw.decode("utf-8", errors="ignore").splitlines()[-lines:]
         except Exception:
             return []

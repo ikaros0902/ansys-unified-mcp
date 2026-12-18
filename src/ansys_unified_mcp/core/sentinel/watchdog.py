@@ -65,13 +65,14 @@ class WatchdogDaemon:
         """
         self.poll_interval = poll_interval_seconds
         self._jobs: Dict[str, JobWatchContext] = {}
-        self._lock = threading.Lock()
+        self._condition = threading.Condition()
+        self._lock = self._condition
         self._running = False
         self._thread: Optional[threading.Thread] = None
 
     def start(self) -> None:
         """啟動後台守護線程。"""
-        with self._lock:
+        with self._condition:
             if self._running:
                 return
             self._running = True
@@ -85,8 +86,9 @@ class WatchdogDaemon:
 
     def stop(self) -> None:
         """停止後台守護線程。"""
-        with self._lock:
+        with self._condition:
             self._running = False
+            self._condition.notify_all()
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=2.0)
             logger.info("WatchdogDaemon 背景物理守護線程已停止。")
@@ -100,7 +102,7 @@ class WatchdogDaemon:
         abort_callback: Optional[Callable[[str, BreakerVerdict], None]] = None,
     ) -> None:
         """註冊新作業進入守護清單。"""
-        with self._lock:
+        with self._condition:
             parser = create_solver_parser(workflow_type, target_value=target_duration)
             ctx = JobWatchContext(
                 job_id=job_id,
@@ -111,19 +113,21 @@ class WatchdogDaemon:
                 abort_callback=abort_callback,
             )
             self._jobs[job_id] = ctx
+            self._condition.notify_all()
             logger.info(f"作業 [{job_id}] (工作流: {workflow_type}) 已註冊至 Watchdog 監控。")
 
     def unregister_job(self, job_id: str) -> None:
         """取消作業守護監控。"""
-        with self._lock:
+        with self._condition:
             if job_id in self._jobs:
                 self._jobs[job_id].is_active = False
                 del self._jobs[job_id]
+                self._condition.notify_all()
                 logger.info(f"作業 [{job_id}] 已自 Watchdog 監控移除。")
 
     def get_snapshot(self, job_id: str) -> Dict[str, Any]:
         """獲取指定作業之實時守護健康與進度快照。"""
-        with self._lock:
+        with self._condition:
             ctx = self._jobs.get(job_id)
             if not ctx:
                 return {
@@ -190,20 +194,27 @@ class WatchdogDaemon:
             }
 
     def _monitor_loop(self) -> None:
-        """後台輪詢迴圈。"""
-        while self._running:
-            try:
-                active_contexts: List[JobWatchContext] = []
-                with self._lock:
-                    active_contexts = [ctx for ctx in self._jobs.values() if ctx.is_active]
+        """後台輪詢迴圈（無活動作業時透過 Condition 休眠，避免空轉輪詢）。"""
+        while True:
+            with self._condition:
+                while self._running and not self._jobs:
+                    self._condition.wait()
+                if not self._running:
+                    break
+                active_contexts = [ctx for ctx in self._jobs.values() if ctx.is_active]
 
+            try:
                 for ctx in active_contexts:
                     self._check_job_logs(ctx)
 
             except Exception as e:
                 logger.error(f"WatchdogDaemon 輪詢發生未預期異常: {e}", exc_info=True)
 
-            time.sleep(self.poll_interval)
+            with self._condition:
+                if not self._running:
+                    break
+                if self._jobs:
+                    self._condition.wait(timeout=self.poll_interval)
 
     def _check_job_logs(self, ctx: JobWatchContext) -> None:
         """掃描並讀取沙盒 workspace/ 內之最新日誌。"""
@@ -250,16 +261,34 @@ class WatchdogDaemon:
             last_offset = ctx.file_offsets.get(file_key, 0)
             file_size = log_path.stat().st_size
 
+            if file_size < last_offset:
+                last_offset = 0
+                ctx.file_offsets[file_key] = 0
+
             if file_size <= last_offset:
                 return
 
-            # 增量讀取新寫入內容 (安全分塊限制，防止單次暴增 OOM)
-            bytes_to_read = min(file_size - last_offset, 2 * 1024 * 1024)  # 最大 2MB
-            with open(log_path, "r", encoding="utf-8", errors="ignore") as f:
+            # 增量以二進位模式讀取完整行（防止單次暴增 OOM 與文字模式 seek/read 偏移錯位）
+            max_chunk_bytes = 2 * 1024 * 1024  # 最大 2MB
+            bytes_to_read = min(file_size - last_offset, max_chunk_bytes)
+            with open(log_path, "rb") as f:
                 f.seek(last_offset)
-                new_chunk = f.read(bytes_to_read)
-                ctx.file_offsets[file_key] = f.tell()
+                raw_chunk = f.read(bytes_to_read)
 
+            if not raw_chunk:
+                return
+
+            last_nl = raw_chunk.rfind(b"\n")
+            if last_nl != -1:
+                complete_bytes = raw_chunk[: last_nl + 1]
+                ctx.file_offsets[file_key] = last_offset + len(complete_bytes)
+            elif len(raw_chunk) >= max_chunk_bytes:
+                complete_bytes = raw_chunk
+                ctx.file_offsets[file_key] = last_offset + len(complete_bytes)
+            else:
+                return
+
+            new_chunk = complete_bytes.decode("utf-8", errors="ignore")
             if not new_chunk:
                 return
 

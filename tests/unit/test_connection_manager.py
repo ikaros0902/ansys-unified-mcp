@@ -146,57 +146,114 @@ def test_is_port_open_socket_creation_error():
 # Group 3: gRPC Port Scanning Ranges (Mechanical, SpaceClaim, Fluent)
 # ==============================================================================
 
+def _make_conn(pid: int, port: int, status: str = psutil.CONN_LISTEN):
+    conn = MagicMock()
+    conn.status = status
+    conn.laddr = MagicMock(port=port)
+    conn.pid = pid
+    return conn
+
+
 def test_scan_for_mechanical_grpc():
-    """驗證 Mechanical gRPC 掃描範圍 (預設 10000~10050) 與命中回傳。"""
+    """驗證 Mechanical gRPC 透過 AnsysWBU.exe PID 與範圍過濾，且多埠時取最低埠。"""
     cm = ConnectionManager()
 
-    # 命中 10005
-    with patch.object(cm, "_is_port_open", side_effect=lambda p: p == 10005):
-        assert cm.scan_for_mechanical_grpc() == 10005
+    # 無 AnsysWBU.exe 進程時不掃描也不開 socket
+    with patch.object(cm, "find_running_ansys_processes", return_value={"mechanical": []}):
+        with patch("psutil.net_connections") as mock_net:
+            assert cm.scan_for_mechanical_grpc() is None
+            mock_net.assert_not_called()
 
-    # 全域無開放
-    with patch.object(cm, "_is_port_open", return_value=False):
-        assert cm.scan_for_mechanical_grpc() is None
+    # 多埠 disambiguation：忽略範圍外 (60000) 與其他 PID (9999)，在 10000~10050 取最低埠 10005
+    procs = [MockProc(1001, "AnsysWBU.exe")]
+    conns = [
+        _make_conn(9999, 10000),   # 非目標 PID
+        _make_conn(1001, 60000),   # 超出產品埠範圍
+        _make_conn(1001, 10012),
+        _make_conn(1001, 10005),
+        _make_conn(1001, 10001, status=psutil.CONN_ESTABLISHED),
+    ]
+    with patch.object(cm, "find_running_ansys_processes", return_value={"mechanical": procs}):
+        with patch("psutil.net_connections", return_value=conns):
+            assert cm.scan_for_mechanical_grpc() == 10005
+            assert cm.scan_for_mechanical_grpc(start_port=10010, end_port=10015) == 10012
 
-    # 自訂掃描範圍
-    with patch.object(cm, "_is_port_open", side_effect=lambda p: p == 10012) as mock_scan:
-        assert cm.scan_for_mechanical_grpc(start_port=10010, end_port=10015) == 10012
-        assert mock_scan.call_count == 3  # 10010, 10011, 10012 (命中即返)
+    # AccessDenied 應優雅降級回傳 None
+    with patch.object(cm, "find_running_ansys_processes", return_value={"mechanical": procs}):
+        with patch("psutil.net_connections", side_effect=psutil.AccessDenied(pid=1)):
+            assert cm.scan_for_mechanical_grpc() is None
 
 
 def test_scan_for_spaceclaim_grpc():
-    """驗證 SpaceClaim gRPC 掃描範圍 (預設 50051~50070) 與命中回傳。"""
+    """驗證 SpaceClaim gRPC 透過 SpaceClaim.exe PID 過濾，不誤認 Fluent 埠。"""
     cm = ConnectionManager()
 
-    # 命中 50055
-    with patch.object(cm, "_is_port_open", side_effect=lambda p: p == 50055):
-        assert cm.scan_for_spaceclaim_grpc() == 50055
+    procs = [MockProc(2001, "SpaceClaim.exe")]
+    conns = [
+        _make_conn(3001, 50052),  # Fluent PID，不得誤認為 SpaceClaim
+        _make_conn(2001, 50062),
+        _make_conn(2001, 50055),
+    ]
+    with patch.object(cm, "find_running_ansys_processes", return_value={"spaceclaim": procs}):
+        with patch("psutil.net_connections", return_value=conns):
+            assert cm.scan_for_spaceclaim_grpc() == 50055
+            assert cm.scan_for_spaceclaim_grpc(start_port=50060, end_port=50065) == 50062
 
-    # 全域無開放
-    with patch.object(cm, "_is_port_open", return_value=False):
-        assert cm.scan_for_spaceclaim_grpc() is None
-
-    # 自訂掃描範圍
-    with patch.object(cm, "_is_port_open", side_effect=lambda p: p == 50062) as mock_scan:
-        assert cm.scan_for_spaceclaim_grpc(start_port=50060, end_port=50065) == 50062
-        assert mock_scan.call_count == 3  # 50060, 50061, 50062
+    with patch.object(cm, "find_running_ansys_processes", return_value={"spaceclaim": procs}):
+        with patch("psutil.net_connections", return_value=[]):
+            assert cm.scan_for_spaceclaim_grpc() is None
 
 
 def test_scan_for_fluent_grpc():
-    """驗證 Fluent gRPC 掃描範圍 (預設 50052~50070) 與命中回傳。"""
+    """驗證 Fluent gRPC 透過 fluent.exe PID 過濾，取範圍內最低監聽埠。"""
     cm = ConnectionManager()
 
-    # 命中 50052
-    with patch.object(cm, "_is_port_open", side_effect=lambda p: p == 50052):
-        assert cm.scan_for_fluent_grpc() == 50052
+    procs = [MockProc(3001, "fluent.exe")]
+    conns = [
+        _make_conn(2001, 50051),  # SpaceClaim PID
+        _make_conn(3001, 50068),
+        _make_conn(3001, 50052),
+    ]
+    with patch.object(cm, "find_running_ansys_processes", return_value={"fluent": procs}):
+        with patch("psutil.net_connections", return_value=conns):
+            assert cm.scan_for_fluent_grpc() == 50052
+            assert cm.scan_for_fluent_grpc(start_port=50065, end_port=50070) == 50068
 
-    # 全域無開放
-    with patch.object(cm, "_is_port_open", return_value=False):
-        assert cm.scan_for_fluent_grpc() is None
+    with patch.object(cm, "find_running_ansys_processes", return_value={"fluent": procs}):
+        with patch("psutil.net_connections", side_effect=psutil.AccessDenied(pid=3001)):
+            assert cm.scan_for_fluent_grpc() is None
 
-    # 自訂掃描範圍
-    with patch.object(cm, "_is_port_open", side_effect=lambda p: p == 50068):
-        assert cm.scan_for_fluent_grpc(start_port=50065, end_port=50070) == 50068
+
+def test_cleanup_zombie_spaceclaim_preserves_multi_instance_and_handles_access_denied():
+    """cleanup_zombie_spaceclaim 絕不終止其他通訊埠上的合法多實例 SpaceClaim，且權限不足時安全略過。"""
+    cm = ConnectionManager()
+
+    sc_active = MagicMock(pid=4001)
+    sc_other_port = MagicMock(pid=4002)
+    sc_zombie = MagicMock(pid=4003)
+    procs = [sc_active, sc_other_port, sc_zombie]
+    conns = [
+        _make_conn(4001, 50051),
+        _make_conn(4002, 50052),  # 另一實例的合法 gRPC 通訊埠
+    ]
+
+    with patch.object(cm, "find_running_ansys_processes", return_value={"spaceclaim": procs}):
+        with patch("psutil.net_connections", return_value=conns):
+            cleaned = cm.cleanup_zombie_spaceclaim(active_port=50051)
+
+    assert cleaned == [4003]
+    sc_active.terminate.assert_not_called()
+    sc_other_port.terminate.assert_not_called()
+    sc_zombie.terminate.assert_called_once()
+
+    # AccessDenied 情境不得誤殺任何 SpaceClaim 進程
+    sc_zombie.terminate.reset_mock()
+    with patch.object(cm, "find_running_ansys_processes", return_value={"spaceclaim": procs}):
+        with patch("psutil.net_connections", side_effect=psutil.AccessDenied(pid=1)):
+            assert cm.cleanup_zombie_spaceclaim(active_port=50051) == []
+    sc_active.terminate.assert_not_called()
+    sc_other_port.terminate.assert_not_called()
+    sc_zombie.terminate.assert_not_called()
 
 
 # ==============================================================================

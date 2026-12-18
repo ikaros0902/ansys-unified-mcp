@@ -25,8 +25,10 @@ bridge and batch job launcher remain in place as fallback until Phase 1 cleanup.
 
 from __future__ import annotations
 
+import itertools
 import os
 import posixpath
+import threading
 import time
 from pathlib import Path, PurePath
 from typing import Optional
@@ -42,8 +44,10 @@ from ansys_unified_mcp.core.timeout import BlockingCallTimeout, run_with_timeout
 
 PRODUCT = "workbench"
 
-# Module-level probe cache and TTL (shared with controller class)
-_PROBE_CACHE: dict[str, float] = {}
+# Module-level probe cache and TTL (shared with controller class), guarded by _PROBE_LOCK.
+_PROBE_CACHE: dict[tuple[int, int], float] = {}
+_PROBE_LOCK = threading.Lock()
+_PROBE_TOKEN_SEQ = itertools.count(1)
 _PROBE_TTL = 10.0
 
 # Default budget for a single run_script()/run_script_file() call (see
@@ -51,6 +55,8 @@ _PROBE_TTL = 10.0
 # Workbench journal 可能長時間執行（實機驗證：冷啟動耗時約 192 秒），60 秒的舊預設
 # 容易在尚未真正失敗時就被誤殺，因此拉高到 300 秒以涵蓋常見的冷啟動與長批次腳本情境。
 DEFAULT_SCRIPT_TIMEOUT = 300.0
+_LAUNCH_TIMEOUT = DEFAULT_SCRIPT_TIMEOUT
+_CONNECT_TIMEOUT = 15.0
 
 
 def _normalize_workdir(client_workdir):
@@ -82,8 +88,6 @@ def _server_version(client):
     except Exception:  # noqa: BLE001
         return "unknown"
 
-
-import threading
 
 _CONNECT_LOCK = threading.RLock()
 
@@ -152,26 +156,58 @@ class WorkbenchController:
     _PROBE_CACHE = _PROBE_CACHE
     _PROBE_TTL = _PROBE_TTL
 
+    @staticmethod
+    def _probe_cache_key(client) -> tuple[int, int]:
+        """以 (id(client), record_token) 組合鍵避免 CPython 記憶體位址重用造成誤快取。"""
+        token = 0
+        with registry._lock:
+            for scope, sessions in registry._sessions.items():
+                if scope == PRODUCT or scope.endswith(f"::{PRODUCT}"):
+                    for rec in sessions.values():
+                        if rec.instance is client:
+                            tok = rec.cache.get("_probe_token")
+                            if tok is None:
+                                tok = next(_PROBE_TOKEN_SEQ)
+                                rec.cache["_probe_token"] = tok
+                            token = tok
+                            break
+                    if token:
+                        break
+        return (id(client), token)
+
+    def _invalidate_probe_cache(self, client, record=None) -> None:
+        client_id = id(client)
+        tok = record.cache.get("_probe_token") if record is not None else None
+        with _PROBE_LOCK:
+            if tok is not None:
+                self._PROBE_CACHE.pop((client_id, tok), None)
+            stale_keys = [k for k in self._PROBE_CACHE if isinstance(k, tuple) and len(k) == 2 and k[0] == client_id]
+            for k in stale_keys:
+                self._PROBE_CACHE.pop(k, None)
+
     def _probe_session(self, client) -> bool:
         """Lightweight liveness check, cached for ``_PROBE_TTL`` seconds per client.
 
         Mirrors ``MechanicalController._probe_session``: a cheap no-op journal
-        call (``"pass"``) surfaces a dead/unresponsive gRPC channel without
+        call surfaces a dead/unresponsive gRPC channel without
         paying the cost on every single tool invocation.
         """
-        key = str(id(client))
+        key = self._probe_cache_key(client)
         now = time.monotonic()
-        if key in self._PROBE_CACHE and (now - self._PROBE_CACHE[key]) < self._PROBE_TTL:
-            return True
+        with _PROBE_LOCK:
+            cached_ts = self._PROBE_CACHE.get(key)
+            if cached_ts is not None and (now - cached_ts) < self._PROBE_TTL:
+                return True
         try:
-            if client.run_script_string(_PROBE_SCRIPT) != _PROBE_RESULT:
-                self._PROBE_CACHE.pop(key, None)
-                return False
-            self._PROBE_CACHE[key] = now
-            return True
+            ok = client.run_script_string(_PROBE_SCRIPT) == _PROBE_RESULT
         except Exception:
-            self._PROBE_CACHE.pop(key, None)
-            return False
+            ok = False
+        with _PROBE_LOCK:
+            if ok:
+                self._PROBE_CACHE[key] = now
+            else:
+                self._PROBE_CACHE.pop(key, None)
+        return ok
 
     def _acquire_for_script(self, key, deadline):
         record, reason = registry.acquire_live(PRODUCT, key)
@@ -182,14 +218,14 @@ class WorkbenchController:
             record.lock.release()
             return None, "timeout"
         try:
-            alive = run_with_timeout(self._probe_session, record.instance, timeout=remaining)
+            alive = run_with_timeout(self._probe_session, record.instance, timeout=remaining, pool="probe")
         except BlockingCallTimeout as exc:
             if exc.future is None:
                 record.lock.release()
             else:
                 def finish_probe(_future):
                     registry.drop_if_record(PRODUCT, key, record)
-                    self._PROBE_CACHE.pop(str(id(record.instance)), None)
+                    self._invalidate_probe_cache(record.instance, record)
                     record.lock.release()
                 exc.future.add_done_callback(finish_probe)
             return None, "timeout"
@@ -197,6 +233,7 @@ class WorkbenchController:
             alive = False
         if not alive:
             registry.drop_if_record(PRODUCT, key, record)
+            self._invalidate_probe_cache(record.instance, record)
             record.lock.release()
             return None, "dead"
         return record, None
@@ -241,32 +278,54 @@ class WorkbenchController:
             from ansys.workbench.core import launch_workbench
         except ImportError:
             return {"ok": False, "error": "ansys-workbench-core not installed."}
-        try:
-            client = launch_workbench(
-                show_gui=show_gui,
-                version=version,
-                client_workdir=client_workdir,
-                server_workdir=server_workdir,
-                port=port,
-                use_insecure_connection=use_insecure_connection,
-                host=host,
-            )
-        except Exception:  # noqa: BLE001
-            return {"ok": False, "error": "Workbench operation failed."}
 
-        import uuid
+        def _cleanup_late_launch(fut) -> None:
+            if fut.cancelled() or fut.exception() is not None:
+                return
+            try:
+                late_client = fut.result()
+            except Exception:
+                return
+            exit_fn = getattr(late_client, "exit", None)
+            if callable(exit_fn):
+                try:
+                    exit_fn()
+                except Exception:
+                    pass
 
-        resolved_port = getattr(client, "_server_port", None) or getattr(client, "_port", None)
-        resolved_port = resolved_port or (port if port and port > 0 else None)
-        if resolved_port:
-            resolved_host = getattr(client, "_server_host", None) or host
-            security = getattr(client, "_server_security", None) or (
-                "insecure" if use_insecure_connection else "mtls"
-            )
-            key = _endpoint_key(resolved_port, resolved_host, security, client_workdir)
-        else:
-            key = f"launched:{uuid.uuid4().hex}"
         with _CONNECT_LOCK:
+            try:
+                client = run_with_timeout(
+                    launch_workbench,
+                    show_gui=show_gui,
+                    version=version,
+                    client_workdir=client_workdir,
+                    server_workdir=server_workdir,
+                    port=port,
+                    use_insecure_connection=use_insecure_connection,
+                    host=host,
+                    timeout=_LAUNCH_TIMEOUT,
+                    pool="solve",
+                )
+            except BlockingCallTimeout as exc:
+                if exc.future is not None:
+                    exc.future.add_done_callback(_cleanup_late_launch)
+                return {"ok": False, "error": str(exc)}
+            except Exception:  # noqa: BLE001
+                return {"ok": False, "error": "Workbench operation failed."}
+
+            import uuid
+
+            resolved_port = getattr(client, "_server_port", None) or getattr(client, "_port", None)
+            resolved_port = resolved_port or (port if port and port > 0 else None)
+            if resolved_port:
+                resolved_host = getattr(client, "_server_host", None) or host
+                security = getattr(client, "_server_security", None) or (
+                    "insecure" if use_insecure_connection else "mtls"
+                )
+                key = _endpoint_key(resolved_port, resolved_host, security, client_workdir)
+            else:
+                key = f"launched:{uuid.uuid4().hex}"
             try:
                 registry.put(PRODUCT, key, client)
             except ValueError as exc:
@@ -300,9 +359,17 @@ class WorkbenchController:
             except ImportError:
                 return {"ok": False, "error": "ansys-workbench-core not installed."}
             try:
-                client = connect_workbench(
-                    port=port, client_workdir=client_workdir, host=host, security=security
+                client = run_with_timeout(
+                    connect_workbench,
+                    port=port,
+                    client_workdir=client_workdir,
+                    host=host,
+                    security=security,
+                    timeout=_CONNECT_TIMEOUT,
+                    pool="probe",
                 )
+            except BlockingCallTimeout as exc:
+                return {"ok": False, "error": str(exc)}
             except Exception:  # noqa: BLE001
                 return {"ok": False, "error": "Workbench operation failed."}
 
@@ -360,7 +427,7 @@ class WorkbenchController:
                     lease_transferred = True
                     def finish_journal(_future):
                         registry.drop_if_record(PRODUCT, target_key, record)
-                        self._PROBE_CACHE.pop(str(id(client)), None)
+                        self._invalidate_probe_cache(client, record)
                         record.lock.release()
                     exc.future.add_done_callback(finish_journal)
                 return "Error: " + str(exc)
@@ -437,7 +504,7 @@ class WorkbenchController:
                     lease_transferred = True
                     def finish_journal(_future):
                         registry.drop_if_record(PRODUCT, target_key, record)
-                        self._PROBE_CACHE.pop(str(id(client)), None)
+                        self._invalidate_probe_cache(client, record)
                         record.lock.release()
                     exc.future.add_done_callback(finish_journal)
                 return "Error: " + str(exc)

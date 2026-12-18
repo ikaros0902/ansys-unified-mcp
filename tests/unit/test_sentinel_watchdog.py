@@ -441,6 +441,66 @@ class TestWatchdogDaemon:
         finally:
             daemon.stop()
 
+    def test_watchdog_condition_wait_and_fast_stop_when_idle(self) -> None:
+        """驗證無活動作業時 Watchdog 透過 Condition 休眠，並於 stop() 立即喚醒退出。"""
+        daemon = WatchdogDaemon(poll_interval_seconds=10.0)
+        daemon.start()
+        try:
+            time.sleep(0.05)
+            t0 = time.monotonic()
+            daemon.stop()
+            elapsed = time.monotonic() - t0
+            assert elapsed < 1.0, f"Condition 喚醒後應立即停止，實際耗時 {elapsed:.2f}s"
+            assert daemon._thread is not None and not daemon._thread.is_alive()
+        finally:
+            daemon.stop()
+
+    def test_watchdog_binary_line_buffered_and_truncation_reset(self, tmp_path: Path) -> None:
+        """驗證二進位行緩衝增量讀取 (含 UTF-8/CRLF) 與檔案截斷歸零重置偏移。"""
+        manager = JobManager(base_jobs_dir=tmp_path / "jobs")
+        sandbox = manager.create_job("static_structural", tag="trunc_test")
+        daemon = WatchdogDaemon(poll_interval_seconds=10.0)
+
+        daemon.register_job(
+            job_id=sandbox.job_id,
+            sandbox=sandbox,
+            workflow_type="mechanical",
+            target_duration=1.0,
+        )
+        ctx = daemon._jobs[sandbox.job_id]
+        log_file = sandbox.workspace_dir / "solve.out"
+
+        # 1. 寫入含 UTF-8 註解 + 完整行 + 尚未換行的半行，半行不得提前推進偏移
+        part1 = (
+            "# 模擬啟動 UTF-8 測試\r\n"
+            "INCREMENT     1 SUBSTEP     1 TIME=  0.2500\r\n"
+            "INCREMENT     1 SUBSTEP     2 TIME=  0.5"
+        ).encode("utf-8")
+        log_file.write_bytes(part1)
+        daemon._process_single_log(ctx, log_file)
+
+        assert ctx.parser.result.current_substep == 1
+        assert ctx.parser.result.current_time == pytest.approx(0.25)
+        expected_offset = part1.rfind(b"\n") + 1
+        assert ctx.file_offsets["solve.out"] == expected_offset
+
+        # 2. 補完第二行換行符號，應精準接續解析至 substep 2
+        with open(log_file, "ab") as f:
+            f.write(b"000\r\n")
+        daemon._process_single_log(ctx, log_file)
+        assert ctx.parser.result.current_substep == 2
+        assert ctx.parser.result.current_time == pytest.approx(0.5)
+        assert ctx.file_offsets["solve.out"] == log_file.stat().st_size
+
+        # 3. 模擬日誌被覆寫截斷為較小檔案 (file_size < last_offset)，應重置偏移至 0 並重新讀取
+        shorter_log = b"INCREMENT     1 SUBSTEP     3 TIME=  0.7500\n"
+        assert len(shorter_log) < ctx.file_offsets["solve.out"]
+        log_file.write_bytes(shorter_log)
+        daemon._process_single_log(ctx, log_file)
+        assert ctx.parser.result.current_substep == 3
+        assert ctx.parser.result.current_time == pytest.approx(0.75)
+        assert ctx.file_offsets["solve.out"] == len(shorter_log)
+
 
 # ==============================================================================
 # 4. SentinelQueue 非同步排程與進程管理測試
@@ -695,4 +755,23 @@ class TestSentinelQueue:
         q3 = get_sentinel_queue()
         assert q3 is not None
         shutdown_sentinel()
+
+    def test_read_tail_lines_binary_seek_multichunk(self, tmp_path: Path) -> None:
+        """驗證 SentinelQueue._read_tail_lines 以二進位檔尾尋址讀取大檔末尾行。"""
+        log_file = tmp_path / "large_solve.out"
+        # 生成超過 8KB (多 chunk) 之測試日誌，含 CRLF 與 UTF-8 字元
+        total_lines = 400
+        payload = "".join(f"Entry {i:04d}: 收斂殘差測試 {'X' * 40}\r\n" for i in range(1, total_lines + 1))
+        log_file.write_bytes(payload.encode("utf-8"))
+        assert log_file.stat().st_size > 16384
+
+        tail_15 = SentinelQueue._read_tail_lines(log_file, lines=15)
+        assert len(tail_15) == 15
+        assert tail_15[0].startswith("Entry 0386:")
+        assert tail_15[-1].startswith("Entry 0400:")
+
+        assert SentinelQueue._read_tail_lines(log_file, lines=0) == []
+        empty_file = tmp_path / "empty.out"
+        empty_file.write_bytes(b"")
+        assert SentinelQueue._read_tail_lines(empty_file, lines=10) == []
 

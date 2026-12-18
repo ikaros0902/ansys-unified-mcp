@@ -750,7 +750,13 @@
   </div>
 
   <script>
-    function openModal(imgSrc) {
+    function openModal(source) {
+      var imgSrc = typeof source === 'string'
+        ? source
+        : (source && source.tagName === 'IMG'
+            ? source.src
+            : (source && source.querySelector ? (source.querySelector('img') || {}).src : ''));
+      if (!imgSrc) return;
       document.getElementById('modalImg').src = imgSrc;
       document.getElementById('imageModal').style.display = 'flex';
     }

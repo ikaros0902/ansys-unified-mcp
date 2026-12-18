@@ -123,3 +123,94 @@ def test_session_registry_extract_port_handles_workbench_hashed_key():
     assert SessionRegistry._extract_port("9885", None) == 9885
     assert SessionRegistry._extract_port("0:abcdef", None) is None
     assert SessionRegistry._extract_port("70000:abcdef", None) is None
+
+
+def test_dual_pool_probe_isolation():
+    """Saturating solve_pool (8 workers) must not block or exhaust probe_pool (4 workers)."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from ansys_unified_mcp.core.timeout import (
+        BlockingCallTimeout,
+        pool_status,
+        run_with_timeout,
+    )
+
+    entered = threading.Barrier(9)  # 8 workers + test thread
+    release = threading.Event()
+    on_timeout_calls: list[str] = []
+
+    def blocking_solve():
+        entered.wait(timeout=5)
+        release.wait(timeout=5)
+        return "solve_done"
+
+    with ThreadPoolExecutor(max_workers=8) as callers:
+        solve_futures = [
+            callers.submit(run_with_timeout, blocking_solve, timeout=5.0, pool="solve")
+            for _ in range(8)
+        ]
+        try:
+            entered.wait(timeout=5)
+            snap = pool_status()
+            assert snap["solve"]["pending"] == 8
+            assert snap["solve"]["available"] == 0
+            assert snap["probe"]["available"] == 4
+
+            # A 9th solve call must immediately fail with BlockingCallTimeout (solve pool exhausted)
+            with pytest.raises(BlockingCallTimeout, match="solve"):
+                run_with_timeout(lambda: "overflow", timeout=1.0, pool="solve")
+
+            # Probe pool remains completely isolated and unblocked
+            assert run_with_timeout(lambda: "probe_ok", timeout=1.0, pool="probe") == "probe_ok"
+
+            # Verify on_timeout callback runs on TimeoutError and can unblock channel
+            unblocked = threading.Event()
+
+            def hung_probe():
+                unblocked.wait(timeout=5)
+                return "late"
+
+            with pytest.raises(BlockingCallTimeout):
+                run_with_timeout(
+                    hung_probe,
+                    timeout=0.05,
+                    pool="probe",
+                    on_timeout=lambda: (on_timeout_calls.append("aborted"), unblocked.set()),
+                )
+            assert on_timeout_calls == ["aborted"]
+            assert unblocked.is_set()
+        finally:
+            release.set()
+            for fut in solve_futures:
+                assert fut.result(timeout=5) == "solve_done"
+
+    after = pool_status()
+    assert after["solve"]["pending"] == 0
+    assert after["probe"]["pending"] == 0
+
+
+def test_ans_capture_screenshot_offloads_sync_handlers_off_event_loop(tmp_path):
+    """ans_capture_screenshot must offload sync mechanical/dpf/dyna screenshot handlers."""
+    import asyncio
+    import threading
+    from unittest.mock import patch
+    from ansys_unified_mcp.tools.session_manager_tools import ans_capture_screenshot
+
+    event_thread = threading.get_ident()
+    seen_threads: list[int] = []
+
+    def fake_dyna(**kwargs):
+        seen_threads.append(threading.get_ident())
+        return {"ok": True, "product": "dyna", "file_path": str(tmp_path / "dyna.png")}
+
+    with patch("ansys_unified_mcp.products.dyna.tools.dyna_screenshot", side_effect=fake_dyna):
+        res = asyncio.run(
+            ans_capture_screenshot(
+                product="dyna",
+                file_path=str(tmp_path / "dyna.png"),
+                options={"d3plot_path": str(tmp_path / "d3plot"), "dry_run": True},
+            )
+        )
+    assert res["ok"] is True
+    assert len(seen_threads) == 1
+    assert seen_threads[0] != event_thread

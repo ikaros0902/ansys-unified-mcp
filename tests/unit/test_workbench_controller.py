@@ -1120,3 +1120,88 @@ def test_build_steady_thermal_journal_valid_python_syntax_with_refresh_and_geom(
     assert tree is not None
     assert "    model.Refresh()" in script
     assert "    geometry.SetFile(" in script
+
+
+def test_launch_uses_connect_lock_and_solve_pool_timeout(controller, fake_workbench_core, monkeypatch):
+    """launch() wraps launch_workbench in _CONNECT_LOCK + run_with_timeout(..., pool='solve') and cleans late clients."""
+    import threading
+    import ansys_unified_mcp.products.workbench.facade as wb_facade
+
+    started = threading.Event()
+    release = threading.Event()
+    exited = threading.Event()
+
+    class LateClient(FakeWorkbenchClient):
+        def exit(self):
+            exited.set()
+
+    def slow_launch(**kwargs):
+        # _CONNECT_LOCK is an RLock held by the caller thread, so another thread cannot acquire it
+        acquired = wb_facade._CONNECT_LOCK.acquire(blocking=False)
+        if acquired:
+            wb_facade._CONNECT_LOCK.release()
+            raise AssertionError("_CONNECT_LOCK must be held while launch_workbench runs")
+        started.set()
+        assert release.wait(5)
+        return LateClient(port=7001)
+
+    monkeypatch.setattr(wb_facade, "_LAUNCH_TIMEOUT", 0.05)
+    fake_workbench_core(_FakeWorkbenchCoreModule(launch_workbench=slow_launch))
+
+    try:
+        res = controller.launch()
+        assert started.is_set()
+        assert res["ok"] is False
+        assert "timeout" in res["error"].lower()
+    finally:
+        release.set()
+    assert exited.wait(3)
+    assert registry.get(PRODUCT, "7001") is None
+
+
+def test_connect_uses_probe_pool_even_when_solve_pool_saturated(controller, fake_workbench_core):
+    """connect() uses pool='probe' so saturated solve_pool never blocks connect_workbench."""
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    from ansys_unified_mcp.core.timeout import run_with_timeout
+
+    entered = threading.Barrier(9)
+    release = threading.Event()
+
+    def blocking_solve():
+        entered.wait(timeout=5)
+        release.wait(timeout=5)
+        return "done"
+
+    fake_client = FakeWorkbenchClient(port=7002)
+    fake_workbench_core(_FakeWorkbenchCoreModule(connect_workbench=lambda **kwargs: fake_client))
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = [pool.submit(run_with_timeout, blocking_solve, timeout=5.0, pool="solve") for _ in range(8)]
+        try:
+            entered.wait(timeout=5)
+            res = controller.connect(port=7002)
+            assert res["ok"] is True
+            assert registry.get(PRODUCT, "7002") is fake_client
+        finally:
+            release.set()
+            for f in futs:
+                f.result(timeout=5)
+
+
+def test_probe_cache_keys_by_client_id_and_record_token_preventing_id_reuse_collision(controller):
+    """_PROBE_CACHE keys by (id(client), record_token) so re-registered/new records never hit stale cache."""
+    first = FakeWorkbenchClient(port=7003)
+    registry.put(PRODUCT, "7003", first)
+    assert controller._probe_session(first) is True
+    assert len(first.run_script_string_calls) == 1
+
+    # Re-registering clears record.cache, minting a new record_token even for the exact same id(first)
+    registry.drop(PRODUCT, "7003")
+    registry.put(PRODUCT, "7003", first)
+    assert controller._probe_session(first) is True
+    assert len(first.run_script_string_calls) == 2
+
+    # Keys are 2-tuples (id(client), record_token)
+    keys = list(WorkbenchController._PROBE_CACHE.keys())
+    assert all(isinstance(k, tuple) and len(k) == 2 and k[0] == id(first) for k in keys)

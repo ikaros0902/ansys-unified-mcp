@@ -919,28 +919,118 @@ def test_launch_collision_retains_both_records(controller, monkeypatch):
     assert registry.record(PRODUCT, result["key"]).owned
 
 
-def test_concurrent_launch_collision_retains_both(controller, monkeypatch):
+def test_concurrent_launch_is_serialized_by_reservation_lock(controller, monkeypatch):
+    """Concurrent launch() calls are serialized by _RESERVATIONS so duplicate instances cannot spawn."""
     import threading
     from concurrent.futures import ThreadPoolExecutor
     import ansys.mechanical.core as mechanical
+    import ansys_unified_mcp.products.mechanical.facade as facade
 
-    barrier = threading.Barrier(2)
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
     class Session:
         _port = 19005
         version = "test"
-    sessions = [Session(), Session()]
-    lock = threading.Lock()
+
     def launch(**kwargs):
-        with lock:
-            session = sessions.pop()
-        barrier.wait(timeout=5)
-        return session
+        calls.append(kwargs)
+        started.set()
+        assert release.wait(5)
+        return Session()
+
     monkeypatch.setattr(mechanical, "launch_mechanical", launch)
     monkeypatch.setattr(controller, "_find_pid", lambda port: None)
+
     with ThreadPoolExecutor(max_workers=2) as pool:
-        results = list(pool.map(lambda _: controller.launch(), range(2)))
-    assert sorted(result["ok"] for result in results) == [False, True]
-    records = [registry.record(PRODUCT, result["key"]) for result in results]
-    assert all(record.owned for record in records)
-    assert records[0].instance is not records[1].instance
+        first_fut = pool.submit(controller.launch)
+        assert started.wait(2)
+        second_res = controller.launch()
+        assert second_res["ok"] is False
+        assert "in progress" in second_res["error"].lower()
+        release.set()
+        first_res = first_fut.result(timeout=5)
+
+    assert first_res["ok"] is True
+    assert len(calls) == 1
+    assert "launch" not in facade._RESERVATIONS
+
+
+def test_launch_timeout_cleans_up_late_orphan_session(controller, monkeypatch):
+    """Timed-out launch() retains reservation until worker finishes and exits late orphan session."""
+    import threading
+    import ansys.mechanical.core as mechanical
+    import ansys_unified_mcp.products.mechanical.facade as facade
+
+    started = threading.Event()
+    release = threading.Event()
+    exited = threading.Event()
+
+    class OrphanSession:
+        _port = 19006
+        version = "test"
+
+        def exit(self):
+            exited.set()
+
+    def slow_launch(**kwargs):
+        started.set()
+        assert release.wait(5)
+        return OrphanSession()
+
+    monkeypatch.setattr(facade, "_LAUNCH_TIMEOUT", 0.05)
+    monkeypatch.setattr(mechanical, "launch_mechanical", slow_launch)
+
+    res = controller.launch()
+    assert started.is_set()
+    assert res["ok"] is False
+    assert "launch" in facade._RESERVATIONS
+    assert controller.launch()["ok"] is False  # busy while timed-out worker runs
+
+    release.set()
+    assert exited.wait(3)
+    deadline = time.monotonic() + 2
+    while "launch" in facade._RESERVATIONS and time.monotonic() < deadline:
+        time.sleep(0.01)
+    assert "launch" not in facade._RESERVATIONS
+    assert registry.get(PRODUCT, "19006") is None
+
+
+def test_launch_registration_failure_cleans_up_orphan_session(controller, monkeypatch):
+    """If registry.put fails after launch_mechanical returns, the orphan session is closed."""
+    import ansys.mechanical.core as mechanical
+
+    exited = []
+
+    class OrphanSession:
+        _port = 19007
+        version = "test"
+
+        def exit(self):
+            exited.append(True)
+
+    monkeypatch.setattr(mechanical, "launch_mechanical", lambda **kwargs: OrphanSession())
+    monkeypatch.setattr(registry, "put", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("put failed")))
+
+    res = controller.launch()
+    assert res["ok"] is False
+    assert exited == [True]
+
+
+def test_api_check_connection_avoids_duplicate_probe_roundtrip(controller, monkeypatch):
+    """api._check_connection() + api._run() must take only 2 gRPC round-trips (1 probe + 1 script)."""
+    from ansys_unified_mcp.products.mechanical import api
+
+    fake = FakeMechanicalSession()
+    registry.put(PRODUCT, "19008", fake)
+    monkeypatch.setattr(api, "controller", controller)
+
+    assert api._check_connection() is None
+    assert fake.scripts_run == []  # No gRPC probe during _check_connection()
+
+    out = api._run("print('two-trips')")
+    assert out == "two-trips\n"
+    assert len(fake.scripts_run) == 2
+    assert fake.scripts_run[0] == "pass"
 

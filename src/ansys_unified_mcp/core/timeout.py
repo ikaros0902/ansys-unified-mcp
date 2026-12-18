@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as _FutureTimeoutError
-from typing import Callable, TypeVar
+from typing import Callable, Literal, TypeVar
 import threading
 import logging
 import math
@@ -31,21 +31,62 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T")
 
-# One shared, bounded pool for the whole process.
-_MAX_WORKERS = 8
-_pending_count = 0
-_pending_lock = threading.Lock()
+# Dual bounded thread pools: isolate fast health probes from slow solve/launch calls.
+_PROBE_MAX_WORKERS = 4
+_SOLVE_MAX_WORKERS = 8
+_MAX_WORKERS = _SOLVE_MAX_WORKERS
 
-_executor = ThreadPoolExecutor(max_workers=_MAX_WORKERS, thread_name_prefix="ansys-blocking-call")
+probe_pool = ThreadPoolExecutor(max_workers=_PROBE_MAX_WORKERS, thread_name_prefix="ansys-probe-call")
+solve_pool = ThreadPoolExecutor(max_workers=_SOLVE_MAX_WORKERS, thread_name_prefix="ansys-solve-call")
+_executor = solve_pool
 
-def pool_status() -> dict:
+
+class _PoolState:
+    """追蹤單一執行緒池的忙碌配額與對應 Executor。"""
+
+    def __init__(self, max_workers: int, executor_getter: Callable[[], ThreadPoolExecutor]) -> None:
+        self.max_workers = max_workers
+        self._get_executor = executor_getter
+        self.pending = 0
+        self.lock = threading.Lock()
+
+    @property
+    def executor(self) -> ThreadPoolExecutor:
+        return self._get_executor()
+
+    def status(self) -> dict:
+        with self.lock:
+            return {
+                "max_workers": self.max_workers,
+                "pending": self.pending,
+                "available": self.max_workers - self.pending,
+            }
+
+
+_POOLS: dict[str, _PoolState] = {
+    "probe": _PoolState(_PROBE_MAX_WORKERS, lambda: probe_pool),
+    "solve": _PoolState(_SOLVE_MAX_WORKERS, lambda: solve_pool),
+}
+
+
+def pool_status(pool: Literal["probe", "solve"] | None = None) -> dict:
     """Return thread pool status for diagnostics."""
-    with _pending_lock:
-        return {
-            "max_workers": _MAX_WORKERS,
-            "pending": _pending_count,
-            "available": _MAX_WORKERS - _pending_count,
-        }
+    if pool is not None:
+        state = _POOLS.get(pool)
+        if state is None:
+            raise ValueError(f"Unknown pool {pool!r}; expected 'probe' or 'solve'.")
+        return state.status()
+    probe_stat = _POOLS["probe"].status()
+    solve_stat = _POOLS["solve"].status()
+    total_max = probe_stat["max_workers"] + solve_stat["max_workers"]
+    total_pending = probe_stat["pending"] + solve_stat["pending"]
+    return {
+        "max_workers": total_max,
+        "pending": total_pending,
+        "available": total_max - total_pending,
+        "probe": probe_stat,
+        "solve": solve_stat,
+    }
 
 class BlockingCallTimeout(Exception):
     """等待逾時；future 供呼叫端延後清理仍在使用的資源。"""
@@ -65,27 +106,35 @@ def validate_timeout(timeout, *, allow_none=False, allow_zero=False):
         raise ValueError("timeout must be a finite nonnegative number within threading.TIMEOUT_MAX")
 
 
-def run_with_timeout(fn: Callable[..., T], *args, timeout: float, **kwargs) -> T:
+def run_with_timeout(
+    fn: Callable[..., T],
+    *args,
+    timeout: float,
+    pool: Literal["probe", "solve"] = "solve",
+    on_timeout: Callable[[], None] | None = None,
+    **kwargs,
+) -> T:
     """有界等待；已開始的宿主操作須真正完成才釋放名額。"""
-    global _pending_count
     validate_timeout(timeout)
     if timeout <= 0:
         raise ValueError("timeout must be positive")
-    with _pending_lock:
-        if _pending_count >= _MAX_WORKERS:
+    state = _POOLS.get(pool)
+    if state is None:
+        raise ValueError(f"Unknown pool {pool!r}; expected 'probe' or 'solve'.")
+    with state.lock:
+        if state.pending >= state.max_workers:
             raise BlockingCallTimeout(
-                f"Thread pool exhausted ({_pending_count}/{_MAX_WORKERS} workers busy). "
+                f"Thread pool '{pool}' exhausted ({state.pending}/{state.max_workers} workers busy). "
                 "Some ANSYS sessions may be unresponsive."
             )
-        _pending_count += 1
+        state.pending += 1
 
     def completed(_future=None):
-        global _pending_count
-        with _pending_lock:
-            _pending_count -= 1
+        with state.lock:
+            state.pending -= 1
 
     try:
-        future = _executor.submit(fn, *args, **kwargs)
+        future = state.executor.submit(fn, *args, **kwargs)
     except BaseException:
         completed()
         raise
@@ -97,7 +146,12 @@ def run_with_timeout(fn: Callable[..., T], *args, timeout: float, **kwargs) -> T
         if future.done():
             return future.result()
         cancelled = future.cancel()
-        logger.warning("Timeout after %.1fs; queued operation cancelled=%s.", timeout, cancelled)
+        logger.warning("Timeout after %.1fs on '%s' pool; queued operation cancelled=%s.", timeout, pool, cancelled)
+        if on_timeout is not None:
+            try:
+                on_timeout()
+            except Exception:
+                logger.warning("on_timeout callback failed after %.1fs timeout.", timeout, exc_info=True)
         raise BlockingCallTimeout(
             f"Operation exceeded {timeout}s timeout; "
             + ("queued operation cancelled." if cancelled else "operation is still running."),

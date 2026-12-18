@@ -164,7 +164,7 @@ class ReportGenerator:
         charts_html = self._build_charts_html(chart_data)
 
         # 渲染雲圖相簿
-        gallery_html = self._build_gallery_html(sandbox, embed_images_base64)
+        gallery_html = self._build_gallery_html(sandbox, embed_images_base64, summary=summary)
 
         # 渲染診斷日誌
         diagnostics_html = self._build_diagnostics_html(summary)
@@ -388,7 +388,12 @@ class ReportGenerator:
 
         return "\n".join(chart_elements)
 
-    def _build_gallery_html(self, sandbox: JobSandbox, embed_base64: bool) -> str:
+    def _build_gallery_html(
+        self,
+        sandbox: JobSandbox,
+        embed_base64: bool,
+        summary: Optional[SimulationSummary] = None,
+    ) -> str:
         """建立白底雲圖相簿 HTML。"""
         images_dir = sandbox.images_dir
         if not images_dir.exists():
@@ -400,11 +405,15 @@ class ReportGenerator:
         if not image_files:
             return '<p style="color:#64748B; padding: 20px;">無可展示之雲圖結果（未生成或運算被中斷）</p>'
 
+        gallery_summary = summary if summary is not None else sandbox.get_summary()
+        unverified_label = bool(
+            gallery_summary and not self._has_verified_solver_result(gallery_summary)
+        )
+
         cards: List[str] = []
         for img_p in image_files:
             title = img_p.stem.replace("_", " ").title()
-            gallery_summary = sandbox.get_summary()
-            if gallery_summary and not self._has_verified_solver_result(gallery_summary):
+            if unverified_label:
                 title = f"{title} (非求解器結果)"
             if embed_base64:
                 try:
@@ -417,13 +426,15 @@ class ReportGenerator:
             else:
                 src = f"images/{img_p.name}"
 
+            safe_src = escape(src, quote=True)
+            safe_title = escape(title, quote=True)
             card = f"""
-        <div class="gallery-card" onclick="openModal('{src}')">
+        <div class="gallery-card" onclick="openModal(this)">
           <div class="gallery-img-wrap">
-            <img src="{src}" alt="{title}" loading="lazy">
+            <img src="{safe_src}" alt="{safe_title}" loading="lazy">
           </div>
           <div class="gallery-info">
-            <div class="img-title">{title}</div>
+            <div class="img-title">{safe_title}</div>
             <div class="img-desc">白底高解析雲圖 (點擊放大檢視)</div>
           </div>
         </div>"""

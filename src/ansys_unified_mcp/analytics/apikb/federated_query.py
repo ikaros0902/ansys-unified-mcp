@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -42,8 +43,6 @@ from ansys_unified_mcp.analytics.apikb.federated_schemas import (
     create_canonical_uri,
     parse_canonical_uri,
     compute_uri_hash56,
-    init_subgraph_database,
-    init_bridge_database,
     SUBGRAPH_SCHEMA_DDL,
     BRIDGE_SCHEMA_DDL,
 )
@@ -83,62 +82,69 @@ class SubgraphConnectionPool:
     def __init__(self, subgraphs_dir: Optional[Path] = None):
         self.subgraphs_dir = Path(subgraphs_dir) if subgraphs_dir else DEFAULT_SUBGRAPHS_DIR
         self._connections: Dict[str, sqlite3.Connection] = {}
+        self._lock = threading.Lock()
 
-    def get_connection(self, db_path: Path) -> sqlite3.Connection:
-        path_str = str(db_path.resolve())
-        conn = self._connections.get(path_str)
-        if conn is not None:
+    def get_connection(self, db_path: Path) -> Optional[sqlite3.Connection]:
+        resolved = db_path.resolve()
+        path_str = str(resolved)
+        with self._lock:
+            conn = self._connections.get(path_str)
+            if conn is not None:
+                return conn
+
+            if not resolved.is_file():
+                return None
+
+            # 唯讀模式開啟既有資料庫，避免在無資料庫時建立空檔
+            conn = sqlite3.connect(resolved.as_uri() + "?mode=ro", uri=True, check_same_thread=False)
+            conn.row_factory = sqlite3.Row
+            try:
+                conn.execute("PRAGMA cache_size = -64000;")  # 64MB 快取
+                conn.execute("PRAGMA temp_store = MEMORY;")
+            except sqlite3.OperationalError:
+                pass
+
+            self._connections[path_str] = conn
             return conn
 
-        # 若檔案尚未建立，確保父目錄存在
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        # 開啟連線並配置高效 PRAGMA
-        conn = sqlite3.connect(path_str, check_same_thread=False)
-        conn.row_factory = sqlite3.Row
-        try:
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("PRAGMA synchronous = NORMAL;")
-            conn.execute("PRAGMA cache_size = -64000;")  # 64MB 快取
-            conn.execute("PRAGMA temp_store = MEMORY;")
-        except sqlite3.OperationalError:
-            pass
-
-        self._connections[path_str] = conn
-        return conn
-
-    def get_domain_connection(self, domain_id: Union[int, DomainID]) -> sqlite3.Connection:
+    def get_domain_connection(self, domain_id: Union[int, DomainID]) -> Optional[sqlite3.Connection]:
         filename = get_subgraph_filename(domain_id)
         db_path = self.subgraphs_dir / filename
         return self.get_connection(db_path)
 
-    def get_bridge_connection(self) -> sqlite3.Connection:
-        # 優先於 subgraphs_dir 尋找，其次於父目錄尋找
+    def get_bridge_connection(self) -> Optional[sqlite3.Connection]:
+        # 優先於 subgraphs_dir 尋找，其次於父目錄尋找；若皆不存在則回傳 None
         primary = self.subgraphs_dir / BRIDGE_DB_FILENAME
-        if primary.exists():
+        if primary.is_file():
             return self.get_connection(primary)
         secondary = self.subgraphs_dir.parent / BRIDGE_DB_FILENAME
-        if secondary.exists():
+        if secondary.is_file():
             return self.get_connection(secondary)
-        return self.get_connection(primary)
+        return None
 
     def close_all(self):
-        for conn in self._connections.values():
-            try:
-                conn.close()
-            except Exception:
-                pass
-        self._connections.clear()
+        with self._lock:
+            for conn in self._connections.values():
+                try:
+                    conn.close()
+                except Exception:
+                    pass
+            self._connections.clear()
 
 
 # 全域單例連線池
 _GLOBAL_POOL: Optional[SubgraphConnectionPool] = None
+_POOL_LOCK = threading.Lock()
 
 
 def get_global_pool(subgraphs_dir: Optional[Path] = None) -> SubgraphConnectionPool:
     global _GLOBAL_POOL
-    if _GLOBAL_POOL is None or (subgraphs_dir and _GLOBAL_POOL.subgraphs_dir != Path(subgraphs_dir)):
-        _GLOBAL_POOL = SubgraphConnectionPool(subgraphs_dir)
-    return _GLOBAL_POOL
+    with _POOL_LOCK:
+        if _GLOBAL_POOL is None or (subgraphs_dir and _GLOBAL_POOL.subgraphs_dir != Path(subgraphs_dir)):
+            if _GLOBAL_POOL is not None:
+                _GLOBAL_POOL.close_all()
+            _GLOBAL_POOL = SubgraphConnectionPool(subgraphs_dir)
+        return _GLOBAL_POOL
 
 
 # ============================================================================
@@ -218,6 +224,8 @@ def query_api_path(
         return []
 
     conn = pool.get_domain_connection(from_domain)
+    if conn is None:
+        return []
     cur = conn.cursor()
 
     results: List[PathResult] = []
@@ -354,6 +362,8 @@ def _query_cross_domain_path(
 ) -> List[PathResult]:
     """跨子圖導航：透過 multiphysics_bridge.sqlite 執行跨場橋接拼接檢索。"""
     bridge_conn = pool.get_bridge_connection()
+    if bridge_conn is None:
+        return []
     cur = bridge_conn.cursor()
 
     # 檢驗是否存在 cross_domain_interfaces 或 multiphysics_bridges 表
@@ -515,6 +525,8 @@ def search_symbols_federated(
             continue
 
         conn = pool.get_domain_connection(d_id)
+        if conn is None:
+            continue
         cur = conn.cursor()
 
         # 支援完全匹配、前綴匹配與包含匹配
@@ -604,6 +616,8 @@ def get_symbol_by_uid(
         return None
 
     conn = pool.get_domain_connection(domain_id)
+    if conn is None:
+        return None
     cur = conn.cursor()
     sql = """
         SELECT symbol_uid, domain_id, canonical_uri, fqn, symbol_kind,
@@ -674,6 +688,8 @@ def query_cross_domain_bridge(
     """
     pool = get_global_pool(subgraphs_dir)
     bridge_conn = pool.get_bridge_connection()
+    if bridge_conn is None:
+        return []
     cur = bridge_conn.cursor()
 
     tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]

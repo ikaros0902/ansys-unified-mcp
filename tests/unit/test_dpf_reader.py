@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+import shutil
 from unittest.mock import MagicMock, patch
 import numpy as np
 import pytest
@@ -108,13 +109,26 @@ def test_2_terminal_state_copies_rst_to_cache_and_extracts_fields(tmp_path: Path
         displacement=[[0.10, 0.20, 0.30], [0.15, 0.25, 0.40]],
     )
 
-    with patch.dict("sys.modules", {"ansys.dpf.core": fake_dpf}):
+    observed_cache_bytes: list[bytes] = []
+
+    def _capture_model(rst_arg: str):
+        observed_cache_bytes.append(Path(rst_arg).read_bytes())
+        return mock_model
+
+    fake_dpf.Model.side_effect = _capture_model
+
+    with patch.dict("sys.modules", {"ansys.dpf.core": fake_dpf}), patch(
+        "ansys_unified_mcp.analytics.postprocessing.dpf_reader.shutil.copy2",
+        wraps=shutil.copy2,
+    ) as mock_copy2:
         results = reader.read_results(job_dir, allow_synthetic=False)
 
-    # 1. 斷言沙盒隔離副本確實產生且內容無損
+    # 1. 斷言讀取期間曾透過 shutil.copy2 生成內容無損的沙盒隔離副本，且完成後已清理
     cache_rst = job_dir / ".dpf_cache" / "isolated_result.rst"
-    assert cache_rst.is_file(), "必須生成 .dpf_cache/isolated_result.rst 副本"
-    assert cache_rst.read_bytes() == dummy_bytes, "隔離副本內容必須與原始主檔案完全吻合"
+    mock_copy2.assert_called_once_with(job_dir / "file.rst", cache_rst)
+    fake_dpf.Model.assert_called_once_with(str(cache_rst))
+    assert observed_cache_bytes == [dummy_bytes], "隔離副本內容必須與原始主檔案完全吻合"
+    assert not cache_rst.exists(), "read_results() 完成後必須清理 .dpf_cache/isolated_result.rst"
 
     # 2. 斷言非合成指標
     assert results["is_synthetic"] is False
@@ -320,3 +334,19 @@ def test_7_router_correctly_dispatches_implicit_vs_explicit() -> None:
     for case in explicit_cases:
         reader = router.get_reader(case)
         assert isinstance(reader, LSDynaExplicitReader), f"工況 '{case}' 應路由至 LSDynaExplicitReader"
+
+
+# ==============================================================================
+# Test 8: 缺少 ansys.dpf.core 時不應在 .dpf_cache 殘留 isolated_result.rst
+# ==============================================================================
+def test_8_import_error_does_not_leak_isolated_rst_in_cache(tmp_path: Path) -> None:
+    """驗證 ansys.dpf.core 缺失觸發 ImportError 時，不建立亦不殘留 .dpf_cache/isolated_result.rst。"""
+    reader = DPFSandboxReader()
+    create_mock_summary(tmp_path, "SOLVED")
+    create_dummy_rst(tmp_path)
+
+    with patch.dict("sys.modules", {"ansys.dpf.core": None}):
+        with pytest.raises(PostprocessingError, match="ansys-dpf-core"):
+            reader.read_results(tmp_path, allow_synthetic=False)
+
+    assert not (tmp_path / ".dpf_cache" / "isolated_result.rst").exists()

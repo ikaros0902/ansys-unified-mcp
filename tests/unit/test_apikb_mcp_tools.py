@@ -116,3 +116,24 @@ def test_api_federated_tools_graceful():
     res_bridge = api_cross_bridge(coupling_type="FSI")
     assert res_bridge["ok"] is True
     assert "bridges" in res_bridge
+
+
+def test_federated_ro_no_empty_sqlite_created(tmp_path):
+    """唯讀查詢不存在的 subgraphs / multiphysics_bridge.sqlite 時不得建立空檔案。"""
+    from ansys_unified_mcp.analytics.apikb.federated_query import (
+        SubgraphConnectionPool,
+        query_cross_domain_bridge,
+    )
+
+    subgraphs_dir = tmp_path / "subgraphs"
+    subgraphs_dir.mkdir()
+    pool = SubgraphConnectionPool(subgraphs_dir)
+    assert pool.get_bridge_connection() is None
+    assert pool.get_connection(subgraphs_dir / "missing.sqlite") is None
+    assert not (subgraphs_dir / "multiphysics_bridge.sqlite").exists()
+    assert not (tmp_path / "multiphysics_bridge.sqlite").exists()
+    assert not (subgraphs_dir / "missing.sqlite").exists()
+
+    assert query_cross_domain_bridge(coupling_type="FSI", subgraphs_dir=subgraphs_dir) == []
+    assert not (subgraphs_dir / "multiphysics_bridge.sqlite").exists()
+    assert not (tmp_path / "multiphysics_bridge.sqlite").exists()

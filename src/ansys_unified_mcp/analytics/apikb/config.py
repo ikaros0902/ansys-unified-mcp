@@ -17,7 +17,7 @@ DB_DIR = REPO_ROOT / "docs" / "Documentation_clean"
 DB_PATH = DB_DIR / "api_kb.sqlite"
 
 # 來源 JSON 檔案清單
-APIKB_INDEX_VERSION = "2"
+APIKB_INDEX_VERSION = "3"
 
 SOURCES = {
     "mechanical": DOCS_DIR / "mechanical_api.json",
@@ -267,11 +267,17 @@ def source_snapshots() -> list[tuple[str, Path]]:
     for product, primary in SOURCES.items():
         prefix = f"{product}_api_v"
         candidates = [primary, *(p for p in versioned_files if p.name.startswith(prefix))]
+        if len(candidates) == 1:
+            if candidates[0].is_file():
+                snapshots.append((product, candidates[0]))
+            continue
         seen = set()
         for candidate in candidates:
-            if candidate.is_file() and candidate.resolve() not in seen:
-                snapshots.append((product, candidate))
-                seen.add(candidate.resolve())
+            if candidate.is_file():
+                resolved = candidate.resolve()
+                if resolved not in seen:
+                    snapshots.append((product, candidate))
+                    seen.add(resolved)
     return snapshots
 
 

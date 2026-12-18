@@ -11,6 +11,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 import re
 from typing import Any, Dict, List, Optional, Union
@@ -65,14 +66,41 @@ class LSDynaExplicitReader(BaseResultReader):
                 return True
         return False
 
+    @staticmethod
+    def _read_tail_lines(
+        file_path: Path,
+        max_bytes: int = 2 * 1024 * 1024,
+        chunk_size: int = 65536,
+    ) -> List[str]:
+        """以二進位從檔尾分塊讀取最後 max_bytes 範圍之完整行，避免載入超大日誌。"""
+        with open(file_path, "rb") as f:
+            f.seek(0, os.SEEK_END)
+            file_size = f.tell()
+            if file_size <= 0:
+                return []
+
+            target_start = max(0, file_size - max_bytes)
+            pos = file_size
+            chunks: List[bytes] = []
+            while pos > target_start:
+                read_size = min(chunk_size, pos - target_start)
+                pos -= read_size
+                f.seek(pos)
+                chunks.append(f.read(read_size))
+
+        raw = b"".join(reversed(chunks))
+        if target_start > 0:
+            first_nl = raw.find(b"\n")
+            if first_nl != -1:
+                raw = raw[first_nl + 1 :]
+        return raw.decode("utf-8", errors="replace").splitlines()
+
     def parse_glstat(self, glstat_path: Path) -> Dict[str, float]:
         """解析 glstat 檔案提取最終時間步之能量數值。"""
-        text = glstat_path.read_text(encoding="utf-8", errors="replace")
-        
         ke, ie, hg, te, sl = 0.0, 0.0, 0.0, 0.0, 0.0
         added_mass = 0.0
 
-        for line in text.splitlines():
+        for line in self._read_tail_lines(glstat_path):
             line_str = line.strip()
             if not line_str:
                 continue
@@ -137,9 +165,8 @@ class LSDynaExplicitReader(BaseResultReader):
 
     def parse_matter_out(self, matter_path: Path) -> float:
         """解析 matter.out 提取質量縮放增加百分比。"""
-        text = matter_path.read_text(encoding="utf-8", errors="replace")
         added_mass = 0.0
-        for line in text.splitlines():
+        for line in self._read_tail_lines(matter_path):
             m1 = self.RE_MASS_SCALING.search(line)
             if m1:
                 try:

@@ -68,8 +68,7 @@ def test_healthy_session_probe_and_ttl_cache(controller):
     # First call must invoke run_script_string("import json\nwb_script_result = json.dumps('ansys_mcp_probe_ok')")
     assert controller.is_connected("5000") is True
     assert fake.run_script_string_calls == [("import json\nwb_script_result = json.dumps('ansys_mcp_probe_ok')", "error")]
-    client_key = str(id(fake))
-    assert client_key in WorkbenchController._PROBE_CACHE
+    assert any(k[0] == id(fake) for k in WorkbenchController._PROBE_CACHE)
 
     # Immediate second and third calls must hit probe cache
     assert controller.is_connected("5000") is True
@@ -96,7 +95,7 @@ def test_dead_session_probe_drops_and_is_connected_false(controller):
     assert controller.is_connected("5001") is False
     assert registry.get(PRODUCT, "5001") is None
     assert controller._client("5001") is None
-    assert str(id(dead)) not in WorkbenchController._PROBE_CACHE
+    assert not any(k[0] == id(dead) for k in WorkbenchController._PROBE_CACHE)
 
 
 def test_blocking_call_timeout_in_run_script_drops_poisoned_session(controller):

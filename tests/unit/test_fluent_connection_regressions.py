@@ -518,3 +518,61 @@ def test_mcp_rejects_invalid_timeout_before_reservation_or_worker(monkeypatch):
         asyncio.run(scenario())
     finally:
         registry.clear_all()
+
+
+def test_fluent_probe_auto_drops_stale_session_and_offloads_sync_rpc(monkeypatch):
+    """Fluent probe_fn detects dead sessions (scheme_eval / health_check), auto-drops them, and offloads sync calls."""
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.fluent.call_dispatch import call_tool
+
+    registry.clear_all()
+    event_thread = threading.get_ident()
+    rpc_threads: list[int] = []
+
+    # 1. Dead scheme_eval session in call_tool -> probed on probe_pool and auto-dropped
+    dead_session = SimpleNamespace(
+        setup=True,
+        scheme_eval=SimpleNamespace(string_eval=lambda expr: (_ for _ in ()).throw(ConnectionError("dead"))),
+        get_fluent_version=lambda: "25.1",
+    )
+    registry.put("fluent", "dead-scheme", dead_session)
+    res_dead = asyncio.run(call_tool("fluent_status", {}))[0].text
+    assert "未連線" in res_dead
+    assert registry.get("fluent", "dead-scheme") is None
+
+    # 2. health_check() fallback when scheme_eval is absent
+    unhealthy_hc = SimpleNamespace(setup=True, health_check=lambda: False)
+    registry.put("fluent", "dead-hc", unhealthy_hc)
+    res_hc = asyncio.run(call_tool("fluent_status", {}))[0].text
+    assert "未連線" in res_hc
+    assert registry.get("fluent", "dead-hc") is None
+
+    # 3. Live session executes sync gRPC call off the event loop thread
+    def live_version():
+        rpc_threads.append(threading.get_ident())
+        return "25.1.0"
+
+    live_session = SimpleNamespace(
+        setup=True,
+        scheme_eval=SimpleNamespace(string_eval=lambda expr: "25.1.0"),
+        get_fluent_version=live_version,
+    )
+    registry.put("fluent", "live-offload", live_session)
+    res_live = asyncio.run(call_tool("fluent_status", {}))[0].text
+    assert "25.1.0" in res_live
+    assert len(rpc_threads) == 1
+    assert rpc_threads[0] != event_thread
+
+    # 4. launch() probes existing session and reconnects when stale
+    stale = SimpleNamespace(scheme_eval=SimpleNamespace(string_eval=lambda expr: (_ for _ in ()).throw(RuntimeError("stale"))))
+    fresh = MagicMock()
+    controller = FluentController()
+    # Inject stale session directly under computed key via launch first, then break it
+    monkeypatch.setattr(pyfluent, "connect_to_fluent", lambda **kwargs: stale)
+    first = controller.launch(port=51099)
+    assert first["ok"] is True
+    monkeypatch.setattr(pyfluent, "connect_to_fluent", lambda **kwargs: fresh)
+    second = controller.launch(port=51099)
+    assert second["ok"] is True
+    assert registry.get("fluent", first["key"]) is fresh
+    registry.clear_all()

@@ -35,6 +35,21 @@ PRODUCT = "mechanical"
 _RESERVATIONS_LOCK = threading.Lock()
 _RESERVATIONS: dict[str, threading.Lock] = {}
 _CONNECT_PROBE_TIMEOUT = 5.0
+_LAUNCH_TIMEOUT = 130.0
+
+
+def _close_orphan_session(session: Any) -> None:
+    """關閉逾時或註冊失敗而孤立的 Mechanical 會話，避免殘留 AnsysWBU.exe。"""
+    if session is None:
+        return
+    for method_name in ("exit", "close", "dispose", "disconnect", "shutdown"):
+        fn = getattr(session, method_name, None)
+        if callable(fn):
+            try:
+                fn()
+            except Exception:
+                pass
+            return
 
 # Default budget for a single run_script() call. The underlying gRPC call has
 # no native timeout, so this only bounds how long the *caller* waits before
@@ -153,6 +168,7 @@ class MechanicalController:
                 "(lambda b: b['str'](b['__import__']('System').Diagnostics.Process.GetCurrentProcess().Id))("
                 + _remote_builtins() + ")",
                 timeout=_CONNECT_PROBE_TIMEOUT,
+                pool="probe",
             )
 
         try:
@@ -206,7 +222,7 @@ class MechanicalController:
                 from ansys.mechanical.core import mechanical as sdk_mechanical
                 if getattr(sdk_mechanical, '_HAS_ANSYS_PIM', False) and sdk_mechanical.pypim.is_configured():
                     return {"ok": False, "error": "Cannot safely connect while PyPIM is configured."}
-            session = run_with_timeout(connector, timeout=_CONNECT_PROBE_TIMEOUT, **kwargs)
+            session = run_with_timeout(connector, timeout=_CONNECT_PROBE_TIMEOUT, pool="probe", **kwargs)
             result = identity(session)
             try:
                 actual_pid = int(str(result).strip())
@@ -221,6 +237,7 @@ class MechanicalController:
                 'b["str"](a.AnalysisType) + ")" for i, a in b["enumerate"](analyses)]))('
                 + _remote_builtins() + ', ExtAPI.DataModel.Project.Model.Analyses)',
                 timeout=_CONNECT_PROBE_TIMEOUT,
+                pool="probe",
             )
             if not isinstance(info, str) or not info.startswith("Connected! Analyses: "):
                 return {"ok": False, "error": "Mechanical analysis information probe failed."}
@@ -259,8 +276,34 @@ class MechanicalController:
             import ansys.mechanical.core as mech
         except ImportError:
             return {"ok": False, "error": "ansys-mechanical-core not installed."}
+
+        reservation_key = "launch"
+        with _RESERVATIONS_LOCK:
+            reservation = _RESERVATIONS.setdefault(reservation_key, threading.Lock())
+            if not reservation.acquire(blocking=False):
+                return {"ok": False, "error": "Mechanical launch is already in progress."}
+        deferred = False
+
+        def release(_future=None):
+            with _RESERVATIONS_LOCK:
+                reservation.release()
+                if _RESERVATIONS.get(reservation_key) is reservation:
+                    del _RESERVATIONS[reservation_key]
+
+        def on_late_launch(fut) -> None:
+            try:
+                if not fut.cancelled() and fut.exception() is None:
+                    _close_orphan_session(fut.result())
+            except Exception:
+                pass
+            finally:
+                release()
+
+        session = None
+        registered = False
         try:
             from ansys_unified_mcp.config import config
+
             launch_kwargs: dict[str, Any] = {
                 "batch": batch,
                 "start_timeout": 120,
@@ -277,30 +320,57 @@ class MechanicalController:
                 elif config.version.isdigit():
                     launch_kwargs["version"] = int(config.version)
 
-            session = mech.launch_mechanical(**launch_kwargs)
-        except Exception as exc:  # noqa: BLE001
-            return {"ok": False, "error": str(exc)}
+            session = run_with_timeout(
+                mech.launch_mechanical,
+                timeout=_LAUNCH_TIMEOUT,
+                pool="solve",
+                **launch_kwargs,
+            )
 
-        launched_port = getattr(session, "_port", None)
-        key = str(launched_port or "launched")
-        with registry._lock:
-            existing = registry.record(PRODUCT, key)
-            if existing is not None:
-                if existing.instance is session:
-                    return {"ok": False, "error": "Launch returned an already registered session.", "key": key}
-                recovery_key = f"launch-conflict:{uuid.uuid4().hex}"
-                while registry.record(PRODUCT, recovery_key) is not None:
+            launched_port = getattr(session, "_port", None)
+            key = str(launched_port or "launched")
+            with registry._lock:
+                existing = registry.record(PRODUCT, key)
+                if existing is not None:
+                    if existing.instance is session:
+                        registered = True
+                        return {"ok": False, "error": "Launch returned an already registered session.", "key": key}
                     recovery_key = f"launch-conflict:{uuid.uuid4().hex}"
-                registry.put(PRODUCT, recovery_key, session, make_current=False, owned=True)
-                return {"ok": False, "error": "Launch endpoint already registered; new session retained for recovery.", "key": recovery_key, "port": launched_port}
-            registry.put(PRODUCT, key, session, owned=True)
-        return {
-            "ok": True,
-            "key": key,
-            "port": launched_port,
-            "pid": self._find_pid(launched_port) if launched_port else None,
-            "version": getattr(session, "version", "unknown"),
-        }
+                    while registry.record(PRODUCT, recovery_key) is not None:
+                        recovery_key = f"launch-conflict:{uuid.uuid4().hex}"
+                    registry.put(PRODUCT, recovery_key, session, make_current=False, owned=True)
+                    registered = True
+                    return {
+                        "ok": False,
+                        "error": "Launch endpoint already registered; new session retained for recovery.",
+                        "key": recovery_key,
+                        "port": launched_port,
+                    }
+                registry.put(PRODUCT, key, session, owned=True)
+                registered = True
+            try:
+                pid = self._find_pid(launched_port) if launched_port else None
+            except Exception:
+                pid = None
+            return {
+                "ok": True,
+                "key": key,
+                "port": launched_port,
+                "pid": pid,
+                "version": getattr(session, "version", "unknown"),
+            }
+        except BlockingCallTimeout as exc:
+            if exc.future is not None:
+                deferred = True
+                exc.future.add_done_callback(on_late_launch)
+            return {"ok": False, "error": str(exc)}
+        except Exception as exc:  # noqa: BLE001
+            if session is not None and not registered:
+                _close_orphan_session(session)
+            return {"ok": False, "error": str(exc)}
+        finally:
+            if not deferred:
+                release()
 
     def _find_pid(self, port: Optional[int]) -> Optional[int]:
         """以埠號反查監聽進程 PID，供回傳信封顯示（Port 可視化，杜絕黑盒子）。"""
@@ -326,7 +396,9 @@ class MechanicalController:
         if record is None:
             return None, reason
         try:
-            alive = run_with_timeout(self._probe_session, record.instance, timeout=_CONNECT_PROBE_TIMEOUT)
+            alive = run_with_timeout(
+                self._probe_session, record.instance, timeout=_CONNECT_PROBE_TIMEOUT, pool="probe"
+            )
         except BlockingCallTimeout as exc:
             if exc.future is not None:
                 exc.future.add_done_callback(lambda _: record.lock.release())
@@ -450,7 +522,9 @@ class MechanicalController:
         finally:
             record.lock.release()
 
-    def is_connected(self, key: Optional[str] = None) -> bool:
+    def is_connected(self, key: Optional[str] = None, *, probe: bool = True) -> bool:
+        if not probe:
+            return registry.record(PRODUCT, key) is not None
         record, _ = self._acquire_probed(key)
         if record is None:
             return False
@@ -467,7 +541,9 @@ class MechanicalController:
                 connected = None if reason == 'busy' else False
             else:
                 try:
-                    connected = run_with_timeout(self._probe_session, record.instance, timeout=_CONNECT_PROBE_TIMEOUT)
+                    connected = run_with_timeout(
+                        self._probe_session, record.instance, timeout=_CONNECT_PROBE_TIMEOUT, pool="probe"
+                    )
                 except BlockingCallTimeout as exc:
                     connected = None
                     if exc.future is not None:
@@ -481,4 +557,5 @@ class MechanicalController:
         return {'connected': connected, 'sessions': keys, 'current': current}
 
 
+_UNPATCHED_IS_CONNECTED = MechanicalController.is_connected
 controller = MechanicalController()

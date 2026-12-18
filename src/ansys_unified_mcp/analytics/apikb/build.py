@@ -164,6 +164,12 @@ def build_database(force: bool = False) -> dict:
         if not sources_modified:
             return {"status": "up_to_date", "path": str(cfg.DB_PATH)}
 
+    for stale_tmp in cfg.DB_DIR.glob(f"{cfg.DB_PATH.stem}.*.tmp"):
+        try:
+            stale_tmp.unlink(missing_ok=True)
+        except OSError:
+            pass
+
     fd, temp_name = tempfile.mkstemp(
         prefix=f"{cfg.DB_PATH.stem}.", suffix=".tmp", dir=str(cfg.DB_DIR)
     )
@@ -188,6 +194,9 @@ def build_database(force: bool = False) -> dict:
                 )
 
         if target_existed:
+            from ansys_unified_mcp.analytics.apikb.query import _close_cached_connections
+
+            _close_cached_connections()
             os.replace(temp_path, cfg.DB_PATH)
         else:
             try:
@@ -275,6 +284,7 @@ def _ingest_sources_impl(conn, sources):
     # symbols_map: fqname -> symbol_id, simple_name_map: name -> list[symbol_id]
     symbols_map = {}
     name_to_symbol_ids = {}
+    symbol_source_map = {}
 
     # members_map: sig_hash -> member_id
     members_map = {}
@@ -300,6 +310,7 @@ def _ingest_sources_impl(conn, sources):
                     )
                     sym_id = cur.lastrowid
                     symbols_map[fqname] = sym_id
+                    symbol_source_map[sym_id] = source_id
                     name_to_symbol_ids.setdefault(cls_name, []).append(sym_id)
                     stats["symbols"] += 1
 
@@ -375,6 +386,7 @@ def _ingest_sources_impl(conn, sources):
                 )
                 sym_id = cur.lastrowid
                 symbols_map[fqname] = sym_id
+                symbol_source_map[sym_id] = source_id
                 name_to_symbol_ids.setdefault(name, []).append(sym_id)
                 stats["symbols"] += 1
 
@@ -439,13 +451,14 @@ def _ingest_sources_impl(conn, sources):
                 )
                 sym_id = cur.lastrowid
                 symbols_map[fqname] = sym_id
+                symbol_source_map[sym_id] = source_id
                 name_to_symbol_ids.setdefault(name, []).append(sym_id)
                 stats["symbols"] += 1
 
         # -------------------------------------------------------------
-        # 3. 處理 optiSLang API
+        # 3. 處理其餘產品 (optiSLang / PyAnsys / Protocol / REA / Native 等)
         # -------------------------------------------------------------
-        if product in {"optislang", "optislang_core", "mapdl", "dpf", "fluent", "primemesh", "sound", "pydyna", "mechanical_core", "geometry_core", "workbench", "workbench_protocol", "mechanical_protocol", "geometry_protocol", "fluent_protocol", "mapdl_protocol", "primemesh_protocol", "discovery_protocol", "dbu_protocol", "result_explorer_protocol", "platform_instance_management_protocol", "filetransfer_protocol", "dbu_protocol", "result_explorer_protocol", "platform_instance_management_protocol", "filetransfer_protocol", "autodyn_rea", "designxplorer_rea", "designmodeler_core_rea", "engineeringdata_core_rea", "engineeringdata_rea", "engineeringdata_dataprovider_rea", "materialdesigner_core_rea", "mechanical_interfaces_rea", "mechanical_datamodel_rea", "discovery_collaboration_rea", "discovery_gateway_rea", "discovery_geometry_rea", "discovery_onscale_rea", "discovery_physics_rea", "discovery_project_rea", "discovery_results_rea", "maxwell_addin_rea", "q3d_addin_rea", "icepak_ansoft_addin_rea", "granta_mi_rea", "materialdesigner_rea", "turbosystem_ccd_rea", "turbosystem_ccm_rea", "turbosystem_afd_core_rea", "turbosystem_ccd_core_rea", "turbosystem_cpd_core_rea", "turbosystem_rtd_core_rea", "units_rea", "vista_tf_rea", "act_core_rea", "api_discovery_rea", "api_geometry_rea", "act_interfaces_rea", "lsdyna_interfaces_rea", "ansysem_coredotnet_rea", "additive_rea", "spaceclaim_core_rea", "aqwa_addin_rea", "rsm_jobmanagement_rea", "cfx_addin_rea", "fluent_addin_rea", "icepak_addin_rea", "meshing_addin_rea", "polyflow_addin_rea", "sherlock_addin_rea", "sherlock_core", "rocky", "cfx", "speos", "speos_protocol", "system_coupling", "reaction_chemkin", "motorcad", "pytwin", "pyaedt", "hfss_addin_rea", "zemax_zosapi_rea", "zemax_zosapi_interfaces_rea", "designer_addin_rea", "mechanical_ansoft_addin_rea", "simplorer_addin_rea", "apip_wrapper_native", "rom_api_native", "system_coupling_rpc_native", "system_coupling_participant_native", "speos_apip_wrapper_native", "cfx_cadapi_native", "cfx_acmo_native", "dpf_mechanicalresults_native", "dpf_engineeringdata_native", "dpf_abaqus_native", "dpf_cgns_native", "dpf_compression_native", "dpf_femutils_native", "dpf_flowdiagram_native", "dpf_grpc_native", "dpf_hdf5_native", "dpf_livepost_native", "dpf_lsdynahgp_native", "dpf_math_native", "dpf_mechanical_native", "dpf_native_native", "dpf_pythonpluginwrapper_native", "dpf_rbd_native", "dpf_vtk_native", "dpf_autodyn_native", "dpf_cff_native", "dpf_multiphysicsmapper_native", "dpf_prime_native", "dpf_datamodel_native", "dpf_systemcouplingmapping_native", "lumerical_interopapi_native", "lumerical_interopapi_remote_native", "lumerical_lumapi_native"}:
+        if product not in {"mechanical", "spaceclaim", "lsdyna"}:
             python_data = json.loads(raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n"))
 
             for mod_name, mod_info in python_data.get("modules", {}).items():
@@ -460,6 +473,7 @@ def _ingest_sources_impl(conn, sources):
                     )
                     sym_id = cur.lastrowid
                     symbols_map[fqname] = sym_id
+                    symbol_source_map[sym_id] = source_id
                     name_to_symbol_ids.setdefault(cls_name, []).append(sym_id)
                     stats["symbols"] += 1
 
@@ -522,6 +536,7 @@ def _ingest_sources_impl(conn, sources):
                     )
                     sym_id = cur.lastrowid
                     symbols_map[fqname] = sym_id
+                    symbol_source_map[sym_id] = source_id
                     name_to_symbol_ids.setdefault(fn_name, []).append(sym_id)
                     stats["symbols"] += 1
 
@@ -543,6 +558,7 @@ def _ingest_sources_impl(conn, sources):
                 )
                 sym_id = cur.lastrowid
                 symbols_map[fqname] = sym_id
+                symbol_source_map[sym_id] = source_id
                 name_to_symbol_ids.setdefault(mod_name, []).append(sym_id)
                 stats["symbols"] += 1
 
@@ -584,6 +600,7 @@ def _ingest_sources_impl(conn, sources):
                     )
                     sym_id = cur.lastrowid
                     symbols_map[fqname] = sym_id
+                    symbol_source_map[sym_id] = source_id
                     name_to_symbol_ids.setdefault(card_name, []).append(sym_id)
                     stats["symbols"] += 1
 
@@ -620,16 +637,11 @@ def _ingest_sources_impl(conn, sources):
     for src_sym_id, raw_type, rel, via_mem_id in pending_edges:
         target_name = clean_type_name(raw_type)
         if target_name and target_name in name_to_symbol_ids:
-            src_source_id = cur.execute(
-                "SELECT source_id FROM symbols WHERE id = ?", (src_sym_id,)
-            ).fetchone()[0]
+            src_source_id = symbol_source_map.get(src_sym_id)
             dst_sym_ids = [
                 dst_id
                 for dst_id in name_to_symbol_ids[target_name]
-                if cur.execute("SELECT source_id FROM symbols WHERE id = ?", (dst_id,)).fetchone()[
-                    0
-                ]
-                == src_source_id
+                if symbol_source_map.get(dst_id) == src_source_id
             ]
             for dst_id in dst_sym_ids:
                 if dst_id != src_sym_id:
@@ -669,7 +681,7 @@ def _ingest_sources_impl(conn, sources):
         JOIN symbol_members sm ON m.id = sm.member_id
         JOIN symbols s ON sm.symbol_id = s.id
         WHERE sm.is_inherited = 0
-        GROUP BY m.id, s.release, s.interface, s.source_id
+        GROUP BY m.id, s.id
     """)
     mem_rows = cur.fetchall()
     fts_mem_data = []

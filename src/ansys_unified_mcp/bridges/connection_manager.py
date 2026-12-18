@@ -100,48 +100,134 @@ class ConnectionManager:
             return None
         return None
 
+    def _find_port_by_process(
+        self,
+        process_key: str,
+        start_port: int,
+        end_port: int,
+        label: str,
+    ) -> Optional[int]:
+        """透過 psutil.net_connections(kind="tcp") 依目標 EXE PID 與埠號範圍反查最低監聽埠。"""
+        if (
+            isinstance(start_port, bool)
+            or isinstance(end_port, bool)
+            or not isinstance(start_port, int)
+            or not isinstance(end_port, int)
+            or start_port > end_port
+        ):
+            return None
+        lo = max(1, start_port)
+        hi = min(65535, end_port)
+        if lo > hi:
+            return None
+
+        procs = self.find_running_ansys_processes().get(process_key, [])
+        target_pids: set[int] = set()
+        for p in procs:
+            if p is None:
+                continue
+            pid = getattr(p, "pid", None)
+            if pid is None and hasattr(p, "info") and isinstance(p.info, dict):
+                pid = p.info.get("pid")
+            if isinstance(pid, int) and not isinstance(pid, bool):
+                target_pids.add(pid)
+        if not target_pids:
+            return None
+
+        candidate_ports: list[int] = []
+        try:
+            for conn in psutil.net_connections(kind="tcp"):
+                if (
+                    conn.status == psutil.CONN_LISTEN
+                    and conn.laddr
+                    and lo <= conn.laddr.port <= hi
+                    and conn.pid in target_pids
+                ):
+                    candidate_ports.append(int(conn.laddr.port))
+        except (psutil.AccessDenied, psutil.Error, PermissionError, OSError) as exc:
+            logger.debug("psutil.net_connections 查詢 %s 埠失敗: %s", label, exc)
+            for p in procs:
+                if p is None or not hasattr(p, "net_connections"):
+                    continue
+                try:
+                    for conn in p.net_connections(kind="tcp"):
+                        if (
+                            conn.status == psutil.CONN_LISTEN
+                            and conn.laddr
+                            and lo <= conn.laddr.port <= hi
+                        ):
+                            candidate_ports.append(int(conn.laddr.port))
+                except (
+                    psutil.AccessDenied,
+                    psutil.NoSuchProcess,
+                    psutil.ZombieProcess,
+                    psutil.Error,
+                    PermissionError,
+                    OSError,
+                ):
+                    continue
+
+        if not candidate_ports:
+            return None
+        selected = min(candidate_ports)
+        logger.info(f"偵測到可能的 {label} gRPC 服務於 Port {selected}")
+        return selected
+
     def scan_for_mechanical_grpc(self, start_port: int = 10000, end_port: int = 10050) -> Optional[int]:
         """
-        掃描本地是否存在開放的 Mechanical gRPC port (通常 10000+)。
+        透過 AnsysWBU.exe PID 查詢本地開放的 Mechanical gRPC port (通常 10000+)。
         當 ACT 外掛自動執行 StartGrpcServer() 後，此函數能抓到該 Port。
         """
-        for port in range(start_port, end_port + 1):
-            if self._is_port_open(port):
-                logger.info(f"偵測到可能的 Mechanical gRPC 服務於 Port {port}")
-                return port
-        return None
-        
+        return self._find_port_by_process("mechanical", start_port, end_port, "Mechanical")
+
     def scan_for_spaceclaim_grpc(self, start_port: int = 50051, end_port: int = 50070) -> Optional[int]:
         """
-        掃描 SpaceClaim gRPC (預設 50051 起)。
+        透過 SpaceClaim.exe PID 查詢 SpaceClaim gRPC (預設 50051 起)。
         SpaceClaim 的 Python Add-in 啟動時會綁定至該 Port。
         """
-        for port in range(start_port, end_port + 1):
-            if self._is_port_open(port):
-                logger.info(f"偵測到可能的 SpaceClaim gRPC 服務於 Port {port}")
-                return port
-        return None
+        return self._find_port_by_process("spaceclaim", start_port, end_port, "SpaceClaim")
 
     def cleanup_zombie_spaceclaim(self, active_port: int = 50051) -> List[int]:
-        """清理背景無視窗或無效佔用通訊埠的 SpaceClaim.exe 殭屍進程。
+        """清理未監聽任何作用通訊埠的 SpaceClaim.exe 殭屍進程。
 
-        若進程正在監聽 active_port 則保護其存活；其餘未監聽作用埠或多重殘留進程則安全終止。
+        保護正在監聽 active_port 或其他合法通訊埠的多實例 SpaceClaim 進程；
+        若 psutil.net_connections 遭遇權限不足 (AccessDenied) 則安全略過以免誤殺。
         """
         cleaned_pids: List[int] = []
         try:
-            active_pid = self.find_pid_by_port(active_port)
             procs = self.find_running_ansys_processes().get("spaceclaim", [])
+            if not procs:
+                return cleaned_pids
+            try:
+                conns = psutil.net_connections(kind="tcp")
+            except (psutil.AccessDenied, psutil.Error, PermissionError, OSError) as exc:
+                logger.warning(f"無法查詢 TCP 監聽連線 ({exc})，跳過 SpaceClaim 殭屍清理以避免誤殺")
+                return cleaned_pids
+
+            protected_pids: set[int] = set()
+            valid_active_port = (
+                isinstance(active_port, int)
+                and not isinstance(active_port, bool)
+                and 0 <= active_port <= 65535
+            )
+            for conn in conns:
+                if conn.status == psutil.CONN_LISTEN and conn.laddr and conn.pid is not None:
+                    protected_pids.add(conn.pid)
+                    if valid_active_port and conn.laddr.port == active_port:
+                        protected_pids.add(conn.pid)
+
             for p in procs:
                 try:
                     pid = p.pid
-                    if pid != active_pid:
-                        logger.info(f"發現殘留 SpaceClaim 進程 (PID: {pid})，執行清理")
-                        p.terminate()
-                        try:
-                            p.wait(timeout=2)
-                        except psutil.TimeoutExpired:
-                            p.kill()
-                        cleaned_pids.append(pid)
+                    if pid in protected_pids:
+                        continue
+                    logger.info(f"發現未監聽任何埠的殘留 SpaceClaim 進程 (PID: {pid})，執行清理")
+                    p.terminate()
+                    try:
+                        p.wait(timeout=2)
+                    except psutil.TimeoutExpired:
+                        p.kill()
+                    cleaned_pids.append(pid)
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
                     pass
         except Exception as e:
@@ -247,12 +333,8 @@ class ConnectionManager:
         return False
         
     def scan_for_fluent_grpc(self, start_port: int = 50052, end_port: int = 50070) -> Optional[int]:
-        """掃描 Fluent gRPC server 埠（Fluent 以 -sgui/server 模式開啟時綁定的埠）。"""
-        for port in range(start_port, end_port + 1):
-            if self._is_port_open(port):
-                logger.info(f"偵測到可能的 Fluent gRPC 服務於 Port {port}")
-                return port
-        return None
+        """透過 fluent.exe PID 查詢 Fluent gRPC server 埠（Fluent 以 -sgui/server 模式開啟時綁定的埠）。"""
+        return self._find_port_by_process("fluent", start_port, end_port, "Fluent")
 
     def attach_to_fluent(self) -> Optional[int]:
         """偵測執行中的 Fluent，並掃描其 gRPC 埠範圍（不再寫死單一埠）。"""

@@ -130,10 +130,7 @@ class DPFSandboxReader(BaseResultReader):
                 f"在作業沙盒 '{job_path}' 中找不到可用的 .rst 結果檔案。"
             )
 
-        # 3. 副本隔離至 .dpf_cache/isolated_result.rst
-        rst_copy_path = self.copy_rst_to_cache(primary_rst, job_path)
-
-        # 4. 嘗試動態引入 PyAnsys DPF 並載入模型
+        # 3. 嘗試動態引入 PyAnsys DPF（先於副本複製，避免 ImportError 時殘留快取檔）
         try:
             from importlib import import_module
             dpf = import_module("ansys.dpf.core")
@@ -142,8 +139,11 @@ class DPFSandboxReader(BaseResultReader):
                 return self._synthetic_fallback()
             raise PostprocessingError(f"未安裝 ansys-dpf-core 套件: {exc}") from exc
 
+        # 4. 副本隔離至 .dpf_cache/isolated_result.rst 並載入模型
+        rst_copy_path: Optional[Path] = None
         model = None
         try:
+            rst_copy_path = self.copy_rst_to_cache(primary_rst, job_path)
             model = dpf.Model(str(rst_copy_path))
             field_results = self._extract_field_results(model)
 
@@ -165,3 +165,8 @@ class DPFSandboxReader(BaseResultReader):
         finally:
             from .dpf_summary import release_streams
             release_streams(model)
+            target_to_clean = rst_copy_path or (job_path / ".dpf_cache" / "isolated_result.rst")
+            try:
+                target_to_clean.unlink(missing_ok=True)
+            except OSError as exc:
+                logger.debug("清理 .dpf_cache/isolated_result.rst 失敗: %s", exc)

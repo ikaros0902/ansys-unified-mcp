@@ -117,7 +117,11 @@ class DPFController:
             if sandbox_path is not None:
                 self._cleanup_sandbox_copy(sandbox_path)
 
-    def get_model_summary(self, rst_path: str | Path) -> dict:
+    def get_model_summary(
+        self,
+        rst_path: str | Path,
+        copy_to_sandbox: bool = False,
+    ) -> dict:
         """回傳 .rst 結果檔的模型摘要（分析類型、單元/節點數、可用結果清單）。"""
         source = Path(rst_path)
         if not source.exists():
@@ -131,7 +135,7 @@ class DPFController:
 
         from ansys_unified_mcp.analytics.postprocessing.dpf_summary import release_streams
 
-        read_path, sandbox_path = self._resolve_read_path(source, True, None)
+        read_path, sandbox_path = self._resolve_read_path(source, copy_to_sandbox, None)
         model = None
         try:
             model = dpf.Model(str(read_path))

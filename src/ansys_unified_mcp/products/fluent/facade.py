@@ -29,6 +29,7 @@ from ansys_unified_mcp.core.sessions import registry
 
 PRODUCT = "fluent"
 DEFAULT_KEY = "default"
+_PROBE_TIMEOUT = 3.0
 logger = logging.getLogger("ansys-unified-mcp.fluent")
 
 
@@ -39,6 +40,40 @@ class FluentController:
     _pending_lock = threading.RLock()
     _inflight_attach: dict[tuple[str, int | None], int] = {}
     _certificate_secret = secrets.token_bytes(32)
+
+    @staticmethod
+    def _probe_raw(session: Any) -> bool:
+        """透過 Scheme 或 health_check 探測 Fluent gRPC 通道存活狀態。"""
+        scheme_eval = getattr(session, "scheme_eval", None)
+        string_eval = getattr(scheme_eval, "string_eval", None) if scheme_eval is not None else None
+        if callable(string_eval):
+            string_eval("(cx-version)")
+            return True
+        health_check = getattr(session, "health_check", None)
+        if callable(health_check):
+            res = health_check()
+            if res is False or getattr(res, "name", None) == "NOT_SERVING":
+                return False
+            return True
+        if health_check is not None and hasattr(health_check, "is_serving"):
+            return bool(health_check.is_serving)
+        return False
+
+    def _probe_session(self, session: Any) -> bool:
+        """以 3 秒 probe_pool 上限探活；逾時或失敗回傳 False 以觸發過期 session 清理。"""
+        from ansys_unified_mcp.core.timeout import BlockingCallTimeout, run_with_timeout
+
+        try:
+            return bool(
+                run_with_timeout(
+                    self._probe_raw,
+                    session,
+                    timeout=_PROBE_TIMEOUT,
+                    pool="probe",
+                )
+            )
+        except (BlockingCallTimeout, Exception):
+            return False
 
     @classmethod
     def _certificate_identity(cls, folder: str) -> str:
@@ -131,7 +166,9 @@ class FluentController:
         with self._pending_lock:
             if scope in self._pending:
                 return {"ok": False, "error": "Fluent connection is already in progress."}
-            existing, reason = registry.acquire_live(PRODUCT, key, workspace=workspace)
+            existing, reason = registry.acquire_live(
+                PRODUCT, key, probe_fn=self._probe_session, workspace=workspace
+            )
             if reason == "busy":
                 return {"ok": False, "error": "Session is busy."}
             if existing is not None:
