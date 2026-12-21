@@ -147,16 +147,16 @@ def api_get(
     interface: Optional[str] = None,
     include_docs: bool = False,
 ) -> dict:
-    """Get definition of a specific API symbol, including its methods, properties, and connected type links.
+    """Get one API symbol definition with its members and connected type edges.
 
     Args:
-        fqname: Fully-qualified name or class name (e.g. "Ansys.ACT.Automation.Mechanical.Analysis", "Analysis", "Part").
-        include: Comma-separated list of details to include: "members,edges", "members", or "edges".
-        limit: Maximum number of members and edges to return (default: 50).
+        fqname: Full or short symbol name (for example, "Analysis" or "Part").
+        include: Comma-separated sections to include ("members,edges", "members", or "edges").
+        limit: Maximum number of members and edges to return. Default is 50.
         product: Optional product key, such as "optislang_core".
         release: Optional product release recorded by the snapshot.
-        interface: Optional source interface name for selecting a specific snapshot.
-        include_docs: Whether to include per-member doc strings and status metadata (default: False).
+        interface: Optional source interface name to select one snapshot.
+        include_docs: Set True to include member docstrings and status metadata. Default is False.
     """
     include_tuple = tuple(item.strip() for item in include.split(",") if item.strip())
     detail, err = _apikb_call(
@@ -421,14 +421,14 @@ def api_federated_search(
     level: str = "L0",
     top_k: int = 10,
 ) -> dict:
-    """Federated symbol search across 10 physics domains returning progressive L0/L1 cards.
+    """Search API symbols across 10 physics domains and return L0 or L1 cards.
 
     Args:
         query: Symbol name, FQN prefix, or method keyword.
-        domain: Optional domain filter: "foundation", "structural", "fluids", "electromagnetics", "optics", "thermal", "multibody", "particles", "materials", "framework".
-        kind: Optional symbol kind filter: "CLASS", "PROPERTY", "METHOD", "ENUM".
-        level: Progressive card level: "L0" (~50 tokens summary), "L1" (~250 tokens signature), or "ALL".
-        top_k: Maximum number of symbols to return (default: 10).
+        domain: Optional domain filter name.
+        kind: Optional symbol kind filter ("CLASS", "PROPERTY", "METHOD", or "ENUM").
+        level: Card level ("L0" summary, "L1" signature, or "ALL").
+        top_k: Maximum number of symbols to return. Default is 10.
     """
     hits, err = _apikb_call(
         fed_query.search_symbols_federated,

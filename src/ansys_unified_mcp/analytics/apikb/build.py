@@ -17,6 +17,10 @@ from typing import Optional, Any
 
 from ansys_unified_mcp.analytics.apikb import config as cfg
 
+_RE_CAMEL_BOUNDARY = re.compile(r"([a-z0-9])([A-Z])")
+_RE_ACRONYM_BOUNDARY = re.compile(r"([A-Z]+)([A-Z][a-z0-9])")
+_RE_BRACKET_INNER = re.compile(r"\[(.*?)\]")
+
 
 def split_camel_case(s: str) -> str:
     """將 CamelCase 或 snake_case 拆分為空格分隔的小寫詞"""
@@ -25,8 +29,8 @@ def split_camel_case(s: str) -> str:
     # 處理底線
     s = s.replace("_", " ")
     # 拆分大寫字元 (例如 AddFixedSupport -> Add Fixed Support)
-    s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", s)
-    s = re.sub(r"([A-Z]+)([A-Z][a-z0-9])", r"\1 \2", s)
+    s = _RE_CAMEL_BOUNDARY.sub(r"\1 \2", s)
+    s = _RE_ACRONYM_BOUNDARY.sub(r"\1 \2", s)
     return s.lower().strip()
 
 
@@ -35,7 +39,7 @@ def clean_type_name(raw: str) -> str:
     if not raw or raw in ("None", "void", "System.Void", "object"):
         return ""
     # 移除 typing.Optional[...]、typing.List[...] 等包裝
-    match = re.search(r"\[(.*?)\]", raw)
+    match = _RE_BRACKET_INNER.search(raw)
     if match:
         raw = match.group(1)
     # 取最後的點後名稱

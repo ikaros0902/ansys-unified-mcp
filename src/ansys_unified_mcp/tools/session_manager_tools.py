@@ -218,24 +218,22 @@ _VALID_VISIBILITY_PRODUCTS = frozenset(
 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 async def ans_session_set_workspace(products: list[str] | None = None) -> dict:
-    """設定當前 session 的可見工具子集 (per-session 工具可見性，方案 D)。
+    """Set the visible tool subset for the current session.
 
-    單一 all-profile server 下，呼叫端可宣告本 session 只關注的 product 域，
-    後續 ``list_tools`` 僅回傳該些 product 的工具加上跨域通用工具 (文件/監看/
-    session 管理恆可見)，藉此壓低單一 session 的工具可見集與 context 占用。
-    不影響其他 session，也不改動全域工具註冊。
+    Use this tool to limit list_tools output to selected products and common core tools.
+    Pass "core" to hide all product tools and keep only common core tools visible.
+    This setting affects only the current session.
 
     Args:
-        products: 欲保留可見的 product 清單，合法值包含 "core" (僅保留通用核心工具)、
-            "workflow"、"sound" 以及全部 18 個產品模組 ("mechanical" / "fluent" /
-            "geometry" / "workbench" / "optislang" / "dpf" / "dyna" / "mapdl" /
-            "aedt" / "icepak" / "optics" / "systems" / "granta" / "sherlock" /
-            "rocky" / "motorcad" / "aqwa" / "chemkin")。傳入 None 或空清單則清除
-            本 session 的可見性限制 (回到可見全集)。
+        products: List of visible product names. Valid values are "core", "workflow",
+            and "sound". Other valid values are "mechanical", "fluent", "geometry",
+            "workbench", "optislang", "dpf", "dyna", "mapdl", "aedt", "icepak",
+            "optics", "systems", "granta", "sherlock", "rocky", "motorcad", "aqwa",
+            and "chemkin". Pass None or an empty list to show all tools again.
 
     Returns:
-        信封 dict：成功回 {"ok": True, "visible_products": [...]}；
-        含非法 product 名稱時回 {"ok": False, "error": ...}。
+        Envelope dict with {"ok": True, "visible_products": [...]} on success,
+        or {"ok": False, "error": ...} if a product name is invalid.
     """
     from fastmcp.server.dependencies import get_context
 
@@ -280,17 +278,17 @@ async def ans_capture_screenshot(
     return_image: bool = True,
     options: Optional[dict[str, Any]] = None,
 ) -> dict:
-    """跨模組統一截圖入口（支援 mechanical / geometry / spaceclaim / fluent / dpf / dyna）。
+    """Capture a screenshot from mechanical, geometry, spaceclaim, fluent, dpf, or dyna.
 
     Args:
-        product: 目標產品名稱（mechanical / geometry / spaceclaim / fluent / dpf / dyna / lsdyna）。
-        file_path: 輸出影像路徑；留空則寫入 .runtime/screenshots 預設檔名。
-        view: 視角名稱（如 iso, front, back, top, bottom, left, right, current）。
-        target_name: Mechanical 專用樹狀目標物件名稱（如 Total Deformation）。
-        width: 影像寬度像素（預設 1920）。
-        height: 影像高度像素（預設 1080）。
-        return_image: 是否驗證並回報影像可讀狀態。
-        options: 產品專屬附加參數字典（如 DPF 的 rst_path/result_type、DYNA 的 d3plot_path/fringe_component/dry_run）。
+        product: Product name (mechanical, geometry, spaceclaim, fluent, dpf, dyna, or lsdyna).
+        file_path: Output image path. Leave empty to use a default path under .runtime/screenshots.
+        view: Camera view name (iso, front, back, top, bottom, left, right, or current).
+        target_name: Optional Mechanical tree object name (for example, Total Deformation).
+        width: Image width in pixels. Default is 1920.
+        height: Image height in pixels. Default is 1080.
+        return_image: Set True to check the image file and return its status.
+        options: Optional product-specific arguments dictionary.
     """
     prod = (product or "").strip().lower()
     opts = dict(options or {})

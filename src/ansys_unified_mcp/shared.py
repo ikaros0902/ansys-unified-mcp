@@ -521,7 +521,7 @@ def register_tool(
 
     def decorator(fn: Callable[..., Any]) -> Callable[..., Any]:
         canonical_name = canon_name or fn.__name__
-        effective_desc = desc if desc is not None else (fn.__doc__ or "")
+        effective_desc = desc if desc is not None else (inspect.getdoc(fn) or "")
         aliases = [raw_aliases] if isinstance(raw_aliases, str) else list(raw_aliases or [])
         return tool_catalog.register(
             target_mcp,

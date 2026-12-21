@@ -341,15 +341,15 @@ def create_workbench_analysis_system_live(
     """Create a Workbench analysis system in the running bridge.
 
     Args:
-        analysis_type: Supported analysis key (for example, static_structural, modal, or fluent).
-        project_dir: Directory where the project is saved.
-        project_name: Project base name (auto-generated if empty).
+        analysis_type: Supported analysis key, such as static_structural, modal, or fluent.
+        project_dir: Directory to save the project.
+        project_name: Project base name. Leave empty for an automatic name.
         geometry_file: Optional CAD geometry file path to attach.
-        refresh_model: If True, refresh the Mechanical model cell.
-        reset_project: If True, reset the project before creating the system.
+        refresh_model: Set True to refresh the Mechanical model cell.
+        reset_project: Set True to reset the project before you create the system.
         template_name: Optional Workbench template name override.
         solver: Optional solver name override.
-        timeout_seconds: Command timeout in seconds (default 180).
+        timeout_seconds: Command timeout in seconds. Default is 180.
     """
     try:
         candidates = _transport.analysis_candidates(analysis_type, template_name, solver)

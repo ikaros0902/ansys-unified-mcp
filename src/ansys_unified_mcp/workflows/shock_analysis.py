@@ -46,23 +46,23 @@ def run_shock_analysis(
     density_kg_m3: float = 7850.0,
     tag: str = "shock",
 ) -> Dict[str, Any]:
-    """執行半正弦/梯形波衝擊響應工作流。
+    """Run the shock response analysis workflow.
 
     Args:
-        cad_path: 幾何模型檔案路徑
-        pulse_shape: 衝擊脈衝波形 ('half_sine', 'trapezoidal', 'sawtooth')
-        peak_acceleration_g: 衝擊加速度峰值 (G)
-        pulse_duration_ms: 脈衝持續時間 (ms)
-        direction: 衝擊載荷施加方向 ('X', 'Y', 'Z')
-        analysis_method: 分析方法 ('transient_dynamics' 或 'response_spectrum')
-        damping_ratio: 結構阻尼比 (預設 0.02 即 2%)
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        youngs_modulus_pa: 楊氏模量 (Pa)
-        density_kg_m3: 材料密度 (kg/m^3)
-        tag: 作業標籤
+        cad_path: Path to the geometry model file.
+        pulse_shape: Shock pulse shape ('half_sine', 'trapezoidal', or 'sawtooth').
+        peak_acceleration_g: Peak shock acceleration in G.
+        pulse_duration_ms: Pulse duration in ms.
+        direction: Excitation direction ('X', 'Y', or 'Z').
+        analysis_method: Solver method ('transient_dynamics' or 'response_spectrum').
+        damping_ratio: Structural damping ratio. Default is 0.02.
+        material_yield_strength_mpa: Material yield strength in MPa.
+        youngs_modulus_pa: Young's modulus in Pa.
+        density_kg_m3: Material density in kg/m^3.
+        tag: Job label.
 
     Returns:
-        Dict[str, Any]: 作業狀態字典或前置閘門攔截處方箋報告
+        Dictionary with job status or gate error report.
     """
     # 1. 前置物理閘門 (Gatekeeper) 檢核
     # 根據脈衝寬度估算等效主激振頻率上限 f_pulse ~ 1 / (2 * tau)

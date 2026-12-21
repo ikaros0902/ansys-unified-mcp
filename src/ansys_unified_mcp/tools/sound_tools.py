@@ -135,20 +135,20 @@ def sound_calculate_zwicker_loudness(
         Field(default="free", description="Sound field type: 'free' or 'diffuse'."),
     ] = "free",
 ) -> dict:
-    """Calculate ISO 532-1 Zwicker psychoacoustic loudness in sones and phons.
+    """Calculate ISO 532-1 Zwicker loudness in sones and phons.
 
-    This tool evaluates loudness for pure tones or time-domain signals.
-    A 1000 Hertz tone at 40 decibels strictly yields 1.0 sone (40 phon).
+    This tool calculates loudness for a pure tone or a time-domain signal.
+    A 1000 Hz tone at 40 dB gives 1.0 sone (40 phon).
 
     Args:
-        frequency: Optional pure tone frequency in Hertz.
-        spl_db: Optional sound pressure level in decibels.
-        signal: Optional time-domain acoustic pressure samples in Pascals.
-        sampling_rate: Audio sampling frequency in Hertz. Default is 48000.
-        field_type: Sound field propagation type. Default is 'free'.
+        frequency: Optional pure tone frequency in Hz.
+        spl_db: Optional sound pressure level in dB.
+        signal: Optional time-domain acoustic pressure samples in Pa.
+        sampling_rate: Audio sampling rate in Hz. Default is 48000.
+        field_type: Sound field type ('free' or 'diffuse'). Default is 'free'.
 
     Returns:
-        Standard envelope dictionary with loudness in sones and phons.
+        Envelope dictionary with loudness in sones and phons.
     """
     field_norm = field_type.strip().lower()
     if field_norm not in ("free", "diffuse"):
@@ -214,18 +214,18 @@ def sound_calculate_sharpness(
 ) -> dict:
     """Calculate DIN 45692 acoustic sharpness in acum.
 
-    This tool evaluates perceived sharpness for pure tones or signals.
-    It weights high frequencies above 15.8 Bark to measure spectral sharpness.
+    This tool calculates perceived sharpness for a pure tone or a signal.
+    It weights frequencies above 15.8 Bark to measure spectral sharpness.
 
     Args:
-        frequency: Optional pure tone frequency in Hertz.
-        spl_db: Optional sound pressure level in decibels.
-        signal: Optional time-domain acoustic pressure samples in Pascals.
-        sampling_rate: Audio sampling frequency in Hertz. Default is 48000.
-        field_type: Sound field propagation type. Default is 'free'.
+        frequency: Optional pure tone frequency in Hz.
+        spl_db: Optional sound pressure level in dB.
+        signal: Optional time-domain acoustic pressure samples in Pa.
+        sampling_rate: Audio sampling rate in Hz. Default is 48000.
+        field_type: Sound field type ('free' or 'diffuse'). Default is 'free'.
 
     Returns:
-        Standard envelope dictionary with sharpness in acum and loudness in sones.
+        Envelope dictionary with sharpness in acum and loudness in sones.
     """
     field_norm = field_type.strip().lower()
     if field_norm not in ("free", "diffuse"):

@@ -95,17 +95,17 @@ def search_ansys_docs(
     category: str = "",
     sdk_version: str = "",
 ) -> dict:
-    """Keyword-search the ANSYS docs; returns ranked snippets with source and chunk_id.
+    """Search ANSYS documentation by keyword and return ranked snippets with chunk_id.
 
     Args:
         query: Search terms. English API terms match best (case-insensitive substring).
-        doc: Optional document name (from list_ansys_docs) to restrict the search.
-        product: Optional exact product identifier, such as "fluent".
-        release: Optional exact product release recorded in the catalog, such as "v251".
-        category: Optional document category, such as "api_reference" or "tutorial".
-        sdk_version: Optional exact SDK version; separate from the product release.
+        doc: Optional document name from list_ansys_docs to limit the search.
         top_k: Maximum number of results to return.
-        scope: "api" (default) searches only API reference docs; "all" searches every indexed doc.
+        scope: "api" searches API reference docs only. "all" searches all indexed docs.
+        product: Optional exact product name, such as "fluent".
+        release: Optional exact product release, such as "v251".
+        category: Optional document category, such as "api_reference" or "tutorial".
+        sdk_version: Optional exact SDK version.
     """
     return _run_docs_op(
         docs_index.search,

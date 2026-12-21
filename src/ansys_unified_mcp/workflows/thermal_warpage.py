@@ -49,21 +49,21 @@ def run_thermal_warpage(
     youngs_modulus_pa: float = 2.4e10,
     tag: str = "thermal_warpage",
 ) -> Dict[str, Any]:
-    """執行電子封裝與 PCB 熱翹曲分析工作流。
+    """Run the PCB and package thermal warpage workflow.
 
     Args:
-        cad_or_stackup_file: 幾何或疊構檔案路徑
-        temperature_ref_c: 零應力參考溫度 (常溫，°C)
-        temperature_operating_c: 工作或回流焊峰值溫度 (°C)
-        support_type: 支承方式 ('3-2-1' 靜定無拘束支承防止假應力)
-        enable_rom_composite: 是否啟用降階複合材料等效均質化
-        secant_cte: 材料割線熱膨脹係數 (1/K)
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        youngs_modulus_pa: 楊氏模量 (Pa)
-        tag: 作業標籤
+        cad_or_stackup_file: Path to the geometry or stackup file.
+        temperature_ref_c: Zero-stress reference temperature in Celsius.
+        temperature_operating_c: Operating or peak reflow temperature in Celsius.
+        support_type: Support type. Use '3-2-1' for statically determinate support.
+        enable_rom_composite: Set True to use reduced-order composite homogenization.
+        secant_cte: Material secant coefficient of thermal expansion in 1/K.
+        material_yield_strength_mpa: Material yield strength in MPa.
+        youngs_modulus_pa: Young's modulus in Pa.
+        tag: Job label.
 
     Returns:
-        Dict[str, Any]: 作業狀態或前置閘門攔截處方箋報告
+        Dictionary with job status or gate error report.
     """
     # 1. 前置物理閘門 (Gatekeeper) 硬性檢核
     gatekeeper = Gatekeeper()

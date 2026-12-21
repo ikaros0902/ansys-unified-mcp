@@ -184,17 +184,17 @@ def dyna_screenshot(
     timeout: float = 120.0,
     return_image: bool = True,
 ) -> dict:
-    """Capture a stress or deformation contour PNG from d3plot via LS-PrePost.
+    """Capture a stress or deformation PNG from a d3plot file with LS-PrePost.
 
     Args:
         d3plot_path: Path to the d3plot result file.
         file_path: Output PNG file path.
-        fringe_component: LS-PrePost fringe component code (default 9 for von Mises stress).
-        view: Camera view command (default 'iso').
-        state: Result state index (-1 for final state).
-        dry_run: If True, check inputs and build cfile script without running LS-PrePost.
-        timeout: Execution timeout in seconds.
-        return_image: If True, check local image file presence and return status.
+        fringe_component: LS-PrePost fringe code. Default is 9 for von Mises stress.
+        view: Camera view command. Default is 'iso'.
+        state: Result state index. Use -1 for the final state.
+        dry_run: Set True to check inputs and create the cfile without running LS-PrePost.
+        timeout: Run timeout in seconds.
+        return_image: Set True to check the image file and return its status.
     """
     from pathlib import Path
     from ansys_unified_mcp.core.screenshot_helper import (

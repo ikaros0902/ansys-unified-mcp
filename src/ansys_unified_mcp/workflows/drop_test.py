@@ -47,26 +47,26 @@ def run_drop_test(
     mesh_min_size_mm: float = 1.0,
     tag: str = "drop_test",
 ) -> Dict[str, Any]:
-    """執行電子產品落摔衝擊工作流。
+    """Run the electronics drop impact workflow.
 
     Args:
-        cad_path: 待分析幾何模型路徑
-        drop_height_mm: 自由落體釋放高度 (mm)
-        impact_velocity_mps: 初速度大小 (m/s，若未指定則自動依 sqrt(2gh) 換算)
-        gravity_direction: 重力與初速度方向向量 [gx, gy, gz]
-        drop_orientation_angles_deg: 著地姿態歐拉角 [rx, ry, rz]
-        floor_type: 地面特性 ('rigid_wall' 或 'elastic_floor')
-        target_duration_ms: 衝擊分析總時間 (毫秒)
-        mass_scaling_dt2ms: LS-DYNA 質量縮放步長控制參數
-        hourglass_type: 沙漏控制公式代碼 (預設 4: Flanagan-Belytschko)
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        youngs_modulus_pa: 楊氏模量 (Pa)
-        density_kg_m3: 材料密度 (kg/m^3)
-        mesh_min_size_mm: 預估最小網格特徵尺寸 (mm)
-        tag: 作業標籤
+        cad_path: Path to the geometry model file.
+        drop_height_mm: Free-fall release height in mm.
+        impact_velocity_mps: Impact speed in m/s. Omit to calculate from drop height.
+        gravity_direction: Gravity direction vector [gx, gy, gz].
+        drop_orientation_angles_deg: Impact Euler angles [rx, ry, rz] in degrees.
+        floor_type: Floor model ('rigid_wall' or 'elastic_floor').
+        target_duration_ms: Analysis duration in ms.
+        mass_scaling_dt2ms: LS-DYNA mass scaling parameter.
+        hourglass_type: Hourglass control code. Default is 4.
+        material_yield_strength_mpa: Material yield strength in MPa.
+        youngs_modulus_pa: Young's modulus in Pa.
+        density_kg_m3: Material density in kg/m^3.
+        mesh_min_size_mm: Minimum mesh element size in mm.
+        tag: Job label.
 
     Returns:
-        Dict[str, Any]: 作業提交狀態或前置閘門攔截處方箋報告
+        Dictionary with job status or gate error report.
     """
     # 1. 換算衝擊初速度向量
     if impact_velocity_mps is None:

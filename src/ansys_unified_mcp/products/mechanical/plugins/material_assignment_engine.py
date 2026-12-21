@@ -19,6 +19,19 @@ from Ansys.Mechanical.DataModel.Enums import DataModelObjectCategory
 
 _ACT_START_TIME = _act_time.time()
 
+# Precompiled regex patterns for IronPython 2.7 performance (ASCII only)
+_RE_BACKSLASH_PREFIX = re.compile(r'^.*\\')
+_RE_MIDSURFACE_PREFIX = re.compile(r'(?i)^\s*midsurface\s*[-\s_]*')
+_RE_ENTITY_SUFFIX_TAG = re.compile(r'(?i)\s*[\(\[]\s*(Solid|Surface|Sheet|Body|Part|Midsurface\d*)\s*[\)\]]')
+_RE_CAD_VERSION_EXT = re.compile(r'(?i)(\.prt|\.asm)\.\d+$')
+_RE_CAD_EXT = re.compile(r'(?i)\.(asm|prt|sldprt|sldasm)$')
+_RE_COLON_INSTANCE = re.compile(r':\d+$')
+_RE_DASH_INSTANCE = re.compile(r'-\d+$')
+_RE_WORD_CU = re.compile(r'\bCU\b')
+_RE_WORD_DIE = re.compile(r'\bDIE\b')
+_RE_TOP_OR_BASE = re.compile(r'(?:^|[_\s-])(TOP|BASE)(?:[_\s-]|$)')
+_RE_SMT_REFDES = re.compile(r'^(D|J|R|C|U|L|Q|SW|LED)\d+')
+
 def isValidBOMPath(task, property):
     return True
 
@@ -63,22 +76,22 @@ def clean_name_string(name_str):
     try:
         raw = unicode(name_str)
         # Strip component path prefix before backslash (e.g. Component\BodyName -> BodyName)
-        raw = re.sub(r'^.*\\', u'', raw)
+        raw = _RE_BACKSLASH_PREFIX.sub(u'', raw)
         s = raw.encode('ascii', 'ignore')
     except:
         try:
             s = "".join([c for c in str(name_str) if ord(c) < 128])
-            s = re.sub(r'^.*\\', '', s)
+            s = _RE_BACKSLASH_PREFIX.sub('', s)
         except:
             s = ""
             
     # Strip SpaceClaim Midsurface prefixes and instance numbers
-    s = re.sub(r'(?i)^\s*midsurface\s*[-\s_]*', '', s)
-    s = re.sub(r'(?i)\s*[\(\[]\s*(Solid|Surface|Sheet|Body|Part|Midsurface\d*)\s*[\)\]]', '', s)
-    s = re.sub(r'(?i)(\.prt|\.asm)\.\d+$', '', s)
-    s = re.sub(r'(?i)\.(asm|prt|sldprt|sldasm)$', '', s)
-    s = re.sub(r':\d+$', '', s)
-    s = re.sub(r'-\d+$', '', s)
+    s = _RE_MIDSURFACE_PREFIX.sub('', s)
+    s = _RE_ENTITY_SUFFIX_TAG.sub('', s)
+    s = _RE_CAD_VERSION_EXT.sub('', s)
+    s = _RE_CAD_EXT.sub('', s)
+    s = _RE_COLON_INSTANCE.sub('', s)
+    s = _RE_DASH_INSTANCE.sub('', s)
     return s.strip().upper()
 
 def is_default_structural_steel(mat_name_str):
@@ -231,7 +244,7 @@ def normalize_material_name(raw_mat_str, desc_str="", prop_str="", available_eng
         return pick_mat(["Stainless Steel - 301 1/2H"])
         
     # Copper & Brass
-    if any(k in s for k in [u"COPPER", u"C1100", u"BRASS", u"BE-CU", u"HEATPIPE"]) or bool(re.search(r'\bCU\b', s)):
+    if any(k in s for k in [u"COPPER", u"C1100", u"BRASS", u"BE-CU", u"HEATPIPE"]) or bool(_RE_WORD_CU.search(s)):
         return pick_mat(["Copper Alloy"])
 
     # Wood, Fixture, Pallet
@@ -285,7 +298,7 @@ def normalize_material_name(raw_mat_str, desc_str="", prop_str="", available_eng
         return pick_mat(["Carton One direction"])
         
     # Chipset & Solder
-    if any(k in s for k in [u"CHIPSET", u"ASIC", u"BGA", u"SILICON CHIP", u"CPU_DIE"]) or bool(re.search(r'\bDIE\b', s)):
+    if any(k in s for k in [u"CHIPSET", u"ASIC", u"BGA", u"SILICON CHIP", u"CPU_DIE"]) or bool(_RE_WORD_DIE.search(s)):
         return pick_mat(["chipset", "Chipset"])
     if any(k in s for k in [u"SAC305", u"SOLDER"]):
         return pick_mat(["SAC305"])
@@ -317,7 +330,7 @@ def match_keyword_rules(name_str, available_eng_mats=None):
         return pick_mat(["Stainless Steel - 301 1/2H"]), "Springs & EMI Shielding"
 
     # Thermal & Copper (Preempts generic BASE)
-    if any(k in s for k in ["CUBASE", "HEATPIPE", "VAPOR", "FIN", "HEATSINK", "1U_CU", "2U_CU", "COPPER", "C1100", "BRASS", "BE-CU", "BERYLLIUM COPPER"]) or bool(re.search(r'\bCU\b', s)) or s.startswith("CC-"):
+    if any(k in s for k in ["CUBASE", "HEATPIPE", "VAPOR", "FIN", "HEATSINK", "1U_CU", "2U_CU", "COPPER", "C1100", "BRASS", "BE-CU", "BERYLLIUM COPPER"]) or bool(_RE_WORD_CU.search(s)) or s.startswith("CC-"):
         return pick_mat(["Copper Alloy"]), "Thermal Copper & Brass"
 
     # Jabil Direct Prefixes
@@ -345,7 +358,7 @@ def match_keyword_rules(name_str, available_eng_mats=None):
     # Sheet Metal Enclosures
     if any(k in s for k in ["SGC400", "SGC 400"]):
         return pick_mat(["SGC400", "SGCC"]), "Material: SGC400"
-    if any(k in s for k in ["SGCC", "SPCC", "SHEET METAL", "CHASSIS", "BASEPAN", "BASE PAN", "TOP-COVER", "TOP_COVER", "TRAY", "CAGE", "BRACKET", "BKT", "WALL", "WINDOW", "BAR", "PANEL", "BEZEL", "PARTITION", "BAREBONE", "STAKE"]) or s.startswith("SM_") or s.startswith("SM-") or bool(re.search(r'(?:^|[_\s-])(TOP|BASE)(?:[_\s-]|$)', s)):
+    if any(k in s for k in ["SGCC", "SPCC", "SHEET METAL", "CHASSIS", "BASEPAN", "BASE PAN", "TOP-COVER", "TOP_COVER", "TRAY", "CAGE", "BRACKET", "BKT", "WALL", "WINDOW", "BAR", "PANEL", "BEZEL", "PARTITION", "BAREBONE", "STAKE"]) or s.startswith("SM_") or s.startswith("SM-") or bool(_RE_TOP_OR_BASE.search(s)):
         return pick_mat(["SGCC", "SGC400"]), "Sheet Metal Chassis & Bracket"
 
     # Plastic Functional Parts
@@ -361,7 +374,7 @@ def match_keyword_rules(name_str, available_eng_mats=None):
     # PCBA & Electronics
     if any(k in s for k in ["PCB", "PCBA", "PBA", "MB_", "DIMM", "RISER", "EGS-", "MID-PLANE", "MIDPLANE", "ODP", "CPLD", "WHITLEY", "CARD", "DUMMY BOARD"]):
         return pick_mat(["PCB laminate, Epoxy/Glass fiber, FR-4"]), "PCB Assembly"
-    if re.match(r'^(D|J|R|C|U|L|Q|SW|LED)\d+', s):
+    if _RE_SMT_REFDES.match(s):
         return pick_mat(["PCB laminate, Epoxy/Glass fiber, FR-4"]), "SMT Component (D/J/R/C/U)"
 
     # Aluminum Extrusions & Die-Casting
@@ -375,7 +388,7 @@ def match_keyword_rules(name_str, available_eng_mats=None):
     # Nylon, Chipset (Word boundary \bDIE\b prevents collision with 'Bodies'), Solder
     if any(k in s for k in ["NYLON", "PA66", "PA6", "ZYTEL", "CABLE TIE"]):
         return pick_mat(["NYLON 66 Zytel-1.5%", "NYLON 66"]), "Nylon 66"
-    if any(k in s for k in ["CHIPSET", "BGA", "ASIC", "SILICON CHIP", "CPU_DIE"]) or bool(re.search(r'\bDIE\b', s)):
+    if any(k in s for k in ["CHIPSET", "BGA", "ASIC", "SILICON CHIP", "CPU_DIE"]) or bool(_RE_WORD_DIE.search(s)):
         return pick_mat(["chipset", "Chipset"]), "Silicon Chipset"
     if any(k in s for k in ["SAC305", "SOLDER", "SN96.5", "SOLDER_BALL"]):
         return pick_mat(["SAC305"]), "SAC305 Solder"

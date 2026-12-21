@@ -18,6 +18,10 @@ from ansys_unified_mcp.analytics.apikb import config as cfg
 from ansys_unified_mcp.analytics.apikb.build import _schema_is_current
 from ansys_unified_mcp.analytics.apikb.synonyms import expand_query_terms
 
+_RE_ACCESS = re.compile(r"\baccess=([A-Za-z-]+)")
+_RE_VISIBILITY = re.compile(r"\bvisibility=([A-Za-z-]+)")
+_RE_STRIP_QUOTES = re.compile(r'["\';]')
+
 def _source_fingerprint() -> tuple:
     # 等長覆寫並還原 mtime 的變更無法由檔案中繼資料指紋偵測。
     parent_cache: dict[Path, str] = {}
@@ -160,9 +164,9 @@ def _get_connection() -> sqlite3.Connection:
 
 def _api_status(interface: str, doc: str) -> tuple[str, str]:
     if "REA" in interface.upper():
-        match = re.search(r"\baccess=([A-Za-z-]+)", doc)
+        match = _RE_ACCESS.search(doc)
         if not match:
-            match = re.search(r"\bvisibility=([A-Za-z-]+)", doc)
+            match = _RE_VISIBILITY.search(doc)
         public_status = match.group(1).lower() if match else "not_recorded"
         return public_status, "static_metadata_only; runtime_unverified"
     return "not_classified", "snapshot_only; runtime_unverified"
@@ -254,7 +258,7 @@ def search(
         return []
 
     # 去除特殊符號避免語法錯誤
-    clean_q = re.sub(r'["\';]', "", query.strip())
+    clean_q = _RE_STRIP_QUOTES.sub("", query.strip())
     if not clean_q:
         return []
 
@@ -407,7 +411,7 @@ def search(
             for syn in expand_query_terms(clean_q):
                 if len(results) >= top_k:
                     break
-                clean_syn = re.sub(r'["\';]', "", syn.strip())
+                clean_syn = _RE_STRIP_QUOTES.sub("", syn.strip())
                 if not clean_syn:
                     continue
                 if len(clean_syn) < 3:

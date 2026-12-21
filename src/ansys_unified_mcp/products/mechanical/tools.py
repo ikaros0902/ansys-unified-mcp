@@ -638,15 +638,15 @@ def mechanical_screenshot(
 
     Args:
         file_path: Output PNG file path.
-        target_name: Optional target object name to focus on.
-        analysis_index: Zero-based analysis index (default 0).
-        view: Camera view preset (default 'iso').
-        fit: If True, zoom to fit before capturing.
+        target_name: Optional target object name.
+        analysis_index: Zero-based analysis index. Default is 0.
+        view: Camera view name. Default is 'iso'.
+        fit: Set True to zoom to fit before capture.
         width: Image width in pixels.
         height: Image height in pixels.
-        background: Background color mode ('white' or current theme).
+        background: Background mode ('white' or current theme).
         capture_type: Capture mode ('image_and_legend' or image only).
-        return_image: If True, check local image file presence and return status.
+        return_image: Set True to check the image file and return its status.
     """
     from ansys_unified_mcp.core.screenshot_helper import finalize_screenshot_response
 

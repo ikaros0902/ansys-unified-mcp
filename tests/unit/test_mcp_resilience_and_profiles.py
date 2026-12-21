@@ -16,7 +16,8 @@ import time
 
 import pytest
 
-import ansys_unified_mcp.__main__  # noqa: F401
+import ansys_unified_mcp.__main__ as _entrypoint  # noqa: F401
+_entrypoint._load_server_modules("all")
 from ansys_unified_mcp.analytics.apikb import query as apikb_query
 from ansys_unified_mcp.shared import TOOL_REGISTRY, mcp
 from ansys_unified_mcp.tools.meta_router_tools import (
@@ -26,16 +27,22 @@ from ansys_unified_mcp.tools.meta_router_tools import (
 from ansys_unified_mcp.tools.visibility import (
     COMMON_PRODUCT,
     WorkspaceVisibilityMiddleware,
+    internal_discovery,
 )
 
 
 def test_given_all_profile_when_listing_tools_then_tool_registry_has_100_percent_coverage():
     """Given the server is loaded, when listing canonical tools, all tools exist in TOOL_REGISTRY."""
-    tools = asyncio.run(mcp.list_tools())
+    with internal_discovery():
+        tools = asyncio.run(mcp.list_tools())
     canonical_names = {t.name for t in tools}
     assert len(canonical_names) >= 200
     missing = canonical_names - set(TOOL_REGISTRY.keys())
     assert missing == set(), f"Tools missing from TOOL_REGISTRY: {sorted(missing)}"
+
+    default_tools = asyncio.run(mcp.list_tools())
+    assert len(default_tools) < len(canonical_names)
+    assert len(default_tools) >= 150
 
 
 def test_given_workspace_visibility_middleware_when_building_map_then_no_product_tools_leak_to_common():

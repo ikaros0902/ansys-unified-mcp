@@ -16,6 +16,8 @@ ANSYS 聯邦知識圖譜查詢引擎 (Federated Query Engine & Subgraph Router)
 """
 from __future__ import annotations
 
+from collections import OrderedDict
+import copy
 import json
 import logging
 import os
@@ -59,6 +61,54 @@ from ansys_unified_mcp.analytics.apikb.federated_schemas import (
 
 logger = logging.getLogger("ansys_unified_mcp.analytics.apikb.federated")
 
+_QUERY_CACHE_MAXSIZE = 128
+_query_cache_lock = threading.Lock()
+_query_cache: OrderedDict[tuple, Any] = OrderedDict()
+
+
+def clear_query_cache() -> None:
+    """清空聯邦知識圖譜查詢的 LRU 快取。"""
+    with _query_cache_lock:
+        _query_cache.clear()
+
+
+def _subgraphs_mtime_signature(subgraphs_dir: Path) -> tuple:
+    """計算所有子圖 SQLite 與跨場橋接資料庫的 st_mtime_ns 指紋，用於快取自動失效。"""
+    base = Path(subgraphs_dir)
+    entries: List[Tuple[str, Optional[int]]] = []
+    for filename in sorted(DOMAIN_SUBGRAPH_FILES.values()):
+        db_file = base / filename
+        try:
+            entries.append((filename, db_file.stat().st_mtime_ns))
+        except OSError:
+            entries.append((filename, None))
+    bridge_file = base / BRIDGE_DB_FILENAME
+    try:
+        entries.append((BRIDGE_DB_FILENAME, bridge_file.stat().st_mtime_ns))
+    except OSError:
+        entries.append((BRIDGE_DB_FILENAME, None))
+    return (str(base.resolve()), tuple(entries))
+
+
+def _cache_get(key: tuple) -> Tuple[bool, Any]:
+    with _query_cache_lock:
+        if key not in _query_cache:
+            return False, None
+        _query_cache.move_to_end(key)
+        # 返回深拷貝，防止呼叫端就地修改污染快取。
+        return True, copy.deepcopy(_query_cache[key])
+
+
+def _cache_set(key: tuple, value: Any) -> Any:
+    stored = copy.deepcopy(value)
+    with _query_cache_lock:
+        if key in _query_cache:
+            _query_cache.move_to_end(key)
+        _query_cache[key] = stored
+        while len(_query_cache) > _QUERY_CACHE_MAXSIZE:
+            _query_cache.popitem(last=False)
+    return copy.deepcopy(stored)
+
 
 # ============================================================================
 # 2. 兩階段 8 跳路徑查詢演算法 (Two-Stage 8-Hop Navigation Engine)
@@ -88,6 +138,18 @@ def query_api_path(
     """
     t_start = time.perf_counter()
     pool = get_global_pool(subgraphs_dir)
+    cache_key = (
+        "query_api_path",
+        from_uid,
+        to_uid,
+        path_semantics,
+        max_hops,
+        limit,
+        _subgraphs_mtime_signature(pool.subgraphs_dir),
+    )
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
 
     from_domain = extract_domain_id(from_uid)
     to_domain = extract_domain_id(to_uid)
@@ -105,7 +167,7 @@ def query_api_path(
             pool=pool,
             t_start=t_start,
         )
-        return [r.to_dict() for r in results]
+        return _cache_set(cache_key, [r.to_dict() for r in results])
 
     # 同一子圖：執行 Stage A 與 Stage B
     subgraph_file = pool.subgraphs_dir / get_subgraph_filename(from_domain)
@@ -159,7 +221,7 @@ def query_api_path(
 
     # 若 Stage A 已滿足數量限制且已找到路徑，直接返回 (極速迴路 < 0.5 ms)
     if results and (len(results) >= limit or max_hops <= 4):
-        return [r.to_dict() for r in results]
+        return _cache_set(cache_key, [r.to_dict() for r in results])
 
     # ------------------------------------------------------------------------
     # Stage B: Meet-in-the-Middle 樞紐自連接二階拼接 (5~8 跳)
@@ -236,7 +298,7 @@ def query_api_path(
             if len(results) >= limit:
                 break
 
-    return [r.to_dict() for r in results]
+    return _cache_set(cache_key, [r.to_dict() for r in results])
 
 
 def _query_cross_domain_path(
@@ -406,6 +468,19 @@ def search_symbols_federated(
         # 0 ~ 9 領域子圖 (排除 10: bridge)
         target_domains = [d for d in range(10)]
 
+    cache_key = (
+        "search_symbols_federated",
+        clean_q,
+        tuple(target_domains),
+        kind.upper() if kind else None,
+        level.upper(),
+        top_k,
+        _subgraphs_mtime_signature(pool.subgraphs_dir),
+    )
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
+
     hits: List[Dict[str, Any]] = []
 
     for d_id in target_domains:
@@ -489,7 +564,7 @@ def search_symbols_federated(
 
     # 依匹配分數降序排序並限制筆數
     hits.sort(key=lambda x: x["score"], reverse=True)
-    return hits[:top_k]
+    return _cache_set(cache_key, hits[:top_k])
 
 
 def get_symbol_by_uid(
@@ -499,6 +574,15 @@ def get_symbol_by_uid(
 ) -> Optional[Dict[str, Any]]:
     """依據 64-bit symbol_uid 零查找直達子圖獲取符號定義。"""
     pool = get_global_pool(subgraphs_dir)
+    cache_key = (
+        "get_symbol_by_uid",
+        symbol_uid,
+        level.upper(),
+        _subgraphs_mtime_signature(pool.subgraphs_dir),
+    )
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
     domain_id = extract_domain_id(symbol_uid)
     filename = get_subgraph_filename(domain_id)
     db_path = pool.subgraphs_dir / filename
@@ -548,7 +632,7 @@ def get_symbol_by_uid(
         res["l0_summary"] = l0
     if level.upper() in ("L1", "ALL"):
         res["l1_signature"] = l1
-    return res
+    return _cache_set(cache_key, res)
 
 
 # ============================================================================
@@ -577,6 +661,21 @@ def query_cross_domain_bridge(
     - variable_name: 介面變數名稱 (如 'Force', 'HeatFlux', 'Displacement')。
     """
     pool = get_global_pool(subgraphs_dir)
+    src_did = parse_domain_id(source_domain) if source_domain is not None else None
+    tgt_did = parse_domain_id(target_domain) if target_domain is not None else None
+    c_type = coupling_type.strip().upper() if coupling_type else None
+    v_filter = variable_name.strip().lower() if variable_name else None
+    cache_key = (
+        "query_cross_domain_bridge",
+        c_type,
+        src_did,
+        tgt_did,
+        v_filter,
+        _subgraphs_mtime_signature(pool.subgraphs_dir),
+    )
+    hit, cached = _cache_get(cache_key)
+    if hit:
+        return cached
     bridge_conn = pool.get_bridge_connection()
     if bridge_conn is None:
         return []
@@ -584,10 +683,6 @@ def query_cross_domain_bridge(
 
     tables = [r[0] for r in cur.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
     results: List[Dict[str, Any]] = []
-
-    src_did = parse_domain_id(source_domain) if source_domain is not None else None
-    tgt_did = parse_domain_id(target_domain) if target_domain is not None else None
-    c_type = coupling_type.strip().upper() if coupling_type else None
 
     # 1. 查詢 cross_domain_interfaces 表
     if "cross_domain_interfaces" in tables:
@@ -697,7 +792,7 @@ def query_cross_domain_bridge(
         except sqlite3.OperationalError:
             pass
 
-    return results
+    return _cache_set(cache_key, results)
 
 
 # ============================================================================

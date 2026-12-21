@@ -32,6 +32,90 @@ logger = logging.getLogger(__name__)
 # Column order in the FTS5 table: 0=doc, 1=ord, 2=heading, 3=body
 _BODY_COL = 3
 
+_REQUIRED_DOCS_META_COLS = {
+    "source_path",
+    "release",
+    "content_hash",
+    "quality",
+    "chunk_count",
+    "source_url",
+    "sdk_package",
+    "sdk_version",
+    "content_key",
+    "mtime_ns",
+    "file_size",
+}
+
+_RE_SHA256_HEX = re.compile(r"[0-9a-f]{64}")
+_RE_RELEASE_HINT = re.compile(r"\b(20\d{2}\s*R[12]|v(?:251|252|261))\b", re.I)
+_RE_STUB_PAGE = re.compile(r"download|not available|contents only", re.I)
+_RE_FENCED_CODE = re.compile(
+    r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$"
+)
+_RE_JINJA_CONTROL = re.compile(
+    r"\{%[-+]?\s*(?:for|if|elif|else|set|block|macro|include|extends|endfor|endif|"
+    r"endblock|endmacro|endwith|endfilter|raw|endraw|filter|call|with|autoescape|"
+    r"endautoescape|trans|pluralize|import|from|do)\b"
+)
+
+
+def _delete_doc_meta_and_orphan_chunks(
+    con: sqlite3.Connection,
+    name: str,
+    old_content_key: Optional[str],
+) -> int:
+    """刪除 docs_meta 紀錄；僅當該 content_key 剩餘引用數歸零時才刪除對應 chunks。"""
+    con.execute("DELETE FROM docs_meta WHERE name = ?", (name,))
+    if not old_content_key:
+        return 0
+    remaining = con.execute(
+        "SELECT COUNT(*) FROM docs_meta WHERE content_key = ?",
+        (old_content_key,),
+    ).fetchone()[0]
+    if remaining == 0:
+        con.execute("DELETE FROM chunks WHERE doc = ?", (old_content_key,))
+        return 1
+    return 0
+
+
+def _copy_view_if_present(
+    old_views_dir: Optional[Path],
+    new_views_dir: Path,
+    key: str,
+    copied_keys: set[str],
+) -> None:
+    if old_views_dir is None or key in copied_keys:
+        return
+    src_view = old_views_dir / f"{key}.md"
+    if src_view.is_file():
+        shutil.copy2(src_view, new_views_dir / f"{key}.md")
+        copied_keys.add(key)
+
+
+def _can_use_incremental(index_path: Path) -> bool:
+    if not index_path.is_file():
+        return False
+    con = None
+    try:
+        con = _connect(index_path)
+        tables = {
+            r[0]
+            for r in con.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        }
+        if not {"docs_meta", "chunks", "index_state"} <= tables:
+            return False
+        cols = {r["name"] for r in con.execute("PRAGMA table_info(docs_meta)")}
+        if not _REQUIRED_DOCS_META_COLS <= cols:
+            return False
+        return True
+    except sqlite3.Error:
+        return False
+    finally:
+        if con is not None:
+            con.close()
+
 
 def _chunk_text(text: str, size: int, overlap: int) -> list[str]:
     """Split text into ~size-char chunks, snapping to line boundaries, with overlap."""
@@ -88,7 +172,7 @@ def _catalog_documents() -> list[dict]:
             raise ValueError("文件清冊缺少必要欄位；保留現有索引。")
         if (not all(isinstance(item[key], str) for key in required)
                 or not item["id"] or item["id"] in seen
-                or not re.fullmatch(r"[0-9a-f]{64}", item["sha256"])):
+                or not _RE_SHA256_HEX.fullmatch(item["sha256"])):
             raise ValueError("文件清冊 ID、雜湊或欄位型別無效；保留現有索引。")
         seen.add(item["id"])
         if item["id"] == "ansys_b5063da81b499621e083373c":
@@ -138,8 +222,7 @@ def _needs_rebuild() -> bool:
         con = _connect()
         try:
             cols = {r["name"] for r in con.execute("PRAGMA table_info(docs_meta)")}
-            if not {"source_path", "release", "content_hash", "quality", "chunk_count",
-                    "source_url", "sdk_package", "sdk_version", "content_key"} <= cols:
+            if not _REQUIRED_DOCS_META_COLS <= cols:
                 return True
             state = dict(con.execute("SELECT key, value FROM index_state").fetchall())
         finally:
@@ -164,7 +247,7 @@ def _needs_rebuild() -> bool:
 
 
 def build_index() -> dict:
-    """(Re)build the cleaned copies and the FTS5 index. Returns a summary."""
+    """(Re)build the cleaned copies and the FTS5 index (incrementally when safe)."""
     catalog_documents = _catalog_documents()
     catalog_fingerprint = _catalog_fingerprint(force=True, documents=catalog_documents)
     catalog_manifest_stat = (
@@ -178,49 +261,172 @@ def build_index() -> dict:
         fd, temp_name = tempfile.mkstemp(prefix="docs-index-", suffix=".sqlite", dir=str(cfg.CLEAN_DIR))
         os.close(fd)
         temp_path = temp_name
+        incremental = _can_use_incremental(cfg.INDEX_PATH)
+        prev_meta: dict[str, dict] = {}
+        old_views_dir: Optional[Path] = None
+        existing_content_keys: set[str] = set()
+        copied_views: set[str] = set()
+        skipped_count = 0
+        stat_updated_count = 0
+        reindexed_count = 0
+        deleted_count = 0
+
+        if incremental:
+            shutil.copy2(cfg.INDEX_PATH, temp_path)
+
         con = _connect(temp_path)
         summary: list[dict] = []
         try:
-            con.execute(
-                "CREATE VIRTUAL TABLE chunks USING fts5("
-                "doc UNINDEXED, ord UNINDEXED, heading, body, tokenize='trigram')"
-            )
-            con.execute("CREATE TABLE index_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-            con.execute(
-                "CREATE TABLE docs_meta ("
-                "name TEXT PRIMARY KEY, title TEXT, category TEXT, product TEXT, "
-                "chunk_count INTEGER, chars INTEGER, source_path TEXT, release TEXT, content_hash TEXT, quality TEXT, "
-                "source_url TEXT DEFAULT '', sdk_package TEXT DEFAULT '', sdk_version TEXT DEFAULT '', "
-                "content_key TEXT)"
-            )
+            if incremental:
+                prev_state = dict(
+                    con.execute("SELECT key, value FROM index_state").fetchall()
+                )
+                raw_views = prev_state.get("views_path", "")
+                if raw_views:
+                    candidate_views = Path(raw_views).resolve()
+                    if (
+                        candidate_views.is_dir()
+                        and candidate_views.is_relative_to(cfg.CLEAN_DIR.resolve())
+                    ):
+                        old_views_dir = candidate_views
+                for row in con.execute("SELECT * FROM docs_meta").fetchall():
+                    prev_meta[row["name"]] = dict(row)
+                existing_content_keys = {
+                    row[0]
+                    for row in con.execute("SELECT DISTINCT doc FROM chunks").fetchall()
+                }
+            else:
+                con.execute(
+                    "CREATE VIRTUAL TABLE chunks USING fts5("
+                    "doc UNINDEXED, ord UNINDEXED, heading, body, tokenize='trigram')"
+                )
+                con.execute("CREATE TABLE index_state (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+                con.execute(
+                    "CREATE TABLE docs_meta ("
+                    "name TEXT PRIMARY KEY, title TEXT, category TEXT, product TEXT, "
+                    "chunk_count INTEGER, chars INTEGER, source_path TEXT, release TEXT, content_hash TEXT, quality TEXT, "
+                    "source_url TEXT DEFAULT '', sdk_package TEXT DEFAULT '', sdk_version TEXT DEFAULT '', "
+                    "content_key TEXT, mtime_ns INTEGER DEFAULT 0, file_size INTEGER DEFAULT 0)"
+                )
 
+            def _upsert_file_doc(
+                *,
+                name: str,
+                title: str,
+                category: str,
+                product: str,
+                src_path: Path,
+                clean_style: Optional[str],
+                release_override: Optional[str] = None,
+                skip_empty: bool = False,
+            ) -> bool:
+                nonlocal skipped_count, stat_updated_count, reindexed_count
+                src_str = str(src_path)
+                st = src_path.stat()
+                prev = prev_meta.get(name)
+                if (
+                    incremental
+                    and prev is not None
+                    and prev.get("source_path") == src_str
+                    and prev.get("mtime_ns") == st.st_mtime_ns
+                    and prev.get("file_size") == st.st_size
+                    and prev.get("content_key") in existing_content_keys
+                ):
+                    if clean_style is not None:
+                        _copy_view_if_present(old_views_dir, views_dir, name, copied_views)
+                    skipped_count += 1
+                    summary.append({
+                        "name": name,
+                        "status": "skipped",
+                        "chunks": prev["chunk_count"],
+                        "chars": prev["chars"],
+                    })
+                    return True
+
+                raw = src_path.read_text(encoding="utf-8", errors="replace")
+                if skip_empty and not raw.strip():
+                    if prev is not None:
+                        _delete_doc_meta_and_orphan_chunks(con, name, prev.get("content_key"))
+                    return False
+
+                content_hash = hashlib.sha256(raw.encode("utf-8")).hexdigest()
+                if (
+                    incremental
+                    and prev is not None
+                    and prev.get("source_path") == src_str
+                    and prev.get("content_hash") == content_hash
+                    and prev.get("content_key") in existing_content_keys
+                ):
+                    con.execute(
+                        "UPDATE docs_meta SET mtime_ns=?, file_size=?, title=?, category=?, product=? WHERE name=?",
+                        (st.st_mtime_ns, st.st_size, title, category, product, name),
+                    )
+                    if clean_style is not None:
+                        _copy_view_if_present(old_views_dir, views_dir, name, copied_views)
+                    stat_updated_count += 1
+                    summary.append({
+                        "name": name,
+                        "status": "unchanged_hash",
+                        "chunks": prev["chunk_count"],
+                        "chars": prev["chars"],
+                    })
+                    return True
+
+                body_text = clean_markdown(raw, style=clean_style) if clean_style is not None else raw
+                parts = _chunk_text(body_text, cfg.CHUNK_SIZE, cfg.CHUNK_OVERLAP)
+                if skip_empty and not parts:
+                    if prev is not None:
+                        _delete_doc_meta_and_orphan_chunks(con, name, prev.get("content_key"))
+                    return False
+
+                if prev is not None:
+                    _delete_doc_meta_and_orphan_chunks(con, name, prev.get("content_key"))
+                    existing_content_keys.discard(prev.get("content_key") or "")
+
+                if clean_style is not None:
+                    (views_dir / f"{name}.md").write_text(body_text, encoding="utf-8")
+                    copied_views.add(name)
+
+                con.executemany(
+                    "INSERT INTO chunks(doc, ord, heading, body) VALUES (?, ?, ?, ?)",
+                    [(name, i, _heading_of(p), p) for i, p in enumerate(parts)],
+                )
+                release_val = release_override if release_override is not None else _release_hint(raw)
+                con.execute(
+                    "INSERT OR REPLACE INTO docs_meta "
+                    "(name,title,category,product,chunk_count,chars,source_path,release,content_hash,quality,content_key,mtime_ns,file_size) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        name, title, category, product, len(parts), len(body_text),
+                        src_str, release_val, content_hash, _quality(raw), name,
+                        st.st_mtime_ns, st.st_size,
+                    ),
+                )
+                existing_content_keys.add(name)
+                reindexed_count += 1
+                summary.append({
+                    "name": name, "status": "indexed",
+                    "chunks": len(parts), "chars": len(body_text),
+                })
+                return True
+
+            processed_names: set[str] = set()
             for doc in cfg.API_DOCS:
                 src = cfg.SOURCE_DIR / f"{doc['name']}.md"
                 if not src.exists():
                     summary.append({"name": doc["name"], "status": "source_missing"})
                     continue
-
-                raw = src.read_text(encoding="utf-8", errors="replace")
-                cleaned = clean_markdown(raw, style=doc.get("style", "ansys"))
-                (views_dir / f"{doc['name']}.md").write_text(cleaned, encoding="utf-8")
-
-                parts = _chunk_text(cleaned, cfg.CHUNK_SIZE, cfg.CHUNK_OVERLAP)
-                con.executemany(
-                    "INSERT INTO chunks(doc, ord, heading, body) VALUES (?, ?, ?, ?)",
-                    [(doc["name"], i, _heading_of(p), p) for i, p in enumerate(parts)],
-                )
-                con.execute(
-                    "INSERT INTO docs_meta (name,title,category,product,chunk_count,chars,source_path,release,content_hash,quality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (doc["name"], doc["title"], doc["category"], doc["product"],
-                     len(parts), len(cleaned), str(src), _release_hint(raw), hashlib.sha256(raw.encode("utf-8")).hexdigest(), _quality(raw)),
-                )
-                summary.append({
-                    "name": doc["name"], "status": "indexed",
-                    "chunks": len(parts), "chars": len(cleaned),
-                })
+                if _upsert_file_doc(
+                    name=doc["name"],
+                    title=doc["title"],
+                    category=doc["category"],
+                    product=doc["product"],
+                    src_path=src,
+                    clean_style=doc.get("style", "ansys"),
+                ):
+                    processed_names.add(doc["name"])
 
             # 掃描並索引 skills 與 agents/steering/reference
-            processed_names = {d["name"] for d in cfg.API_DOCS}
             if (cfg.REPO_ROOT / "agents" / "skills").is_dir():
                 skills_path = cfg.REPO_ROOT / "agents" / "skills"
             elif (cfg.REPO_ROOT / "skills").is_dir():
@@ -240,7 +446,6 @@ def build_index() -> dict:
                     rel_name = md_file.relative_to(cfg.REPO_ROOT).as_posix().replace("/", "_").replace(".md", "")
                     if rel_name in processed_names:
                         continue
-                    processed_names.add(rel_name)
                     title = md_file.stem.replace("_", " ").replace("-", " ").title()
 
                     lower_path = md_file.as_posix().lower()
@@ -287,26 +492,16 @@ def build_index() -> dict:
                     else:
                         product = "general"
 
-                    raw_text = md_file.read_text(encoding="utf-8", errors="replace")
-                    if not raw_text.strip():
-                        continue
-
-                    parts = _chunk_text(raw_text, cfg.CHUNK_SIZE, cfg.CHUNK_OVERLAP)
-                    if not parts:
-                        continue
-
-                    con.executemany(
-                        "INSERT INTO chunks(doc, ord, heading, body) VALUES (?, ?, ?, ?)",
-                        [(rel_name, i, _heading_of(p), p) for i, p in enumerate(parts)],
-                    )
-                    con.execute(
-                        "INSERT OR REPLACE INTO docs_meta (name,title,category,product,chunk_count,chars,source_path,release,content_hash,quality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (rel_name, title, category, product, len(parts), len(raw_text), str(md_file), _release_hint(raw_text), hashlib.sha256(raw_text.encode("utf-8")).hexdigest(), _quality(raw_text)),
-                    )
-                    summary.append({
-                        "name": rel_name, "status": "indexed",
-                        "chunks": len(parts), "chars": len(raw_text),
-                    })
+                    if _upsert_file_doc(
+                        name=rel_name,
+                        title=title,
+                        category=category,
+                        product=product,
+                        src_path=md_file,
+                        clean_style=None,
+                        skip_empty=True,
+                    ):
+                        processed_names.add(rel_name)
 
             # 額外文件庫採環境設定，不將任何使用者機器路徑寫入程式碼。
             # 只收錄 Markdown；PDF/原始手冊由 inventory 工具盤點，須先轉檔再索引。
@@ -321,16 +516,12 @@ def build_index() -> dict:
                     try:
                         resolved = md_file.resolve()
                         relative = resolved.relative_to(root.resolve()).as_posix()
-                        raw_text = md_file.read_text(encoding="utf-8", errors="replace")
                     except (OSError, ValueError):
-                        continue
-                    if not raw_text.strip():
                         continue
                     digest = hashlib.sha256(str(resolved).encode("utf-8")).hexdigest()[:12]
                     rel_name = f"external_{digest}_{Path(relative).stem}"
                     if rel_name in processed_names:
                         continue
-                    processed_names.add(rel_name)
                     lower = relative.lower()
                     product = next((value for key, value in (
                         ("workbench", "workbench"), ("scade_one", "scade_one"), ("scade", "scade"), ("minerva", "minerva"), ("simai", "simai"), ("act.md", "act"),
@@ -351,60 +542,38 @@ def build_index() -> dict:
                         "api_reference" if "api" in lower or "reference" in lower else
                         "guide"
                     )
-                    parts = _chunk_text(raw_text, cfg.CHUNK_SIZE, cfg.CHUNK_OVERLAP)
-                    release = "unknown" if root.name.lower() == "knowledge_dictionary" else _release_hint(raw_text)
-                    con.executemany(
-                        "INSERT INTO chunks(doc, ord, heading, body) VALUES (?, ?, ?, ?)",
-                        [(rel_name, i, _heading_of(part), part) for i, part in enumerate(parts)],
-                    )
-                    con.execute(
-                        "INSERT INTO docs_meta (name,title,category,product,chunk_count,chars,source_path,release,content_hash,quality) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                        (rel_name, Path(relative).stem, category, product, len(parts), len(raw_text),
-                         str(resolved), release, hashlib.sha256(raw_text.encode("utf-8")).hexdigest(),
-                         _quality(raw_text)),
-                    )
-                    summary.append({"name": rel_name, "status": "indexed", "chunks": len(parts), "chars": len(raw_text)})
+                    release_override = "unknown" if root.name.lower() == "knowledge_dictionary" else None
+                    try:
+                        indexed = _upsert_file_doc(
+                            name=rel_name,
+                            title=Path(relative).stem,
+                            category=category,
+                            product=product,
+                            src_path=resolved,
+                            clean_style=None,
+                            release_override=release_override,
+                            skip_empty=True,
+                        )
+                    except OSError:
+                        continue
+                    if indexed:
+                        processed_names.add(rel_name)
 
             con.execute("UPDATE docs_meta SET content_key=name WHERE content_key IS NULL")
-            con.execute("CREATE INDEX docs_meta_content_key ON docs_meta(content_key, name)")
+            con.execute("CREATE INDEX IF NOT EXISTS docs_meta_content_key ON docs_meta(content_key, name)")
             catalog_ids = []
             verified_sources = {}
             text_cache = {}
             content_stats = {}
+            active_catalog_content_keys: set[str] = set()
             for item in catalog_documents:
                 name = item["id"]
                 if name in processed_names:
                     raise ValueError(f"清冊 ID 與既有文件衝突；保留現有索引。 id={name}")
                 source_hash = item["sha256"]
                 source_path = item["_source"]
-                if source_path not in verified_sources:
-                    with source_path.open("rb") as stream:
-                        verified_sources[source_path] = hashlib.file_digest(stream, "sha256").hexdigest()
-                if verified_sources[source_path] != source_hash:
-                    raise ValueError(f"清冊來源雜湊不符；保留現有索引。 id={name}")
-                text_key = (source_hash, item["_text"])
-                if text_key not in text_cache:
-                    raw = item["_text"].read_text(encoding="utf-8-sig", errors="replace")
-                    if _quality(raw) in {"empty", "template"}:
-                        text_cache[text_key] = None
-                    else:
-                        cleaned = clean_markdown(raw)
-                        content_key = "catalog_" + hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
-                        if content_key not in content_stats:
-                            parts = _chunk_text(cleaned, cfg.CHUNK_SIZE, cfg.CHUNK_OVERLAP)
-                            if parts:
-                                (views_dir / f"{content_key}.md").write_text(cleaned, encoding="utf-8")
-                                con.executemany(
-                                    "INSERT INTO chunks(doc, ord, heading, body) VALUES (?, ?, ?, ?)",
-                                    [(content_key, i, _heading_of(part), part) for i, part in enumerate(parts)],
-                                )
-                                content_stats[content_key] = (len(parts), len(cleaned))
-                        text_cache[text_key] = content_key if content_key in content_stats else None
-                content_key = text_cache[text_key]
-                if content_key is None:
-                    summary.append({"name": name, "status": "quality_rejected"})
-                    continue
-                chunks, chars = content_stats[content_key]
+                text_path = item["_text"]
+                text_stat = text_path.stat()
                 product = item["product"]
                 # 這些文件的正文產品與清冊目錄分類不符，使用已核對的產品標籤。
                 if item["path"] == "Discovery/unknown/manuals/Developers Guide_V232.pdf":
@@ -417,16 +586,104 @@ def build_index() -> dict:
                     product = "emit"
                 elif item["path"].startswith("optiSLang/unknown/manuals/lsopt_2026R1_"):
                     product = "lsopt"
+
+                prev = prev_meta.get(name)
+                if (
+                    incremental
+                    and prev is not None
+                    and prev.get("source_path") == str(source_path)
+                    and prev.get("content_hash") == source_hash
+                    and prev.get("mtime_ns") == text_stat.st_mtime_ns
+                    and prev.get("file_size") == text_stat.st_size
+                    and str(prev.get("content_key", "")).startswith("catalog_")
+                    and prev.get("content_key") in existing_content_keys
+                ):
+                    content_key = prev["content_key"]
+                    chunks, chars = prev["chunk_count"], prev["chars"]
+                    con.execute(
+                        "UPDATE docs_meta SET title=?, category=?, product=?, release=?, "
+                        "source_url=?, sdk_package=?, sdk_version=? WHERE name=?",
+                        (
+                            item["title"], item["category"], product, item["release"],
+                            item["source_url"], item["sdk_package"], item["sdk_version"], name,
+                        ),
+                    )
+                    _copy_view_if_present(old_views_dir, views_dir, content_key, copied_views)
+                    active_catalog_content_keys.add(content_key)
+                    processed_names.add(name)
+                    catalog_ids.append(name)
+                    skipped_count += 1
+                    summary.append({"name": name, "status": "skipped", "chunks": chunks, "chars": chars})
+                    continue
+
+                if source_path not in verified_sources:
+                    with source_path.open("rb") as stream:
+                        verified_sources[source_path] = hashlib.file_digest(stream, "sha256").hexdigest()
+                if verified_sources[source_path] != source_hash:
+                    raise ValueError(f"清冊來源雜湊不符；保留現有索引。 id={name}")
+                text_key = (source_hash, text_path)
+                if text_key not in text_cache:
+                    raw = text_path.read_text(encoding="utf-8-sig", errors="replace")
+                    if _quality(raw) in {"empty", "template"}:
+                        text_cache[text_key] = None
+                    else:
+                        cleaned = clean_markdown(raw)
+                        content_key = "catalog_" + hashlib.sha256(cleaned.encode("utf-8")).hexdigest()
+                        if content_key not in content_stats:
+                            parts = _chunk_text(cleaned, cfg.CHUNK_SIZE, cfg.CHUNK_OVERLAP)
+                            if parts:
+                                if content_key not in existing_content_keys:
+                                    (views_dir / f"{content_key}.md").write_text(cleaned, encoding="utf-8")
+                                    copied_views.add(content_key)
+                                    con.executemany(
+                                        "INSERT INTO chunks(doc, ord, heading, body) VALUES (?, ?, ?, ?)",
+                                        [(content_key, i, _heading_of(part), part) for i, part in enumerate(parts)],
+                                    )
+                                    existing_content_keys.add(content_key)
+                                else:
+                                    _copy_view_if_present(old_views_dir, views_dir, content_key, copied_views)
+                                content_stats[content_key] = (len(parts), len(cleaned))
+                        text_cache[text_key] = content_key if content_key in content_stats else None
+                content_key = text_cache[text_key]
+                if content_key is None:
+                    if prev is not None:
+                        _delete_doc_meta_and_orphan_chunks(con, name, prev.get("content_key"))
+                    summary.append({"name": name, "status": "quality_rejected"})
+                    continue
+                chunks, chars = content_stats[content_key]
+                old_ck = prev.get("content_key") if prev is not None else None
                 con.execute(
-                    "INSERT INTO docs_meta VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                    (name, item["title"], item["category"], product, chunks,
-                     chars, str(item["_source"]), item["release"], source_hash,
-                     "body_present", item["source_url"], item["sdk_package"], item["sdk_version"], content_key),
+                    "INSERT OR REPLACE INTO docs_meta VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        name, item["title"], item["category"], product, chunks,
+                        chars, str(source_path), item["release"], source_hash,
+                        "body_present", item["source_url"], item["sdk_package"], item["sdk_version"],
+                        content_key, text_stat.st_mtime_ns, text_stat.st_size,
+                    ),
                 )
+                if old_ck and old_ck != content_key:
+                    remaining = con.execute(
+                        "SELECT COUNT(*) FROM docs_meta WHERE content_key = ?",
+                        (old_ck,),
+                    ).fetchone()[0]
+                    if remaining == 0:
+                        con.execute("DELETE FROM chunks WHERE doc = ?", (old_ck,))
+                        existing_content_keys.discard(old_ck)
+                active_catalog_content_keys.add(content_key)
                 processed_names.add(name)
                 catalog_ids.append(name)
-                summary.append({"name": name, "status": "indexed", "chunks": chunks,
-                                "chars": chars})
+                reindexed_count += 1
+                summary.append({"name": name, "status": "indexed", "chunks": chunks, "chars": chars})
+
+            if incremental:
+                removed_names = sorted(set(prev_meta.keys()) - processed_names)
+                for removed_name in removed_names:
+                    old_ck = prev_meta[removed_name].get("content_key")
+                    removed_chunks = _delete_doc_meta_and_orphan_chunks(con, removed_name, old_ck)
+                    if removed_chunks:
+                        existing_content_keys.discard(old_ck or "")
+                    deleted_count += 1
+                    summary.append({"name": removed_name, "status": "deleted"})
 
             missing_extra_roots = [str(root) for root in cfg.EXTRA_SOURCE_DIRS if not root.is_dir()]
             if missing_extra_roots:
@@ -441,25 +698,25 @@ def build_index() -> dict:
                 )
 
             con.execute(
-                "INSERT INTO index_state(key, value) VALUES ('extra_source_roots', ?)",
+                "INSERT OR REPLACE INTO index_state(key, value) VALUES ('extra_source_roots', ?)",
                 (json.dumps(sorted(str(root.resolve()) for root in cfg.EXTRA_SOURCE_DIRS if root.is_dir())),),
             )
             if catalog_fingerprint != _catalog_fingerprint(force=True, documents=catalog_documents):
                 raise RuntimeError("建置期間文件清冊或正文已變更；保留現有索引。")
             con.execute(
-                "INSERT INTO index_state(key, value) VALUES ('catalog_fingerprint', ?)",
+                "INSERT OR REPLACE INTO index_state(key, value) VALUES ('catalog_fingerprint', ?)",
                 (catalog_fingerprint,),
             )
             con.execute(
-                "INSERT INTO index_state(key, value) VALUES ('catalog_manifest_stat', ?)",
+                "INSERT OR REPLACE INTO index_state(key, value) VALUES ('catalog_manifest_stat', ?)",
                 (catalog_manifest_stat,),
             )
             con.execute(
-                "INSERT INTO index_state(key, value) VALUES ('catalog_count', ?)",
+                "INSERT OR REPLACE INTO index_state(key, value) VALUES ('catalog_count', ?)",
                 (str(len(catalog_ids)),),
             )
             con.execute(
-                "INSERT INTO index_state(key, value) VALUES ('views_path', ?)",
+                "INSERT OR REPLACE INTO index_state(key, value) VALUES ('views_path', ?)",
                 (str(views_dir),),
             )
             con.commit()
@@ -539,13 +796,18 @@ def build_index() -> dict:
 
         return {
             "ok": True,
+            "incremental": incremental,
+            "skipped_count": skipped_count,
+            "stat_updated_count": stat_updated_count,
+            "reindexed_count": reindexed_count,
+            "deleted_count": deleted_count,
             "index_path": str(cfg.INDEX_PATH),
             "docs": summary,
             "indexed_count": indexed_documents,
             "chunk_count": chunk_count,
             "curated_indexed_count": curated_indexed,
             "catalog_indexed_count": len(catalog_ids),
-            "catalog_content_count": len(content_stats),
+            "catalog_content_count": len(active_catalog_content_keys),
             "catalog_verified_source_count": len(verified_sources),
             "views_path": str(views_dir),
         }
@@ -559,17 +821,17 @@ def build_index() -> dict:
 
 
 def _release_hint(text: str) -> str:
-    match = re.search(r"\b(20\d{2}\s*R[12]|v(?:251|252|261))\b", text[:12000], re.I)
+    match = _RE_RELEASE_HINT.search(text[:12000])
     return match.group(1) if match else "unknown"
 
 
 def _quality(text: str) -> str:
     if not text.strip():
         return "empty"
-    if len(text) < 12000 and re.search(r"download|not available|contents only", text[:4000], re.I):
+    if len(text) < 12000 and _RE_STUB_PAGE.search(text[:4000]):
         return "stub_or_download_page"
-    outside_code = re.sub(r"(?ms)^[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n.*?^[ \t]{0,3}\1[ \t]*$", "", text)
-    jinja_control = re.search(r"\{%[-+]?\s*(?:for|if|elif|else|set|block|macro|include|extends|endfor|endif|endblock|endmacro|endwith|endfilter|raw|endraw|filter|call|with|autoescape|endautoescape|trans|pluralize|import|from|do)\b", outside_code)
+    outside_code = _RE_FENCED_CODE.sub("", text)
+    jinja_control = _RE_JINJA_CONTROL.search(outside_code)
     if jinja_control:
         return "template"
     return "body_present"

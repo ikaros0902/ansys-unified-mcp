@@ -17,9 +17,70 @@ list/call/get 包裝，與本層正交)。
 
 from __future__ import annotations
 
-from typing import Any, Optional, Sequence, Set
+import contextvars
+from contextlib import contextmanager
+import os
+from typing import Any, Iterator, Optional, Sequence, Set
 
 from fastmcp.server.middleware import Middleware
+
+# Internal context flag allowing Meta-Router discovery to bypass default-hidden filtering.
+INTERNAL_DISCOVERY_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "ansys_mcp_internal_discovery",
+    default=False,
+)
+
+
+@contextmanager
+def internal_discovery() -> Iterator[None]:
+    """Temporarily bypass default-hidden and workspace filtering for internal discovery."""
+    token = INTERNAL_DISCOVERY_VAR.set(True)
+    try:
+        yield
+    finally:
+        INTERNAL_DISCOVERY_VAR.reset(token)
+
+# 控制是否於頂層 list_tools 暴露離線工具 / 單模板包裝工具的環境變數。
+EXPOSE_OFFLINE_TOOLS_ENV = "ANSYS_MCP_EXPOSE_OFFLINE_TOOLS"
+
+# 預設對頂層 list_tools 隱藏的離線模組（仍可透過 ans_call_domain_tool 按需呼叫）。
+DEFAULT_HIDDEN_MODULES = frozenset(
+    {
+        "ansys_unified_mcp.tools.docs_tools",
+        "ansys_unified_mcp.tools.apikb_tools",
+        "ansys_unified_mcp.tools.sound_tools",
+        "ansys_unified_mcp.products.workbench.tools_batch",
+        "ansys_unified_mcp.tools.intent_tools",
+    }
+)
+
+# 預設對頂層 list_tools 隱藏的個別工具（含 legacy_bridge 的 demo 與單模板建立包裝；
+# 不隱藏任何有狀態 session / script / project 連線工具）。
+DEFAULT_HIDDEN_TOOLS = frozenset(
+    {
+        "create_thermal_bar_demo_live",
+        "create_steady_state_thermal_system_live",
+        "create_transient_thermal_system_live",
+        "create_static_structural_system_live",
+        "create_transient_structural_system_live",
+        "create_modal_analysis_system_live",
+        "create_harmonic_response_system_live",
+        "create_response_spectrum_system_live",
+        "create_random_vibration_system_live",
+        "create_cfx_flow_system_live",
+        "create_fluent_flow_system_live",
+    }
+)
+
+
+def should_expose_offline_tools() -> bool:
+    """回傳目前環境是否於頂層 list_tools 暴露預設隱藏的離線工具。"""
+    return os.environ.get(EXPOSE_OFFLINE_TOOLS_ENV, "0").strip() == "1"
+
+
+def is_default_hidden(tool_name: str, module: str = "") -> bool:
+    """判斷工具是否屬於預設隱藏集合（依工具名或來源模組）。"""
+    return tool_name in DEFAULT_HIDDEN_TOOLS or (module in DEFAULT_HIDDEN_MODULES)
 
 # 跨域通用工具所屬的來源模組 (一律可見，不受 workspace 篩選)。
 _COMMON_MODULES = frozenset(
@@ -80,10 +141,11 @@ class WorkspaceVisibilityMiddleware(Middleware):
         self._mcp = mcp
         self._state_key = state_key
         self._name_to_product: Optional[dict[str, str]] = None
+        self._name_to_module: Optional[dict[str, str]] = None
         self._last_registry_size: int = 0
 
     def _ensure_map(self) -> dict[str, str]:
-        """以 shared.TOOL_REGISTRY (name -> fn) 同步建立 name->product 映射。
+        """以 shared.TOOL_REGISTRY (name -> fn) 同步建立 name->product 與 name->module 映射。
 
         不在 ``on_list_tools`` 內 await FastMCP 的 async 取工具 API，避免 middleware
         chain 重入導致的 coroutine 處理錯誤。首次呼叫或工具數量變動時重建並快取。
@@ -92,16 +154,25 @@ class WorkspaceVisibilityMiddleware(Middleware):
             from ansys_unified_mcp.shared import TOOL_REGISTRY
 
             current_size = len(TOOL_REGISTRY)
-            if self._name_to_product is None or current_size != self._last_registry_size:
+            if (
+                self._name_to_product is None
+                or self._name_to_module is None
+                or current_size != self._last_registry_size
+            ):
                 mapping: dict[str, str] = {}
+                mod_mapping: dict[str, str] = {}
                 for name, fn in TOOL_REGISTRY.items():
                     module = getattr(fn, "__module__", "") or ""
                     mapping[name] = product_of_module(module)
+                    mod_mapping[name] = module
                 self._name_to_product = mapping
+                self._name_to_module = mod_mapping
                 self._last_registry_size = current_size
         except Exception:
             if self._name_to_product is None:
                 self._name_to_product = {}
+            if self._name_to_module is None:
+                self._name_to_module = {}
         return self._name_to_product
 
     async def _visible_products(self, context: Any) -> Optional[Set[str]]:
@@ -128,11 +199,34 @@ class WorkspaceVisibilityMiddleware(Middleware):
 
     async def on_list_tools(self, context: Any, call_next: Any) -> Sequence[Any]:
         tools = await call_next(context)
+        if INTERNAL_DISCOVERY_VAR.get():
+            return tools
+
+        name_to_product = self._ensure_map()
+        name_to_module = self._name_to_module or {}
+        expose_offline = should_expose_offline_tools()
         visible = await self._visible_products(context)
+        explicit_products = {p for p in (visible or set()) if p != "core"}
+
+        def _is_hidden_for_session(tool: Any) -> bool:
+            if expose_offline:
+                return False
+            name = getattr(tool, "name", "") or ""
+            mod = name_to_module.get(name, "")
+            if not is_default_hidden(name, mod):
+                return False
+            # Exempt sound_tools / intent_tools when the session explicitly selected them
+            if mod == _SOUND_MODULE and "sound" in explicit_products:
+                return False
+            if mod == _WORKFLOW_MODULE and "workflow" in explicit_products:
+                return False
+            return True
+
+        tools = [t for t in tools if not _is_hidden_for_session(t)]
+
         if not visible:
             return tools
-        name_to_product = self._ensure_map()
-        allowed = {p for p in visible if p != "core"}
+        allowed = set(explicit_products)
         allowed.add(COMMON_PRODUCT)  # 通用工具恆可見
         # 未知名稱 (映射缺漏) 從寬保留，避免誤隱藏
         return [

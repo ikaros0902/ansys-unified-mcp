@@ -52,24 +52,24 @@ def run_random_vibration(
     density_kg_m3: float = 7850.0,
     tag: str = "random_vibration",
 ) -> Dict[str, Any]:
-    """執行隨機振動 PSD 頻響分析工作流。
+    """Run the random vibration PSD analysis workflow.
 
     Args:
-        cad_path: 待分析幾何模型路徑
-        psd_table: 功率譜密度表格，格式為 [(頻率_Hz, 加速度PSD_G2_per_Hz), ...]
-        direction: 基礎激振方向 ('X', 'Y', 'Z')
-        num_modes: 模態提取階數 (預設 50 階)
-        damping_ratio: 恆定結構阻尼比 (預設 0.02)
-        sigma_levels: 統計應力變形評估準則 (預設 [1, 2, 3])
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        effective_mass_ratio: 模態累積有效質量比字典 (如 {'X': 0.92, 'Y': 0.91, 'Z': 0.95})
-        cutoff_frequency_hz: 模態最高截斷頻率 (Hz)
-        youngs_modulus_pa: 楊氏模量 (Pa)
-        density_kg_m3: 材料密度 (kg/m^3)
-        tag: 作業標籤
+        cad_path: Path to the geometry model file.
+        psd_table: PSD table as [(frequency_hz, g2_per_hz), ...].
+        direction: Excitation direction ('X', 'Y', or 'Z').
+        num_modes: Number of modes to extract. Default is 50.
+        damping_ratio: Structural damping ratio. Default is 0.02.
+        sigma_levels: Statistical stress levels. Default is [1, 2, 3].
+        material_yield_strength_mpa: Material yield strength in MPa.
+        effective_mass_ratio: Cumulative effective modal mass ratio dictionary.
+        cutoff_frequency_hz: Highest modal cutoff frequency in Hz.
+        youngs_modulus_pa: Young's modulus in Pa.
+        density_kg_m3: Material density in kg/m^3.
+        tag: Job label.
 
     Returns:
-        Dict[str, Any]: 作業狀態或閘門阻斷自愈處方箋報告
+        Dictionary with job status or gate error report.
     """
     # 1. 提取激振頻率上限
     if psd_table:

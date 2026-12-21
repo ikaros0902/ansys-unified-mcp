@@ -45,7 +45,8 @@ def _run(coro):
 
 def test_per_session_visibility_and_isolation():
     """設定 geometry 偏好後工具收斂且不含 mechanical；另一 session 不受影響。"""
-    import ansys_unified_mcp.__main__  # noqa: F401  確保所有工具已註冊
+    from ansys_unified_mcp import __main__ as _entrypoint
+    _entrypoint._load_server_modules("all")
     from ansys_unified_mcp.shared import mcp
     from fastmcp import Client
 
@@ -76,7 +77,8 @@ def test_per_session_visibility_and_isolation():
 
 def test_set_workspace_rejects_invalid_product():
     """非法 product 名稱回 ok=False，不改動可見性。"""
-    import ansys_unified_mcp.__main__  # noqa: F401
+    from ansys_unified_mcp import __main__ as _entrypoint
+    _entrypoint._load_server_modules("all")
     from ansys_unified_mcp.shared import mcp
     from fastmcp import Client
 
@@ -92,7 +94,8 @@ def test_set_workspace_rejects_invalid_product():
 
 def test_set_workspace_empty_clears_restriction():
     """空清單清除限制，回到全集。"""
-    import ansys_unified_mcp.__main__  # noqa: F401
+    from ansys_unified_mcp import __main__ as _entrypoint
+    _entrypoint._load_server_modules("all")
     from ansys_unified_mcp.shared import mcp
     from fastmcp import Client
 
@@ -116,9 +119,10 @@ def test_product_of_module_sound_and_apikb():
     assert product_of_module("ansys_unified_mcp.tools.apikb_tools") == COMMON_PRODUCT
 
 
-def test_set_workspace_core_and_all_products():
-    """core 模式僅保留通用核心工具；dyna 與 sound 亦可合法設定並過濾。"""
-    import ansys_unified_mcp.__main__  # noqa: F401
+def test_set_workspace_core_and_all_products(monkeypatch):
+    """core 模式僅保留通用核心工具；預設隱藏離線工具，但顯式指定 sound 仍可見。"""
+    from ansys_unified_mcp import __main__ as _entrypoint
+    _entrypoint._load_server_modules("all")
     from ansys_unified_mcp.shared import mcp
     from fastmcp import Client
 
@@ -130,11 +134,12 @@ def test_set_workspace_core_and_all_products():
             ds_tools = {t.name for t in await c.list_tools()}
         return res_core.data, core_tools, res_ds.data, ds_tools
 
+    monkeypatch.setenv("ANSYS_MCP_EXPOSE_OFFLINE_TOOLS", "0")
     res_core, core_tools, res_ds, ds_tools = _run(scenario())
 
     assert res_core["ok"] is True
     assert "ans_session_status" in core_tools
-    assert "api_search" in core_tools
+    assert "api_search" not in core_tools
     assert not any(n.startswith("mechanical_") for n in core_tools)
     assert not any(n.startswith("geometry_") for n in core_tools)
     assert not any(n.startswith("sound_") for n in core_tools)
@@ -143,6 +148,10 @@ def test_set_workspace_core_and_all_products():
     assert "dyna_solve" in ds_tools
     assert "sound_calculate_zwicker_loudness" in ds_tools
     assert not any(n.startswith("mechanical_") for n in ds_tools)
+
+    monkeypatch.setenv("ANSYS_MCP_EXPOSE_OFFLINE_TOOLS", "1")
+    _, core_tools_exposed, _, _ = _run(scenario())
+    assert "api_search" in core_tools_exposed
 
 
 def test_visibility_cache_refreshes_on_dynamic_registration():

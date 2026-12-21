@@ -102,17 +102,17 @@ def create_workbench_analysis_system(
     solver: str = "",
     timeout_seconds: int = 600,
 ) -> dict:
-    """Create a Workbench analysis system through a direct batch journal.
+    """Create a Workbench analysis system with a batch journal.
 
     Args:
-        analysis_type: Analysis type key (for example, static_structural or modal).
-        project_dir: Directory where project and journal files are created.
-        project_name: Project base name (auto-generated if empty).
+        analysis_type: Analysis type key, such as static_structural or modal.
+        project_dir: Directory for the project and journal files.
+        project_name: Project base name. Leave empty for an automatic name.
         geometry_file: Optional CAD geometry file path to attach.
-        refresh_model: If True, refresh the Mechanical model cell.
+        refresh_model: Set True to refresh the Mechanical model cell.
         template_name: Optional Workbench template name override.
         solver: Optional solver name override.
-        timeout_seconds: Process timeout in seconds (default 600).
+        timeout_seconds: Process timeout in seconds. Default is 600.
     """
     runwb2 = resolve_tools_attr("RUNWB2", _transport.get_runwb2)
     if not runwb2.exists():

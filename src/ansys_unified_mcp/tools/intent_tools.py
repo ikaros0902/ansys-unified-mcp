@@ -46,29 +46,29 @@ def run_drop_test(
     mesh_min_size_mm: float = 1.0,
     tag: str = "drop_test",
 ) -> Dict[str, Any]:
-    """執行電子產品落摔衝擊工作流 (整合 LS-DYNA / LS-Run / LS-Prepost)。
+    """Run the electronics drop impact workflow.
 
-    包含前置安全閘門檢核（初速向量、剛性地面接觸、CFL 時間步長）、非同步沙盒排程、
-    Watchdog 沙漏能與質量縮放實時物理守護、1920x1080 白底高解析雲圖產出與 HTML 報告合成。
+    This tool checks initial velocity, rigid wall contact, and CFL time step gates.
+    It then runs the workflow, checks hourglass energy and mass scaling, and creates a report.
 
     Args:
-        cad_path: 待分析幾何模型檔案路徑
-        drop_height_mm: 自由落體釋放高度 (mm，預設 1000.0 mm)
-        impact_velocity_mps: 衝擊初速度 (m/s，若省略自動依 sqrt(2gh) 計算)
-        gravity_direction: 重力與初速度方向向量 (預設 [0, 0, -1])
-        drop_orientation_angles_deg: 著地碰撞姿態角 [rx, ry, rz]
-        floor_type: 地面特性 ('rigid_wall' 或 'elastic_floor')
-        target_duration_ms: 衝擊分析時長 (毫秒，預設 5.0 ms)
-        mass_scaling_dt2ms: LS-DYNA 質量縮放控制參數 (預設 -1.0e-7)
-        hourglass_type: 沙漏能控制演算法代碼 (預設 4: Flanagan-Belytschko)
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        youngs_modulus_pa: 材料楊氏模量 (Pa)
-        density_kg_m3: 材料密度 (kg/m^3)
-        mesh_min_size_mm: 預估最小網格特徵尺寸 (mm)
-        tag: 作業自訂標籤
+        cad_path: Path to the geometry model file.
+        drop_height_mm: Free-fall release height in mm. Default is 1000.0.
+        impact_velocity_mps: Impact speed in m/s. Omit to calculate from drop height.
+        gravity_direction: Gravity direction vector. Default is [0, 0, -1].
+        drop_orientation_angles_deg: Impact orientation Euler angles [rx, ry, rz] in degrees.
+        floor_type: Floor model ('rigid_wall' or 'elastic_floor').
+        target_duration_ms: Analysis duration in ms. Default is 5.0.
+        mass_scaling_dt2ms: LS-DYNA mass scaling parameter. Default is -1.0e-7.
+        hourglass_type: Hourglass control code. Default is 4.
+        material_yield_strength_mpa: Material yield strength in MPa.
+        youngs_modulus_pa: Young's modulus in Pa.
+        density_kg_m3: Material density in kg/m^3.
+        mesh_min_size_mm: Minimum mesh element size in mm.
+        tag: Custom job label.
 
     Returns:
-        包含 ok, job_id, status, sandbox_dir 或前置閘門攔截處方箋報告的字典。
+        Dictionary with ok, job_id, status, sandbox_dir, or gate error report.
     """
     logger.info(f"收到 run_drop_test 呼叫: cad_path={cad_path}, height={drop_height_mm}mm")
     # 延遲 import: 僅在實際呼叫時才載入 workflow 實作 (避免 transitive 拖入 mechanical_driver)
@@ -105,23 +105,26 @@ def run_shock_analysis(
     density_kg_m3: float = 7850.0,
     tag: str = "shock",
 ) -> Dict[str, Any]:
-    """執行半正弦/梯形波衝擊響應分析工作流 (含動態放大係數與反應譜)。
+    """Run the shock response analysis workflow.
+
+    This tool calculates dynamic amplification and response spectra for half-sine,
+    trapezoidal, or sawtooth pulses.
 
     Args:
-        cad_path: 幾何模型檔案路徑
-        pulse_shape: 衝擊波形 ('half_sine', 'trapezoidal', 'sawtooth')
-        peak_acceleration_g: 衝擊加速度峰值 (G)
-        pulse_duration_ms: 脈衝持續寬度 (ms)
-        direction: 激振方向 ('X', 'Y', 'Z')
-        analysis_method: 求解方法 ('transient_dynamics' 或 'response_spectrum')
-        damping_ratio: 結構阻尼比 (預設 0.02)
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        youngs_modulus_pa: 楊氏模量 (Pa)
-        density_kg_m3: 材料密度 (kg/m^3)
-        tag: 作業自訂標籤
+        cad_path: Path to the geometry model file.
+        pulse_shape: Shock pulse shape ('half_sine', 'trapezoidal', or 'sawtooth').
+        peak_acceleration_g: Peak shock acceleration in G.
+        pulse_duration_ms: Pulse duration in ms.
+        direction: Excitation direction ('X', 'Y', or 'Z').
+        analysis_method: Solver method ('transient_dynamics' or 'response_spectrum').
+        damping_ratio: Structural damping ratio. Default is 0.02.
+        material_yield_strength_mpa: Material yield strength in MPa.
+        youngs_modulus_pa: Young's modulus in Pa.
+        density_kg_m3: Material density in kg/m^3.
+        tag: Custom job label.
 
     Returns:
-        包含 ok, job_id, status, sandbox_dir 或前置閘門攔截處方箋報告的字典。
+        Dictionary with ok, job_id, status, sandbox_dir, or gate error report.
     """
     logger.info(f"收到 run_shock_analysis 呼叫: cad_path={cad_path}, peak_g={peak_acceleration_g}")
     # 延遲 import: 僅在實際呼叫時才載入 workflow 實作
@@ -157,27 +160,28 @@ def run_random_vibration(
     density_kg_m3: float = 7850.0,
     tag: str = "random_vibration",
 ) -> Dict[str, Any]:
-    """執行隨機振動 PSD 頻響分析工作流 (含模態有效質量比 >= 90% 前置硬性閘門)。
+    """Run the random vibration PSD analysis workflow.
 
-    前置安全閘門嚴格檢核三向有效模態質量比 >= 90% 與截斷頻率 >= 1.5x 激振上限，
-    若未達標強制阻斷並產出自愈處方箋；達標則透過 Workbench 原生拓撲直通執行隨機振動求解。
+    This tool checks that effective modal mass ratios are at least 90 percent
+    and that cutoff frequency is at least 1.5 times the excitation limit.
+    If checks pass, it runs the random vibration solve through Workbench.
 
     Args:
-        cad_path: 待分析幾何模型路徑
-        psd_table: 功率譜密度 (PSD) 表格 [(頻率_Hz, G^2/Hz), ...]
-        direction: 激振方向 ('X', 'Y', 'Z')
-        num_modes: 模態提取階數 (預設 50)
-        damping_ratio: 阻尼比 (預設 0.02)
-        sigma_levels: 統計響應等級 (預設 [1, 2, 3])
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        effective_mass_ratio: 累積有效模態質量比字典
-        cutoff_frequency_hz: 模態最高截斷頻率 (Hz)
-        youngs_modulus_pa: 楊氏模量 (Pa)
-        density_kg_m3: 材料密度 (kg/m^3)
-        tag: 作業自訂標籤
+        cad_path: Path to the geometry model file.
+        psd_table: PSD table as [(frequency_hz, g2_per_hz), ...].
+        direction: Excitation direction ('X', 'Y', or 'Z').
+        num_modes: Number of modes to extract. Default is 50.
+        damping_ratio: Structural damping ratio. Default is 0.02.
+        sigma_levels: Statistical response levels. Default is [1, 2, 3].
+        material_yield_strength_mpa: Material yield strength in MPa.
+        effective_mass_ratio: Cumulative effective modal mass ratio dictionary.
+        cutoff_frequency_hz: Highest modal cutoff frequency in Hz.
+        youngs_modulus_pa: Young's modulus in Pa.
+        density_kg_m3: Material density in kg/m^3.
+        tag: Custom job label.
 
     Returns:
-        包含 ok, job_id, status, sandbox_dir 或前置閘門攔截處方箋報告的字典。
+        Dictionary with ok, job_id, status, sandbox_dir, or gate error report.
     """
     logger.info(f"收到 run_random_vibration 呼叫: cad_path={cad_path}, direction={direction}")
     # 延遲 import: 僅在實際呼叫時才載入 workflow 實作
@@ -210,25 +214,24 @@ def run_thermal_warpage(
     youngs_modulus_pa: float = 2.4e10,
     tag: str = "thermal_warpage",
 ) -> Dict[str, Any]:
-    """執行電子封裝與 PCB 多層疊構熱翹曲分析工作流。
+    """Run the PCB and package thermal warpage workflow.
 
-    前置檢核非零割線 CTE 與合理零應力參考溫度 T_ref，透過 WorkbenchCellLinkEngine
-    建立 Thermal -> Structural 原生溫度場傳遞，施加 3-2-1 靜定無拘束邊界條件，
-    產出 1920x1080 白底 Z 軸翹曲雲圖 (微米級) 與 HTML 報告。
+    This tool checks nonzero secant CTE and reference temperature T_ref.
+    It links thermal and structural systems with 3-2-1 support and creates a warpage report.
 
     Args:
-        cad_or_stackup_file: 幾何模型或疊構檔案路徑
-        temperature_ref_c: 零應力參考溫度 (常溫，°C)
-        temperature_operating_c: 運作或回流焊峰值溫度 (°C)
-        support_type: 支承方式 ('3-2-1' 靜定支承防止假應力)
-        enable_rom_composite: 是否啟用降階均質化材料
-        secant_cte: 材料割線熱膨脹係數 (1/K)
-        material_yield_strength_mpa: 材料降伏強度 (MPa)
-        youngs_modulus_pa: 楊氏模量 (Pa)
-        tag: 作業自訂標籤
+        cad_or_stackup_file: Path to the geometry or stackup file.
+        temperature_ref_c: Zero-stress reference temperature in Celsius.
+        temperature_operating_c: Operating or peak reflow temperature in Celsius.
+        support_type: Support type. Use '3-2-1' for statically determinate support.
+        enable_rom_composite: Set True to use reduced-order composite homogenization.
+        secant_cte: Material secant coefficient of thermal expansion in 1/K.
+        material_yield_strength_mpa: Material yield strength in MPa.
+        youngs_modulus_pa: Young's modulus in Pa.
+        tag: Custom job label.
 
     Returns:
-        包含 ok, job_id, status, sandbox_dir 或前置閘門攔截處方箋報告的字典。
+        Dictionary with ok, job_id, status, sandbox_dir, or gate error report.
     """
     logger.info(f"收到 run_thermal_warpage 呼叫: file={cad_or_stackup_file}, T_op={temperature_operating_c}C")
     # 延遲 import: 僅在實際呼叫時才載入 workflow 實作
