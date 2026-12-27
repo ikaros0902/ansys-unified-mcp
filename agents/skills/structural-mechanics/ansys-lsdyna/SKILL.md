@@ -1,6 +1,6 @@
 ---
 name: ansys-lsdyna
-description: "LS-DYNA 顯式動力學主控手冊：落摔 (Drop test)、高速碰撞與失效，涵蓋 *MAT_024/*CONTACT、CFL 步長、沙漏能 (<5%) 與質量縮放 (<2%)。"
+description: "Configure LS-DYNA explicit drop and impact decks. Use for MAT_024, contacts, hourglass under 5 percent, and mass scaling under 2 percent."
 ---
 
 # LS-DYNA 顯式動力學與落摔分析工程主控手冊

@@ -1,37 +1,40 @@
 ---
 name: ansys-system-coupling
-description: ANSYS System Coupling (SyC) co-simulation. Coordinates 2-way Fluid-Structure Interaction (FSI), Conjugate Heat Transfer (CHT), and Electro-Thermal coupling.
+description: Configure two-way co-simulation in ANSYS System Coupling. Use for FSI, CHT, interface mapping, and Aitken convergence. Requires System Coupling or PySystemCoupling.
 ---
 
-# ANSYS-SYSTEM-COUPLING: Systems & Multiphysics / 2-Way Multi-Field System Coupling (SyC)
+# ansys-system-coupling：雙向多物理場協同耦合 (SyC)
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 Systems & Multiphysics / 2-Way Multi-Field System Coupling (SyC) 之深度建模、邊界設置與求解後處理。
+本技能涵蓋 **ANSYS System Coupling (SyC)** 跨求解器雙向耦合建模，包括流固耦合（**FSI**：Fluent/CFX ↔ Mechanical）與共軛熱傳（**CHT**），涵蓋介面映射、欠鬆弛與 Aitken 動態收斂加速。
 
-## 核心工作流 (Core Workflow)
+## 核心工作流
 
-1. 定義參與耦合之單物理求解器模組（Fluent, CFX, Mechanical, MAPDL）
-2. 在各參與求解器中配置耦合交界面（Fluid-Solid Interface Boundaries）
-3. 建立 System Coupling 伺服器並建立交界面配對（Data Transfer Pairs）
-4. 指定雙向傳遞物理量（Displacement, Force, Heat Rate, Temperature）
-5. 設定時間步進階協同算法（Implicit Fixed-Point Iterations, Under-Relaxation）
-6. 執行聯合求解並監控界面資料守恆性與收斂殘差
+1. 確認參與求解器（Fluent、CFX、Mechanical、MAPDL）之單位制與介面座標系完全一致。
+2. 於各參與求解器端定義耦合交界面（Fluid-Solid Interface）命名選集。
+3. 在 System Coupling 中建立 `coupling_interface` 並配對雙向 `data_transfer`（Force/Displacement 或 Heat Rate/Temperature）。
+4. 選擇守恆映射（Conservative：力、熱流率）與輪廓保留映射（Profile-Preserving：位移、溫度）。
+5. 配置隱式固定點耦合迭代、欠鬆弛因子或 Aitken 動態加速，設定介面收斂殘差（預設 `0.01`）。
+6. 監控映射覆蓋率（`>= 99%`）、總力/總熱量守恆誤差與每個時間步的耦合收斂狀態。
 
-## 參考手冊導讀 (Reference Router)
+## 參考手冊與腳本導讀
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
-|---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| 主題與用途 | 對應檔案 |
+| :--- | :--- |
+| FSI 雙向映射演算法、動網格穩定性、Aitken 加速與 Added-Mass 效應 | [fsi_mapping_convergence.md](references/fsi_mapping_convergence.md) |
+| CHT 共軛熱傳交界面熱阻平衡、熱流率守恆與雙向收斂準則 | [cht_thermal_transfers.md](references/cht_thermal_transfers.md) |
+| 官方 PySystemCoupling FSI 範例與驗收步驟 | [official_examples.md](references/official_examples.md) |
+| 耦合介面配對與映射演算法預檢 CLI（支援 `--dry-run` JSON 輸出） | [syc_participant_validator.py](scripts/syc_participant_validator.py) |
 
-## 官方文檔與 API 動態查詢強制令
+## 真實 MCP 工具對應 (`ansys-unified-mcp`)
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='system_coupling')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+| MCP 工具名稱 | 功能說明 |
+| :--- | :--- |
+| `systems_check_connection` | 檢查本機 System Coupling 與 TwinAI 求解器可用性 |
+| `systems_solve_coupling_cht` | 求解雙向共軛熱傳（CHT）耦合與 Aitken 動態鬆弛加速 |
 
 ## 關鍵禁止事項 (Critical Don'ts)
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+- 嚴禁對力（Force）或熱流率（Heat Rate）使用非守恆內插，必須使用 Conservative 映射以確保能量與動量守恆。
+- 嚴禁忽略交界面未映射節點比例警告；未映射覆蓋率過低會造成局部受力或熱流遺失。
+- 嚴禁在強耦合高附加質量比（如輕質薄膜於不可壓縮液體中）FSI 問題省略欠鬆弛或動態加速，否則極易發散。
+- 嚴禁混用不同參考溫度、壓力基準或幾何單位制（m vs mm）於耦合兩端參與者。

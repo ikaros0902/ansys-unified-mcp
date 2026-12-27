@@ -15,7 +15,7 @@ from OCP.TopAbs import TopAbs_FACE
 from OCP.gp import gp_Ax2, gp_Dir, gp_Pnt
 
 
-PATH = Path(__file__).resolve().parents[2] / "agents/skills/ansys-midsurface/scripts/occt_midsurface.py"
+PATH = Path(__file__).resolve().parents[2] / "agents/skills/geometry-meshing/ansys-midsurface/scripts/occt_midsurface.py"
 spec = importlib.util.spec_from_file_location("occt_midsurface", PATH)
 mod = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(mod)

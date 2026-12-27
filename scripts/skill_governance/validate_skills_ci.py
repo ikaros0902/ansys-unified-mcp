@@ -294,10 +294,8 @@ def inject_toc_into_markdown(content: str, toc_text: str) -> str:
 
 def extract_and_parse_frontmatter(content: str) -> tuple[dict[str, str] | None, str]:
     """
-    從 SKILL.md 內容中安全萃取並解析 YAML Frontmatter。
-    具備雙軌容錯：
-      1. 優先使用 yaml.safe_load。
-      2. 若含有未引號冒號 (如 '(繁中/En):') 導致語法錯誤時，自動降級為結構化正則鍵值解析。
+    從 SKILL.md 內容中嚴格萃取並解析 YAML Frontmatter。
+    禁止正則降級掩蓋 YAML 語法錯誤；若 yaml.safe_load 失敗則回傳 None。
     回傳：(frontmatter_dict, raw_frontmatter_text)
     """
     m = re.match(r"^---\s*\n(.*?)\n---\s*(?:\n|$)", content, re.DOTALL)
@@ -306,34 +304,18 @@ def extract_and_parse_frontmatter(content: str) -> tuple[dict[str, str] | None, 
 
     fm_raw = m.group(1)
 
-    # 1. 嘗試 PyYAML
-    if yaml is not None:
-        try:
-            loaded = yaml.safe_load(fm_raw)
-            if isinstance(loaded, dict):
-                return {k: str(v) if v is not None else "" for k, v in loaded.items()}, fm_raw
-        except Exception:
-            pass
+    if yaml is None:
+        raise RuntimeError("缺少 PyYAML 套件，無法嚴格解析 YAML Frontmatter")
 
-    # 2. 結構化鍵值解析容錯降級
-    data: dict[str, str] = {}
-    current_key: str | None = None
-    current_val_lines: list[str] = []
+    try:
+        loaded = yaml.safe_load(fm_raw)
+    except Exception:
+        return None, fm_raw
 
-    for line in fm_raw.splitlines():
-        key_match = re.match(r"^([a-zA-Z0-9_-]+)\s*:\s*(.*)$", line)
-        if key_match:
-            if current_key:
-                data[current_key] = "\n".join(current_val_lines).strip()
-            current_key = key_match.group(1).strip()
-            current_val_lines = [key_match.group(2)]
-        elif current_key:
-            current_val_lines.append(line)
+    if not isinstance(loaded, dict):
+        return None, fm_raw
 
-    if current_key:
-        data[current_key] = "\n".join(current_val_lines).strip()
-
-    return data, fm_raw
+    return {str(k): str(v) if v is not None else "" for k, v in loaded.items()}, fm_raw
 
 
 # ==============================================================================
@@ -404,12 +386,17 @@ def check_yaml_frontmatter(skill_dir: Path) -> list[SkillViolation]:
     fm_data, raw_fm = extract_and_parse_frontmatter(content)
 
     if fm_data is None:
+        msg = (
+            "YAML Frontmatter 語法錯誤，無法透過 yaml.safe_load 解析"
+            if raw_fm
+            else "缺少合規之 YAML Frontmatter 區塊 (必須以 '---' 開始並以 '---' 結束)"
+        )
         violations.append(
             SkillViolation(
                 category="YAML Frontmatter",
                 skill_name=skill_dir.name,
                 file_path=skill_md,
-                message="缺少合規之 YAML Frontmatter 區塊 (必須以 '---' 開始並以 '---' 結束)",
+                message=msg,
                 severity="ERROR",
             )
         )
@@ -473,6 +460,26 @@ def check_yaml_frontmatter(skill_dir: Path) -> list[SkillViolation]:
                     file_path=skill_md,
                     message=f"description 字數為 {word_count} words，超過上限 {MAX_DESCRIPTION_WORDS} words",
                     severity="ERROR",
+                )
+            )
+        if re.search(r"</?[a-zA-Z][^>]*>", desc_val):
+            violations.append(
+                SkillViolation(
+                    category="YAML Frontmatter",
+                    skill_name=skill_dir.name,
+                    file_path=skill_md,
+                    message="description 禁止包含 XML 角括號標籤 (<...>)",
+                    severity="ERROR",
+                )
+            )
+        elif "<" in desc_val or ">" in desc_val:
+            violations.append(
+                SkillViolation(
+                    category="YAML Frontmatter",
+                    skill_name=skill_dir.name,
+                    file_path=skill_md,
+                    message="description 含角括號 '<' 或 '>'（暫列警告，待 Batch 2 清理）",
+                    severity="WARNING",
                 )
             )
 
@@ -716,6 +723,50 @@ def check_gitignore_rules(repo_root: Path) -> list[SkillViolation]:
 # 六、聚合驗證流程
 # ==============================================================================
 
+def check_act_scripts_ascii(skill_dir: Path) -> list[SkillViolation]:
+    """
+    檢查技能 scripts/ 下內嵌 ACT/Mechanical 腳本是否包含非 ASCII 字元。
+    Batch 1 暫以 WARNING 報告，留待 Batch 2 修完所有腳本後升級為硬門禁。
+    """
+    violations: list[SkillViolation] = []
+    scripts_dir = skill_dir / "scripts"
+    if not scripts_dir.is_dir():
+        return violations
+
+    act_markers = ("ExtAPI", "DataModel", "Tree.Activate", "Model.Add", "Geometry.GetBody", ".ironpy")
+    for script_file in sorted(scripts_dir.rglob("*")):
+        if script_file.suffix.lower() not in {".py", ".ironpy"}:
+            continue
+        try:
+            text = script_file.read_text(encoding="utf-8", errors="replace")
+        except Exception:
+            continue
+        is_act = script_file.suffix.lower() == ".ironpy" or any(
+            m in text for m in ("ExtAPI", "DataModel", "Model.Add", "Tree.Activate")
+        )
+        if not is_act:
+            continue
+        non_ascii_lines = [
+            idx for idx, line in enumerate(text.splitlines(), start=1)
+            if any(ord(ch) > 127 for ch in line)
+        ]
+        if non_ascii_lines:
+            rel_file = script_file.relative_to(skill_dir)
+            violations.append(
+                SkillViolation(
+                    category="ACT Script ASCII",
+                    skill_name=skill_dir.name,
+                    file_path=script_file,
+                    message=(
+                        f"內嵌 ACT/Mechanical 腳本 {rel_file} 含 {len(non_ascii_lines)} 行非 ASCII 字元 "
+                        f"(首見第 {non_ascii_lines[0]} 行；暫列警告，待 Batch 2 轉純英文 ASCII)"
+                    ),
+                    severity="WARNING",
+                )
+            )
+    return violations
+
+
 def validate_single_skill(
     skill_dir: Path,
     tier: str,
@@ -741,6 +792,9 @@ def validate_single_skill(
 
     # 4. 4-Folder Anatomy 檢查
     res.violations.extend(check_4_folder_anatomy(skill_dir))
+
+    # 5. ACT 腳本純 ASCII 預警（Batch 2 轉 ERROR）
+    res.violations.extend(check_act_scripts_ascii(skill_dir))
 
     return res
 

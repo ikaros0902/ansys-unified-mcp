@@ -1,6 +1,6 @@
 ---
 name: ansys-mechanical
-description: "Automate Mechanical structural and thermal analyses with ACT or PyMechanical. Use this skill for model setup, contact, and solver diagnostics."
+description: "Automate Mechanical structural and thermal analyses with ACT or PyMechanical. Use for model setup, contact, meshing, and solver diagnostics in ANSYS 2024R1+."
 ---
 
 # ANSYS Mechanical 結構與熱分析主控手冊
@@ -74,7 +74,7 @@ flowchart LR
 | 接觸對建立、穿透與震盪 | [`references/connections_and_contacts.md`](references/connections_and_contacts.md) | 接觸對公式、法向剛度、Pinball 範圍、穩定化阻尼 |
 | 約束條件、載荷施加與螺栓 | [`references/boundary_conditions_and_loads.md`](references/boundary_conditions_and_loads.md) | 固定約束、位移自由度、壓力、螺栓預緊三步載荷法 |
 | 載荷步、大變形與求解器控制 | [`references/analysis_setup.md`](references/analysis_setup.md) | Large Deflection、自動副步細分、Newton-Raphson 控制 |
-| 結果評估、雲圖導出與 DPF | [`references/results_and_postprocessing.md`](references/results_and_postprocessing.md) | 應力/變形提取、Graphics.ExportImage、DPF 高速場讀取 |
+| 結果評估、雲圖導出與 DPF | [`references/results_and_postprocessing.md`](references/results_and_postprocessing.md) | 應力/變形提取、`Graphics.ExportImage`、DPF 模型摘要 (`dpf_get_model_summary`) |
 | 收斂曲線診斷、無關性、奇異點、安全因子選取 | [`references/mechanical_judgment.md`](references/mechanical_judgment.md) | 力殘差收斂判讀、GCI 無關性指標、聖維南原理判定、安全因子範圍建議 |
 | 失效準則選用（延性/脆性/複合材料） | [`references/failure_criteria_selection.md`](references/failure_criteria_selection.md) | von Mises/Tresca/Max Principal Stress 決定表、Composite Failure Tool 四準則比較 |
 | 疲勞分析標準流程 | [`references/fatigue_analysis_standards.md`](references/fatigue_analysis_standards.md) | S-N 曲線、Goodman/Soderberg/Gerber 平均應力修正、Miner's Rule 累積損傷 |

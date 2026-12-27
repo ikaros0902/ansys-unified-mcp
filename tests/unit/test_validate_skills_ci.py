@@ -97,7 +97,7 @@ def test_check_yaml_frontmatter_valid(temp_skill_dir: Path):
     fm_content = (
         "---\n"
         f"name: {temp_skill_dir.name}\n"
-        "description: 這是用於測試驗證的技能說明。觸發關鍵字 (繁中/En): 測試, Unit Test。\n"
+        'description: "這是用於測試驗證的技能說明。觸發關鍵字 (繁中/En): 測試, Unit Test。"\n'
         "---\n"
         "# 測試技能\n"
     )
@@ -105,6 +105,24 @@ def test_check_yaml_frontmatter_valid(temp_skill_dir: Path):
 
     violations = check_yaml_frontmatter(temp_skill_dir)
     assert len(violations) == 0
+
+
+def test_check_yaml_frontmatter_unquoted_colon_fails(temp_skill_dir: Path):
+    """驗證未引號冒號導致 yaml.safe_load 失敗時直接報錯，不得正則降級掩蓋"""
+    skill_md = temp_skill_dir / "SKILL.md"
+    fm_content = (
+        "---\n"
+        f"name: {temp_skill_dir.name}\n"
+        "description: 這是用於測試驗證的技能說明。觸發關鍵字 (繁中/En): 測試, Unit Test。\n"
+        "---\n"
+        "# 測試技能\n"
+    )
+    skill_md.write_text(fm_content, encoding="utf-8")
+
+    violations = check_yaml_frontmatter(temp_skill_dir)
+    assert len(violations) == 1
+    assert violations[0].severity == "ERROR"
+    assert "yaml.safe_load" in violations[0].message
 
 
 def test_check_yaml_frontmatter_name_mismatch(temp_skill_dir: Path):
@@ -250,8 +268,27 @@ def test_check_gitignore_rules():
 
 
 def test_full_validation_on_actual_repo():
-    """驗證真實專案目錄全量靜態檢查執行結果"""
+    """驗證真實專案目錄全量靜態檢查執行結果，並動態與 README.md 索引對帳"""
+    import re
+
     repo_root = Path(__file__).resolve().parents[2]
+    skills_root = repo_root / "agents" / "skills"
+    actual_skills = {
+        p.relative_to(skills_root).as_posix()
+        for p in skills_root.rglob("SKILL.md")
+        if not any(part.startswith(".") or part in {".venv", ".runtime"} for part in p.relative_to(skills_root).parts)
+    }
+
+    readme_text = (skills_root / "README.md").read_text(encoding="utf-8")
+    indexed_skills = set(re.findall(r"\(([a-z0-9-]+/[a-z0-9-]+/SKILL\.md)\)", readme_text))
+
+    assert actual_skills, "agents/skills/ 下未掃描到任何 SKILL.md"
+    assert actual_skills == indexed_skills, (
+        f"README.md 索引與實際 SKILL.md 不一致；"
+        f"漏列={sorted(actual_skills - indexed_skills)}, "
+        f"多列/斷鏈={sorted(indexed_skills - actual_skills)}"
+    )
+
     report = run_full_validation(
         repo_root=repo_root,
         fix_toc=False,
@@ -259,9 +296,9 @@ def test_full_validation_on_actual_repo():
     # 所有檢查皆應完全通過
     assert report.is_passed
     assert report.total_errors == 0
-    assert report.tier1_skills_checked == 50
+    assert report.tier1_skills_checked == len(actual_skills)
     assert report.tier2_skills_checked == 0
-    assert report.total_skills_checked == 50
+    assert report.total_skills_checked == len(actual_skills)
 
 
 def test_cli_execution_via_main():

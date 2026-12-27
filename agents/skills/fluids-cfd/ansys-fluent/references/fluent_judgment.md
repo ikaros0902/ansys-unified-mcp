@@ -40,7 +40,7 @@ $$y^+ = \frac{\rho u_\tau y_1}{\mu} = \frac{u_\tau y_1}{\nu}$$
 ## 二、壓力出口逆向回流 (Reversed Flow) 工程處置
 
 在計算過程中，控制台頻繁出現：
-`reversed flow in xxx faces on pressure-outlet`
+`reversed flow in <N> faces on pressure-outlet`
 
 ### 1. 診斷邏輯決策樹
 ```text

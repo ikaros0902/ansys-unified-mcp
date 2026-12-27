@@ -1,37 +1,55 @@
 ---
 name: ansys-q3d-siwave
-description: ANSYS Q3D Extractor & SIwave simulation for PCB/IC packaging. Covers RLCG parasitic extraction, S-parameter touchstone models, impedance & voltage drop.
+description: Configure ANSYS Q3D Extractor and SIwave PCB simulations. Use for RLCG parasitic extraction, ECAD validation, PDN impedance, and DC IR drop. Requires PyAEDT and local AEDT.
 ---
 
-# ANSYS-Q3D-SIWAVE: Electromagnetics / Signal & Power Integrity, Parasitic Extraction
+# ANSYS Q3D Extractor / SIwave：寄生參數與電源完整性模擬
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 Electromagnetics / Signal & Power Integrity, Parasitic Extraction 之深度建模、邊界設置與求解後處理。
+專責處理 PCB 與 IC 封裝之 ECAD 疊層驗證、準靜態 RLCG 寄生矩陣萃取（Q3D）、直流壓降（DC IR Drop）與 PDN 阻抗分析（SIwave）。
 
-## 核心工作流 (Core Workflow)
+## 適用情境
 
-1. 導入 ECAD 幾何（ODB++, IPC-2581, GDSII 或 BRD 檔）
-2. 定義 PCB 疊層材料特性（Dielectric Constant Dk, Loss Tangent Df）
-3. 指派信號線、電源網（Power Net）與接地網（Ground Net）分類
-4. 在 Q3D 中提取導線寄生參數（Partial Inductance & Capacitance Matrix）
-5. 在 SIwave 中執行直流電壓降（DC IR Drop）與電流密度評估
-6. 導出 Touchstone S 參數模型供高速時域模擬（SPICE / IBIS-AMI）使用
+- 匯入 ODB++、IPC-2581、Allegro `.brd` 或 `.aedb` 並核對疊層與 Net 類別
+- 在 Q3D Extractor 萃取焊球、鍵合線、連接器或短微帶線之 RLCG 矩陣
+- 在 SIwave 評估整板電源銅皮 DC IR Drop、電流密度與過孔熱點
 
-## 參考手冊導讀 (Reference Router)
+## 核心工作流
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
+1. 驗證 ECAD 檔案格式、銅厚單位（`oz` 轉 `um`）、介電 `Dk/Df` 與工作溫度銅電導率
+2. 分類 `Power`、`Ground` 與 `Signal` 網路並確認參考地連通性
+3. **Q3D 路徑**：確認結構長度 `< lambda_g / 10`，指派 Source/Sink 並求解 CG、DC RL 與 AC RL
+4. **SIwave 路徑**：指定 VRM 電壓源與 IC Load 電流槽，求解 DC IR Drop 與電流密度
+5. 檢查矩陣對稱/正定性、IR Drop 百分比（`<= 2%–5%`）與過孔電流上限
+6. 視需求匯出 Touchstone / SPICE 等價模型，或串接 Icepak 進行電熱耦合
+
+## MCP 工具對應
+
+| `ansys-unified-mcp` 工具 | 用途 |
 |---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| `aedt_check_connection` | 檢查本機 AEDT 安裝與求解器狀態 |
+| `aedt_extract_rlcg` | 萃取微帶線 RLCG 寄生參數與特性阻抗（支援 `dry_run=True`） |
 
-## 官方文檔與 API 動態查詢強制令
+> 註：SIwave 整板 DC IR Drop 尚無獨立 MCP 封裝工具，請透過 PyEDB / SIwave CLI 執行。
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='pyaedt')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+## 參考文件與腳本路由
 
-## 關鍵禁止事項 (Critical Don'ts)
+| 檔案 | 說明 |
+|---|---|
+| [rlcg_extraction_rules.md](references/rlcg_extraction_rules.md) | 準靜態頻率上限、Source/Sink 設定、趨膚深度與矩陣驗證 |
+| [siwave_pi_ir_drop.md](references/siwave_pi_ir_drop.md) | ECAD 匯入檢核、DC IR Drop、PDN 目標阻抗與電熱耦合 |
+| [ecad_import_validator.py](scripts/ecad_import_validator.py) | 驗證 ECAD 副檔名與 PyAEDT/PyEDB 環境並輸出合法 JSON（支援 `--dry-run`） |
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+## 自動化預檢範例
+
+```bash
+python agents/skills/electromagnetics/ansys-q3d-siwave/scripts/ecad_import_validator.py \
+  --ecad-file board_sample.aedb --dry-run
+```
+
+## API 查詢與禁止事項 (Don'ts)
+
+- 撰寫腳本前先查核 `ansys.aedt.core.Q3d` 與 `Edb` API 簽名。
+- 禁止在結構長度超過 $\lambda_g / 10$ 時仍採用 Q3D 準靜態求解（須改用 HFSS）。
+- 禁止在未指派成對 Source/Sink 的情況下萃取 AC/DC 電感矩陣。
+- 禁止在 SIwave DC IR Drop 中使用室溫銅電導率忽略高溫（如 `85 degC`）壓降惡化。
+- 禁止在未檢查負電感或矩陣非對稱前直接匯出 SPICE/Touchstone 模型。

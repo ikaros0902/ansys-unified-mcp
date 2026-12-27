@@ -9,7 +9,7 @@ import sys
 import os
 from pathlib import Path
 
-# 加入專案原始碼路徑以匯入 MechanicalController
+# Add project source path to import MechanicalController
 _repo_src = str(Path(__file__).resolve().parents[3] / "src")
 if _repo_src not in sys.path:
     sys.path.insert(0, _repo_src)

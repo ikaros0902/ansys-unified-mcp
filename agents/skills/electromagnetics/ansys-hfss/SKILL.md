@@ -1,41 +1,54 @@
 ---
 name: ansys-hfss
-description: ANSYS HFSS high-frequency full-wave EM simulation. Covers S-parameters, microstrip & array antennas, radar cross section (RCS), and radiated emissions.
+description: Configure ANSYS HFSS high-frequency electromagnetic simulations. Use for S-parameters, antennas, waveguides, RCS, and RF ports. Requires PyAEDT and local AEDT.
 ---
 
-# ANSYS-HFSS: Electromagnetics / High-Frequency EM, Antennas, Radar & RF Systems
+# ANSYS HFSS：高頻全波電磁與天線模擬
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 Electromagnetics / High-Frequency EM, Antennas, Radar & RF Systems 之深度建模、邊界設置與求解後處理。
+專責處理高頻全波電磁場、微帶與陣列天線、波導元件、雷達截面積（RCS）及射頻封裝互連分析。
 
-## 核心工作流 (Core Workflow)
+## 適用情境
 
-1. 建立 3D 電磁結構幾何與封裝基板堆疊（3D Layout / Substrate Stackup）
-2. 指派材料介電係數、損耗角正切與導體表面粗糙度（Huray / Hammerstad）
-3. 定義激勵端口（Wave Port, Lumped Port）與輻射吸收邊界（PML / Radiation Boundary）
-4. 設定適應性網格剖分頻率（Adaptive Meshing Solution Frequency & Delta S）
-5. 配置頻率掃描（Interpolating, Fast, Discrete Frequency Sweep）
-6. 求解並提取 S/Y/Z 參數、增益輻射場型（Far-field 3D Radiation Pattern）與 RCS
+- 設計微帶貼片天線、波導轉接頭與高頻濾波器並計算 $S_{11}/S_{21}$
+- 評估遠場輻射場型、增益、副瓣與天線間耦合隔離度
+- 執行高頻封裝/連接器寬頻 S 參數萃取並驗證被動性與因果性
 
-## 參考手冊導讀 (Reference Router)
+## 核心工作流
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
+1. 建立 3D 電磁幾何與基板堆疊（單位明確設為 `mm` 或 `mil`）
+2. 指派介電常數 $\varepsilon_r$、損耗角正切 $\tan\delta$ 與導體表面粗糙度
+3. 設定激勵埠（Wave Port / Lumped Port）與 Integration Line 參考極化方向
+4. 配置輻射邊界（Radiation / PML / FE-BI），確保距輻射體至少 $\lambda_0/4$（Radiation）
+5. 設定求解頻率、`MaxDeltaS`（`0.005–0.02`）與 `MinimumConvergedPasses >= 2`
+6. 執行頻率掃描（Interpolating / Fast / Discrete）並檢核收斂表與遠場指標
+
+## MCP 工具對應
+
+| `ansys-unified-mcp` 工具 | 用途 |
 |---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| `aedt_check_connection` | 檢查本機 AEDT 安裝與求解器狀態 |
+| `aedt_solve_hfss` | 求解微帶貼片天線共振頻率、$S_{11}$ 與頻寬（支援 `dry_run=True`） |
 
-## 官方文檔與 API 動態查詢強制令
+## 參考文件與腳本路由
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='pyaedt')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+| 檔案 | 說明 |
+|---|---|
+| [adaptive_meshing_convergence.md](references/adaptive_meshing_convergence.md) | 求解頻率選擇、$\Delta S$ 收斂準則、$\lambda$ 網格與掃頻比較 |
+| [port_setup_guidelines.md](references/port_setup_guidelines.md) | Wave/Lumped Port 尺寸、Integration Line 與輻射邊界準則 |
+| [official_practical_workflow.md](references/official_practical_workflow.md) | PyAEDT HFSS 波導與頻率掃描官方實作片段 |
+| [hfss_project_setup.py](scripts/hfss_project_setup.py) | 驗證 HFSS 參數、計算 $\lambda_0/4$ 氣域並輸出合法 JSON（支援 `--dry-run`） |
 
-## 關鍵禁止事項 (Critical Don'ts)
+## 自動化預檢範例
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+```bash
+python agents/skills/electromagnetics/ansys-hfss/scripts/hfss_project_setup.py \
+  --project patch_2p4g --freq-ghz 2.4 --delta-s 0.01 --dry-run
+```
 
-## 官方實作流程
+## API 查詢與禁止事項 (Don'ts)
 
-需要實際 API 與操作範例時，讀取 [官方實作流程](references/official_practical_workflow.md)。
+- 撰寫 PyAEDT 腳本前先查核 `ansys.aedt.core.Hfss` API 簽名，勿猜測舊版屬性名稱。
+- 禁止將 Wave Port 置於求解域內部且未加 PEC Back Cap。
+- 禁止在未指定 Integration Line 下比較多埠相位或執行差分對去嵌入。
+- 禁止只執行 1 次 Adaptive Pass 或忽略 `MinimumConvergedPasses` 即採信 S 參數。
+- 禁止跳過頻段最高頻的網格波長檢核（$\text{MaxLength} \le \lambda_g / 10$）。

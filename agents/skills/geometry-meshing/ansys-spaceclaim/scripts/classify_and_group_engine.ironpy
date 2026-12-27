@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 # SpaceClaim generic hole/edge classification and RM pairing group engine (ASCII only).
-# Rewritten from D:\Ikaros\ACT_Test\SC_RM\SC_RM_grp_creation\SC_RM_grp_creation.py
+# Rewritten from a legacy ACT extension (configure paths via environment variables or parameters).
 # All ACT Wizard "step.Properties[...]" bindings are removed; every tunable value is
 # now a function parameter (or an argsDict entry when invoked via the MCP IronPython
 # bridge), so this engine can run standalone outside the original ACT extension.

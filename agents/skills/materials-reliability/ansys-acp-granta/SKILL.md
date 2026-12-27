@@ -1,37 +1,43 @@
 ---
 name: ansys-acp-granta
-description: ANSYS ACP composite layup/draping & Granta MI material intelligence. Covers ply stackup, Tsai-Wu failure, draping fiber distortion, and material BOM mapping.
+description: Model composite layups in ACP and query materials in Granta MI. Use for ply stackups, failure criteria, and compliance checks. Requires ANSYS ACP or PyGranta.
 ---
 
-# ANSYS-ACP-GRANTA: Materials & Composites / ACP Composite Layup & Granta MI Material Intelligence
+# ansys-acp-granta：複材鋪層與 Granta MI 材料治理
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 Materials & Composites / ACP Composite Layup & Granta MI Material Intelligence 之深度建模、邊界設置與求解後處理。
+本技能整合 **ANSYS Composite PrepPost (ACP)** 複材鋪層分析與 **Granta MI** 企業材料資料庫管理。
+無本機授權時，可透過 `ansys-unified-mcp` 的 `granta_*` 工具執行材料查詢、溫度退化與法規合規評估。
 
-## 核心工作流 (Core Workflow)
+## 核心工作流
 
-1. 定義複材鋪層材料（碳纖維、玻璃纖維、環氧樹脂、蜂窩芯材）
-2. 在 ANSYS ACP (Pre) 中定義幾何特徵鋪層方向（Rosettes, Look-up Directions）
-3. 建立鋪層規則與布料覆蓋模擬（Draping Simulation 預測纖維角度剪切變形）
-4. 生成實體複材單元（Solid Elements）或多層殼單元並傳遞至 Mechanical
-5. 求解結構強度並在 ACP (Post) 中計算破壞準則（Tsai-Wu, Puck, Hashin Failure）
-6. 透過 Granta MI 進行材料生命週期評估（LCA）與企業 BOM 材料智慧核準
+1. 透過 Granta MI 查詢核準材料牌號、溫度退化曲線與環保法規（RoHS / REACH）狀態。
+2. 確認單位制一致性（`SI` 或 `N-mm-s`），並建立正交異性單層板（Orthotropic UD / Woven）材料卡。
+3. 在 ACP (Pre) 定義幾何鋪層方向（Rosettes、Oriented Selection Sets）與鋪層堆疊序列。
+4. 執行覆蓋模擬（Draping Simulation），檢查纖維剪切角變形與起皺風險。
+5. 將多層殼或實體複材網格傳遞至 Mechanical 求解，於 ACP (Post) 評估 Tsai-Wu、Puck 或 Hashin 失效準則。
 
-## 參考手冊導讀 (Reference Router)
+## 參考手冊與腳本導讀
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
-|---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| 主題與用途 | 對應檔案 |
+| :--- | :--- |
+| ACP 複合材料失效準則（Tsai-Wu / Hashin / Puck / LaRC04）、鋪層與覆蓋檢核 | [failure_criteria_composites.md](references/failure_criteria_composites.md) |
+| Granta MI 材料治理、PyGranta RecordLists API、溫度退化與 RoHS/REACH 合規 | [granta_material_governance.md](references/granta_material_governance.md) |
+| 鋪層序列生成與對稱性 / 平衡性預檢 CLI（支援 `--dry-run` JSON 輸出） | [ply_stackup_generator.py](scripts/ply_stackup_generator.py) |
 
-## 官方文檔與 API 動態查詢強制令
+## 真實 MCP 工具對應 (`ansys-unified-mcp`)
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='acp')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+| MCP 工具名稱 | 功能說明 |
+| :--- | :--- |
+| `granta_check_connection` | 檢查 Granta MI 服務與資料庫連線狀態 |
+| `granta_search_material` | 依關鍵字與類別（`all`/`metal`/`composite`/`plastic`）檢索材料 |
+| `granta_evaluate_compliance` | 評估材料對 `RoHS`、`REACH`、`Conflict_Minerals` 的合規性 |
+| `granta_get_temperature_curve` | 計算指定溫度下材料物性退化與折減係數 |
+
+> ACP 鋪層建立與失效分析目前無獨立 `acp_*` MCP 工具，請透過 `pyansys-acp`（`ansys.acp.core`）或 Mechanical / Workbench 橋接工具（如 `mechanical_assign_materials_from_bom`）執行。
 
 ## 關鍵禁止事項 (Critical Don'ts)
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+- 嚴禁未確認材料方向座標系（Rosette 與纖維 0° 軸）即建立鋪層堆疊。
+- 嚴禁混用不同單位制（如 MPa 與 Pa、mm 與 m）載入正交異性彈性模數與強度極限。
+- 嚴禁只看最大應力準則判定層合板安全，必須併查層間剝離（ILSS / Delamination）與基體開裂（Puck / Hashin）。
+- 嚴禁將未通過 Granta MI 合規審核或無溫度修正的常溫物性直接用於高溫 / 認證工況。

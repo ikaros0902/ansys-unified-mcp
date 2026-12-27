@@ -1,41 +1,54 @@
 ---
 name: ansys-maxwell
-description: ANSYS Maxwell low-frequency electromagnetic simulation. Covers 2D/3D magnetostatics, transient motors, eddy currents, core loss, and torque ripple.
+description: Configure ANSYS Maxwell low-frequency electromagnetic simulations. Use for motors, actuators, transformers, core loss, and transient torque. Requires PyAEDT and local AEDT.
 ---
 
-# ANSYS-MAXWELL: Electromagnetics / Low-Frequency EM, Motors, Actuators & Transformers
+# ANSYS Maxwell：低頻電磁場與電機瞬態模擬
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 Electromagnetics / Low-Frequency EM, Motors, Actuators & Transformers 之深度建模、邊界設置與求解後處理。
+專責處理 2D/3D 靜磁場、渦流場、靜電場與旋轉電機瞬態電磁模擬，包含鐵損分離、齒槽轉矩與反電動勢評估。
 
-## 核心工作流 (Core Workflow)
+## 適用情境
 
-1. 定義 2D 旋轉對稱或 3D 電磁幾何（Rotor, Stator, Coils, Permanent Magnets）
-2. 指派鐵心 BH 非線性磁化曲線與永磁體去磁特性（Demagnetization Curves）
-3. 設定繞組電流/電壓激勵源（Stranded / Solid Windings, External Circuit）
-4. 定義運動邊界（Band Object, Rotation / Translation Motion Setup）
-5. 配置瞬態時間步長與網格運動求解器
-6. 求解並提取反電動勢（Back-EMF）、轉矩漣波（Torque Ripple）、鐵損與渦流分佈
+- 建立永磁同步馬達（PMSM）、BLDC 或感應電機之週期對稱瞬態模型
+- 計算鐵芯矽鋼片磁滯/渦流/異常鐵損（Bertotti 三項式模型）與磁鋼渦流損耗
+- 評估電磁鐵/致動器吸力、電感矩陣與變壓器漏磁
 
-## 參考手冊導讀 (Reference Router)
+## 核心工作流
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
+1. 利用槽極數 GCD 建立最小週期模型並設定 Master/Slave 邊界與真實疊長 `Model Depth`
+2. 指派鐵心非線性 BH 曲線、疊片係數（Stacking Factor）與磁鋼去磁特性
+3. 建立包覆所有運動件的 `Band` 運動域並於氣隙劃分 `3–4` 層環形網格
+4. 設定 `Stranded` / `Solid` 繞組激勵與轉子初始對齊角（Initial Position）
+5. 計算電氣週期 $T_e = 60 / (p \cdot \text{RPM})$，設定每週期 `50–180` 步並至少模擬 `2` 週期
+6. 由穩態第 2 週期擷取平均轉矩、轉矩漣波、反電動勢 THD 與各部件鐵損
+
+## MCP 工具對應
+
+| `ansys-unified-mcp` 工具 | 用途 |
 |---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| `aedt_check_connection` | 檢查本機 AEDT 安裝與求解器狀態 |
+| `aedt_solve_maxwell` | 求解電磁鐵磁動勢、磁通與吸力（支援 `dry_run=True`） |
 
-## 官方文檔與 API 動態查詢強制令
+## 參考文件與腳本路由
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='pyaedt')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+| 檔案 | 說明 |
+|---|---|
+| [motor_transient_setup.md](references/motor_transient_setup.md) | 週期對稱邊界、Band 運動域、時間步長與轉矩漣波準則 |
+| [iron_loss_calculation.md](references/iron_loss_calculation.md) | Bertotti 鐵損係數、BP 曲線單位核對、磁鋼渦流與銅損分離 |
+| [official_practical_workflow.md](references/official_practical_workflow.md) | PyAEDT Maxwell 2D 靜電場官方實作片段與單位提醒 |
+| [maxwell_setup_generator.py](scripts/maxwell_setup_generator.py) | 計算電氣頻率、瞬態步長與終止時間並輸出合法 JSON（支援 `--dry-run`） |
 
-## 關鍵禁止事項 (Critical Don'ts)
+## 自動化預檢範例
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+```bash
+python agents/skills/electromagnetics/ansys-maxwell/scripts/maxwell_setup_generator.py \
+  --motor-type pmsm --rpm 3000 --pole-pairs 4 --steps-per-cycle 60 --dry-run
+```
 
-## 官方實作流程
+## API 查詢與禁止事項 (Don'ts)
 
-需要實際 API 與操作範例時，讀取 [官方實作流程](references/official_practical_workflow.md)。
+- 撰寫腳本前先查核 `ansys.aedt.core.Maxwell2d` / `Maxwell3d` API 簽名。
+- 禁止忽略 2D `Model Depth`（預設 `1 m` 將導致轉矩與磁通數量級錯誤）。
+- 禁止混用 `W/kg` 與 `W/m^3` 鐵損曲線單位，或漏設疊片係數 `Stacking Factor`。
+- 禁止將啟動第 1 個電氣週期的暫態峰值混入穩態鐵損與轉矩漣波統計。
+- 禁止將靜電場範例設定直接當作磁靜態或瞬態電機驗證依據。

@@ -10,7 +10,7 @@ import os
 import math
 from pathlib import Path
 
-# 加入專案原始碼路徑以匯入 MechanicalController
+# Add project source path to import MechanicalController
 _repo_src = str(Path(__file__).resolve().parents[3] / "src")
 if _repo_src not in sys.path:
     sys.path.insert(0, _repo_src)
@@ -31,14 +31,14 @@ def run_session_06_verification():
     print("SESSION 06: CONSTRAINT, LOAD & SOLVER SETTINGS TEST")
     print("==================================================")
     
-    # 1. 檢驗求解器控制設定 (Explicit Solver Settings)
+    # 1. Verify Explicit Solver Settings
     print("\\n[1/3] Validating Standard Explicit Solver Settings...")
     print(" -> TimeStepSafetyFactor:", getattr(settings, "TimeStepSafetyFactor", None))
     print(" -> NumberOfCPUs:", getattr(settings, "NumberOfCPUs", None))
     print(" -> SolverPrecision:", getattr(settings, "SolverPrecision", None))
     print(" -> HourglassType:", getattr(settings, "HourglassType", None))
     
-    # 2. 檢驗 6 向速度載荷與初始條件物件
+    # 2. Verify 6-axis velocity loads and initial conditions
     print("\\n[2/3] Inspecting Directional Shock Load Objects...")
     active_face = None
     velocity_objects = []
@@ -52,7 +52,7 @@ def run_session_06_verification():
     print(" -> Total Velocity Objects Detected: {}".format(len(velocity_objects)))
     print(" -> Current Active Shock Direction: {}".format(active_face))
     
-    # 3. 輸出檢驗摘要
+    # 3. Print verification summary
     print("\\n[3/3] Session 06 Boundary Condition Verification Summary...")
     print(" -> 35G/11ms Half-Sine Pulse Equations: Verified")
     print(" -> Solver Precision (Double): Verified")
@@ -70,17 +70,17 @@ run_session_06_verification()
 """
 
 def verify_offline_pulse_physics():
-    """離線純 Python 物理數學驗證：驗證 35G / 11ms 半正弦脈衝速度積分數值。"""
+    """Offline Python math check for 35G / 11ms half-sine pulse velocity integral."""
     g = 9806.65 # mm/s^2
     peak_g = 35.0
     duration_s = 0.011
     a0 = peak_g * g
     
-    # 解析解 delta_v = 2 * A0 * T / pi
+    # Analytical solution: delta_v = 2 * A0 * T / pi
     expected_dv = (2.0 * a0 * duration_s) / math.pi
-    assert 2400.0 < expected_dv < 2410.0, f"速度增量不符預期: {expected_dv}"
+    assert 2400.0 < expected_dv < 2410.0, f"Unexpected delta_v: {expected_dv}"
     
-    # 數值梯形積分
+    # Numerical trapezoidal integration
     n_pts = 1000
     dt = duration_s / n_pts
     integral_v = 0.0
@@ -92,8 +92,8 @@ def verify_offline_pulse_physics():
         integral_v += 0.5 * (a1 + a2) * dt
         
     err = abs(integral_v - expected_dv) / expected_dv
-    assert err < 1e-4, f"數值積分誤差過大: {err}"
-    print(f"[OFFLINE PASS] 35G/11ms 衝擊脈衝積分驗證成功 (Δv = {expected_dv:.2f} mm/s, 誤差 < 0.01%)")
+    assert err < 1e-4, f"Numerical integration error too large: {err}"
+    print(f"[OFFLINE PASS] 35G/11ms shock pulse integral verified (delta_v = {expected_dv:.2f} mm/s, err < 0.01%)")
     return True
 
 def main():

@@ -37,7 +37,7 @@ $$I = 0.16 \cdot Re_{D_h}^{-1/8} \quad \left(Re = \frac{\rho U D_h}{\mu}\right)$
 ## 三、壓力出口回流防禦機制 (Backflow Protection)
 
 在求解迭代初期或出口附近存在二次流、分離渦時，壓力出口常出現局部逆向回流警告：
-`reversed flow in xxx faces on pressure-outlet`
+`reversed flow in <N> faces on pressure-outlet`
 
 ### 1. 回流總溫 (Backflow Total Temperature) 致命陷阱
 - **現象**：Fluent 預設回流溫度為 **300 K**。
@@ -69,8 +69,11 @@ $$I = 0.16 \cdot Re_{D_h}^{-1/8} \quad \left(Re = \frac{\rho U D_h}{\mu}\right)$
 ## 五、PyFluent Settings API 邊界配置範例
 
 ```python
+# Note: Use solver.settings.* on PyFluent v242+ (pre-v242: solver.setup.*)
+settings = solver.settings if hasattr(solver, "settings") else solver.setup
+
 # 1. 速度入口 (Velocity Inlet) 配置
-vin = solver.setup.boundary_conditions.velocity_inlet["inlet"]
+vin = settings.boundary_conditions.velocity_inlet["inlet"]
 vin.momentum.velocity.value = 5.0                       # 流速 5 m/s
 vin.thermal.temperature.value = 350.0                    # 入口溫度 350 K
 vin.turbulence.turbulent_specification = "Intensity and Hydraulic Diameter"
@@ -78,14 +81,14 @@ vin.turbulence.turbulence_intensity = 0.04               # 湍流強度 4%
 vin.turbulence.hydraulic_diameter = 0.05                 # 水力直徑 50 mm
 
 # 2. 壓力出口 (Pressure Outlet) 與回流防禦
-pout = solver.setup.boundary_conditions.pressure_outlet["outlet"]
+pout = settings.boundary_conditions.pressure_outlet["outlet"]
 pout.momentum.gauge_pressure.value = 0.0                 # 標稱表壓 0 Pa
 pout.thermal.temperature.value = 345.0                   # 回流保護總溫 (接近預期出口溫度)
 pout.turbulence.turbulence_intensity = 0.05
 pout.turbulence.hydraulic_diameter = 0.05
 
 # 3. 恆定熱通量壁面 (Heat Flux Wall)
-wall = solver.setup.boundary_conditions.wall["heater-wall"]
+wall = settings.boundary_conditions.wall["heater-wall"]
 wall.thermal.thermal_condition = "Heat Flux"
 wall.thermal.heat_flux.value = 1500.0                    # 1500 W/m^2
 ```

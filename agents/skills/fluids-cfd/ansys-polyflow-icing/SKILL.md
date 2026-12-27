@@ -1,37 +1,53 @@
 ---
 name: ansys-polyflow-icing
-description: ANSYS Polyflow polymer processing & FENSAP-ICE aircraft icing simulation. Covers viscoelastic fluids, die swell, droplet impingement, and ice accretion.
+description: Configure ANSYS Polyflow polymer processing and FENSAP-ICE icing simulations. Use for viscoelastic extrusion, die swell, droplet impingement, and ice accretion. Requires local ANSYS CFD tools.
 ---
 
-# ANSYS-POLYFLOW-ICING: CFD / Polymer Extrusion, Blow Molding & In-Flight Icing (FENSAP-ICE)
+# ANSYS Polyflow / FENSAP-ICE：高分子加工與飛行結冰模擬
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 CFD / Polymer Extrusion, Blow Molding & In-Flight Icing (FENSAP-ICE) 之深度建模、邊界設置與求解後處理。
+專責處理兩大專用流體領域：Polyflow 非牛頓/黏彈性高分子擠出與吹塑成型，以及 FENSAP-ICE 飛行器大氣結冰（FENSAP / DROP3D / ICE3D）模擬。
 
-## 核心工作流 (Core Workflow)
+## 適用情境
 
-1. 定義非牛頓黏性與黏彈性流體本構方程（Bird-Carreau, Cross, Phan-Thien-Tanner）
-2. 幾何模頭與自由表面網格自動重劃（Adaptive Remeshing for Free Surfaces）
-3. 模頭擠出脹大（Die Swell）與中空吹塑壁厚預測求解
-4. 在 FENSAP-ICE 中配置大氣結冰條件（LWC, MVD, Static Temperature）
-5. 水滴軌跡與撞擊極限計算（Droplet Impingement Limits）
-6. 表面結冰累積形狀預測（Rime / Glaze Ice Accretion）
+- **Polyflow**：高分子熔體擠出模頭脹大（Die Swell）、吹塑壁厚預測與黏彈性流動分析
+- **FENSAP-ICE**：翼型/進氣道水滴撞擊極限（Collection Efficiency $\beta$）、霧凇/明冰形狀預測
 
-## 參考手冊導讀 (Reference Router)
+## 核心工作流
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
+### Polyflow（高分子加工）
+1. 選擇黏度模型（`Power Law`、`Bird-Carreau`、`Cross`）或黏彈性本構（`PTT`、`Giesekus`）
+2. 高 Weissenberg 數（$Wi > 1$）啟用 `Evolution` 參數演化法並搭配 EVSS / Log-Conformation
+3. 定義自由表面邊界與網格自適應重劃（Optimesh / Method of Spines），檢核脹大比收斂
+
+### FENSAP-ICE（飛行結冰）
+1. 依 FAA Appendix C 條件設定 `LWC`、`MVD`、靜溫與自由流速度，判別霧凇或明冰型態
+2. 於翼型前緣加密網格並控制邊界層首層高度 $y^+ \le 1$
+3. 依序執行 `FENSAP`（流場）→ `DROP3D`（水滴收集率）→ `ICE3D`（冰形累積），必要時採多步 Multi-shot 更新
+
+## MCP 工具對應
+
+- 目前 `ansys-unified-mcp` 尚未提供專用 `polyflow_*` 或 `fensap_*` MCP 工具。
+- 請透過本技能的 [icing_grid_importer.py](scripts/icing_grid_importer.py) 執行輸入預檢，並於本機 ANSYS 工作環境執行求解。
+
+## 參考文件與腳本路由
+
+| 檔案 | 說明 |
 |---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| [viscoelastic_models.md](references/viscoelastic_models.md) | GNF/黏彈性本構方程、Weissenberg 數演化收斂與 Die Swell 自由表面 |
+| [icing_physics_setup.md](references/icing_physics_setup.md) | LWC/MVD/SAT 參數、霧凇/明冰判別與 FENSAP-DROP3D-ICE3D 工作流 |
+| [icing_grid_importer.py](scripts/icing_grid_importer.py) | 驗證 Polyflow 或 FENSAP-ICE 參數、預判冰型並輸出合法 JSON（支援 `--dry-run`） |
 
-## 官方文檔與 API 動態查詢強制令
+## 自動化預檢範例
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='polyflow')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+```bash
+python agents/skills/fluids-cfd/ansys-polyflow-icing/scripts/icing_grid_importer.py \
+  --mesh airfoil.cgns --mode icing --lwc-g-m3 0.6 --mvd-um 20 --static-temp-c -8 --dry-run
+```
 
-## 關鍵禁止事項 (Critical Don'ts)
+## API 查詢與禁止事項 (Don'ts)
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+- 禁止將 Polyflow 高分子黏彈性模型與 FENSAP-ICE 大氣結冰設定混為同一求解物理場。
+- 禁止在高 $Wi$ 數黏彈性流場中省略 `Evolution` 漸進收斂直接硬解。
+- 禁止將 `Oldroyd-B` 視為工業高伸長率熔體擠出的可靠預測模型（優先改用 `PTT`）。
+- 禁止在 FENSAP-ICE 明冰工況下放寬前緣壁面網格至 $y^+ > 1$（對流換熱係數會失真）。
+- 禁止對大厚度結冰省略 Multi-shot 網格更新而只做單次線性外推。

@@ -61,7 +61,7 @@ TOML 設定檔支援多個 profile，也可指定路徑；預設檔案位置會�
 
 來源：`docs/ANSYS_Document/SimAI/sdk/ansys-simai-core/unknown/api_reference/` 下的 GeomAI 頁面（版本標示 unknown）；入口以 [官方 stable API reference](https://simai.docs.pyansys.com/version/stable/api_reference.html) 查閱。
 
-## 待補與可信度界線
+## 可信度界線與未涵蓋範圍
 
 - 官方首頁確認 PySimAI 文件版本為 0.4.8；Synopsys developer portal 的本機來源 URL 無法由目前網頁讀取工具取回，因此該入口文件的現行內容與可存取性未核實。
 - 來源清冊共 85 筆：62 筆 HTML、23 筆 Markdown；62 筆 HTML 均已有清冊指定的 Markdown 轉換文字。catalog 的 `sdk_version` 欄有 42 筆標示 0.4.8、43 筆 unknown；`release` 欄則 85 筆均為 unknown。首頁正文自行標示 release v0.4.8，因此可用它描述首頁及相關有明確版本的指南/API，不能據此將所有 unknown 路徑一律定版。未發現 PDF。清冊中多筆 HTML 與 Markdown 代表同一頁，不應當成不同主題來源重複整理。

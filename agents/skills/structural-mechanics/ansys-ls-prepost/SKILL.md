@@ -1,6 +1,6 @@
 ---
 name: ansys-ls-prepost
-description: "LS-PrePost (lspp) 前後處理腳本手冊：SCL、.cfile 命令檔、Python DataCenter API、d3plot 結果提取與雲圖 (fringe) 繪製。"
+description: "Automate LS-PrePost pre- and post-processing with SCL, cfile, and Python DataCenter API. Use for d3plot extraction and fringe plots."
 ---
 
 # ANSYS LS-PrePost 腳本與前後處理主控手冊

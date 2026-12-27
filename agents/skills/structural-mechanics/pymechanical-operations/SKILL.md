@@ -1,7 +1,6 @@
 ---
 name: pymechanical-operations
-description: "PyMechanical gRPC 連線 (port 10000+)、run_python_script 遠端驅動、SelectionInfo 幾何 Scoping 與自動網格劃分 (Body Sizing/MultiZone)。"
----
+description: "Connect to Mechanical over PyMechanical gRPC and automate meshing. Use for port 10000+ sessions, SelectionInfo scoping, sizing, and MultiZone methods."
 ---
 
 # PyMechanical 遠端操作與網格自動化主控手冊
@@ -31,7 +30,7 @@ flowchart LR
 | 操作主題 | 專精文件 | 狀態 | 核心內容 |
 | :--- | :--- | :--- | :--- |
 | **gRPC 連線降級容錯與超時放寬** | [`references/grpc_connection.md`](references/grpc_connection.md) | 已建立 | PID 連線解析雙軌 Fallback、求解長耗時超時放寬、網格降階排查 |
-| **幾何 Scoping 與網格控制** | `references/scoping_and_mesh.md` | 待建立 | `SelectionInfo`、`GeoData` 提取、Sizing、MultiZone |
+| **幾何 Scoping 與網格控制** | [`references/scoping_and_mesh.md`](references/scoping_and_mesh.md) | 已建立 | `SelectionInfo`、Named Selection、單位系統、Sizing、MultiZone |
 
 > 實作參考可暫先查閱 `scripts/` 下的可執行範例。
 

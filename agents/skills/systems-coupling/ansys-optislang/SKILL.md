@@ -1,6 +1,6 @@
 ---
 name: ansys-optislang
-description: "Build and check optiSLang design studies. Use this skill for sensitivity (TSI), surrogate models (MOP), and optimization."
+description: "Build and verify optiSLang design studies with PyOptiSLang. Use for DoE sampling, TSI sensitivity, MOP surrogates, and Pareto optimization."
 ---
 
 # ANSYS optiSLang 代理模型與最佳化工程主控手冊
@@ -13,16 +13,11 @@ description: "Build and check optiSLang design studies. Use this skill for sensi
 
 ```mermaid
 flowchart TD
-    S1[步驟 1: 參數與響應空間定義
-定義連續/離散變數區間與機率分佈] --> S2[步驟 2: 實驗設計 DoE / LHS 抽樣
-空間填充 DoE；樣本數依維度、非線性、預算及驗證誤差決定]
-    S2 --> S3[步驟 3: 敏感度分析與 TSI 篩選降維
-計算總靈敏度指數 剔除 TSI < 5% 雜訊變數]
-    S3 --> S4[步驟 4: MOP 代理模型自動訓練與評估
-多項式/Kriging/MLS 競賽 檢核 CoP >= 0.8]
-    S4 -->|驗證不足| S6[自適應補充資訊樣本 / 檢討設計區間]
-Pareto 前沿非支配解集搜尋與實體驗證]
-    S4 -->|驗證不足| S6[自適應補充資訊樣本 / 檢討設計區間]
+    S1["步驟 1: 參數與響應空間定義"] --> S2["步驟 2: DoE / LHS 抽樣"]
+    S2 --> S3["步驟 3: 敏感度分析與 TSI 篩選"]
+    S3 --> S4["步驟 4: MOP 代理模型訓練與驗證"]
+    S4 -->|驗證通過| S5["步驟 5: Pareto 尋優與實體驗證"]
+    S4 -->|驗證不足| S6["自適應補樣 / 檢討設計區間"]
     S6 --> S2
 ```
 

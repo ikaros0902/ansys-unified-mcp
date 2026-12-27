@@ -4,7 +4,7 @@ ANSYS Mechanical ACT Scripting Foundation & Automation Runner.
 """
 def execute_mechanical_automation():
     """
-    Mechanical 自動化基礎樣板腳本。
+    Mechanical automation base template script.
     """
     try:
         model = ExtAPI.DataModel.Project.Model
@@ -12,13 +12,13 @@ def execute_mechanical_automation():
         mesh = model.Mesh
         analyses = model.Analyses
         
-        print("Mechanical 模型資訊:")
-        print(" -> 幾何 Body 數量: {}".format(geometry.Children.Count))
-        print(" -> 網格 Nodes 數量: {}".format(mesh.Nodes))
-        print(" -> 分析系統 數量: {}".format(analyses.Count))
+        print("Mechanical Model Info:")
+        print(" -> Geometry Bodies: {}".format(geometry.Children.Count))
+        print(" -> Mesh Nodes: {}".format(mesh.Nodes))
+        print(" -> Analyses: {}".format(analyses.Count))
         return True
     except NameError:
-        print("提示: 請在 ANSYS Mechanical ACT Scripting Console 或透過 PyMechanical run_python_script 執行此腳本。")
+        print("Note: Run this script in ANSYS Mechanical ACT Scripting Console or via PyMechanical run_python_script.")
         return False
 
 if __name__ == "__main__":

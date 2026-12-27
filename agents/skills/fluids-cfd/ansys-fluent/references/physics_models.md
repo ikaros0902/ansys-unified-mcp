@@ -69,13 +69,16 @@ $$\frac{\partial (\rho E)}{\partial t} + \nabla \cdot (\mathbf{u}(\rho E + p)) =
 在共軛熱傳與流體分析中，物性定義直接決定計算精度：
 
 ```python
+# Note: Use solver.settings.* on PyFluent v242+ (pre-v242: solver.setup.*)
+settings = solver.settings if hasattr(solver, "settings") else solver.setup
+
 # 1. 啟用能量方程式與 SST k-omega 湍流模型
-solver.setup.models.energy.enabled = True
-solver.setup.models.viscous.model = "k-omega"
-solver.setup.models.viscous.k_omega_model = "sst"
+settings.models.energy.enabled = True
+settings.models.viscous.model = "k-omega"
+settings.models.viscous.k_omega_model = "sst"
 
 # 2. 定義流體材料 (以空氣為例)
-air = solver.setup.materials.fluid["air"]
+air = settings.materials.fluid["air"]
 air.density.option = "constant"
 air.density.value = 1.225
 air.viscosity.value = 1.7894e-05
@@ -90,8 +93,8 @@ air.thermal_conductivity.option = "polynomial"
 air.thermal_conductivity.polynomial_coefficients = [0.002, 7.5e-05, -1.5e-08]
 
 # 5. 指派區域材料
-solver.setup.cell_zone_conditions.fluid["fluid-domain"].material = "air"
-solver.setup.cell_zone_conditions.solid["solid-domain"].material = "aluminum"
+settings.cell_zone_conditions.fluid["fluid-domain"].material = "air"
+settings.cell_zone_conditions.solid["solid-domain"].material = "aluminum"
 ```
 
 ---

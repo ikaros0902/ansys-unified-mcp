@@ -1,6 +1,6 @@
 ---
 name: ansys-mesh
-description: "ANSYS Mechanical/LS-DYNA 網格工程手冊：幾何特徵定量 Method/Size 決策、極短邊熔斷隔離、Skewness/Orthogonal 品質與 CFL 微調。"
+description: "Control Mechanical and LS-DYNA meshing with quality gates. Use for method sizing, short-edge stops, skewness checks, and CFL tuning."
 ---
 
 # ANSYS Mesh 網格工程與效能調優主控手冊
@@ -27,25 +27,17 @@ Selection   = ExtAPI.SelectionManager       # 選取管理器
 
 ```mermaid
 flowchart TD
-    A[讀取當前 Unsuppressed Bodies
-    不介入抽中面與質點轉換] --> B[幾何拓撲與極短邊預檢
-    L_min < Threshold 掃描]
-    B --> C{是否含有極短邊?}
-    C -->|是: 觸發熔斷| D[暫停 Mesh
-    僅顯示問題幾何 / 自動建立 NS
-    詢問使用者 Defeature 授權]
-    D --> E[對經同意 Body 施加局部 Defeature]
-    C -->|否: 幾何乾淨| F[幾何定量決策引擎
-    Method & Size 依據表判定]
+    A["讀取 Unsuppressed Bodies"] --> B["極短邊預檢 L_min < Threshold"]
+    B --> C{"有極短邊?"}
+    C -->|是| D["暫停 Mesh / 隔離並請求 Defeature 授權"]
+    D --> E["局部 Defeature"]
+    C -->|否| F["定量決策 Method 與 Size"]
     E --> F
-    F --> G[分群隔離逐一劃分 Group Batching
-    Sheet -> Sweep Solid -> MultiZone/Tet]
-    G --> H{分析類型品質驗證}
-    H -->|Mechanical 隱式| I[品質前檢與自鎖防護
-    Orthogonal > 0.7 / Skew < 0.4]
-    H -->|LS-DYNA 顯式| J[CFL 步長調優
-    Group Batching & Option B 隔離]
-    I --> K[生成高品質精簡網格並導出報表]
+    F --> G["Group Batching 分群劃分"]
+    G --> H{"分析類型"}
+    H -->|隱式| I["Skewness 與 Orthogonal 品質檢核"]
+    H -->|顯式| J["CFL 步長調優與動態鎖定"]
+    I --> K["生成網格並輸出報表"]
     J --> K
 ```
 
@@ -82,6 +74,8 @@ flowchart TD
 | **劃分方法與清理** | [`references/mesh_methods_and_geometry_healing.md`](references/mesh_methods_and_geometry_healing.md) | Sweep、MultiZone、Patch Conforming Tet、Pinch Control 與 Defeaturing 容差配置。 |
 | **局部控制與墊圈** | [`references/local_controls_and_washers.md`](references/local_controls_and_washers.md) | Sphere/Body of Influence、Edge Washer 演算法與薄壁厚度方向多層控制。 |
 | **CFL 調優與分群** | [`references/cfl_tuning_and_group_batching.md`](references/cfl_tuning_and_group_batching.md) | CFL 臨界步長推算、Group Batching 分群隔離加速與 Option B 動態達標跳出。 |
+| **進階 GUI 控制操作** | [`references/advanced_controls_gui_operations.md`](references/advanced_controls_gui_operations.md) | 進階網格控制選項與 GUI 操作步驟。 |
+| **Sizing 策略與品質工作流** | [`references/sizing_strategy_and_quality_workflow.md`](references/sizing_strategy_and_quality_workflow.md) | 尺寸策略規劃與品質檢核標準流程。 |
 
 ---
 
@@ -89,8 +83,12 @@ flowchart TD
 
 - [`scripts/chassis_mesh_gatekeeper.py`](scripts/chassis_mesh_gatekeeper.py)：**整機模型幾何預檢、極短邊熔斷視覺隔離、Method/Size 定量推薦與分群劃分主控腳本。**
 - [`scripts/auto_mesh_generator.py`](scripts/auto_mesh_generator.py)：全自動特徵自適應劃分、螺栓孔 Washer 生成與 Hex-Tet 容錯自愈腳本。
+- [`scripts/auto_mesh_by_classification.py`](scripts/auto_mesh_by_classification.py)：依分類標籤自動指派網格劃分策略。
 - [`scripts/cfl_mesh_tuner_fast.py`](scripts/cfl_mesh_tuner_fast.py)：極速 CFL 時間步長優化器（整合分群隔離與動態達標鎖定）。
+- [`scripts/mesh_tuner_batch.py`](scripts/mesh_tuner_batch.py)：批次網格調優輔助腳本。
 - [`scripts/check_mesh_quality.py`](scripts/check_mesh_quality.py)：網格品質全面診斷、分級統計與 CSV 報告輸出工具。
+- [`scripts/goto_mesh_controls.py`](scripts/goto_mesh_controls.py)：快速導航至指定網格控制節點。
+- [`scripts/mesh_interference_check.py`](scripts/mesh_interference_check.py)：網格干涉與穿透檢查腳本。
 
 ---
 

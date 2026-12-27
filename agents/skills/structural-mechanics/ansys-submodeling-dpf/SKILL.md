@@ -1,6 +1,6 @@
 ---
 name: ansys-submodeling-dpf
-description: "Use PyDPF to extract RST/CAS fields and map structural submodel boundaries."
+description: "Extract RST/CAS fields and map submodel cut-boundary displacements with PyDPF. Use for submodeling, MAPDL pools, and Saint-Venant checks in ANSYS 2024R1+."
 ---
 
 # ANSYS DPF 高速結果場提取與子模型自動化主控手冊

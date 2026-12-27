@@ -1,37 +1,53 @@
 ---
 name: ansys-motorcad
-description: ANSYS Motor-CAD motor design suite. Covers electromagnetic (EMag), thermal (Lab), and mechanical stress sizing across drive duty cycles.
+description: Configure ANSYS Motor-CAD electromagnetic and thermal motor studies. Use for PMSM efficiency maps, LPTN thermal sizing, and duty cycles. Requires PyMotorCAD and local Motor-CAD.
 ---
 
-# ANSYS-MOTORCAD: Electromagnetics & Multiphysics / Motor Multiphysics Fast Sizing
+# ANSYS Motor-CAD：電機多物理快速設計與熱路分析
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 Electromagnetics & Multiphysics / Motor Multiphysics Fast Sizing 之深度建模、邊界設置與求解後處理。
+專責處理永磁同步馬達（PMSM）等旋轉電機之電磁效率地圖（EMag / Lab）、集總參數熱路（LPTN）與駕駛循環溫升評估。
 
-## 核心工作流 (Core Workflow)
+## 適用情境
 
-1. 定義電機幾何拓撲（Slot/Pole 槽極匹配、轉子磁鋼排布 V-shape, Interior PM）
-2. 快速解析求解電磁特性（Torque-Speed Efficiency Map, Cogging Torque）
-3. 建立等效熱路阻抗網路（Lumped Parameter Thermal Network, LPTN）
-4. 計算水冷套、油冷或自然風冷散熱通道對繞組溫升之影響
-5. 評估轉子高速離心力應力與護套厚度（Mechanical Stress & Rotor Containment）
-6. 導出至 Maxwell / Fluent / optiSLang 進行深度多物理高精度驗證
+- 快速產生牽引電機轉矩-轉速（Torque-Speed）效率地圖與弱磁包絡線
+- 建立水冷套、油冷噴淋或自然風冷之 LPTN 等效熱路模型並評估熱點溫升
+- 篩選槽極拓撲、絕緣等級與冷卻流量，再匯出關鍵工況至 Maxwell 複核
 
-## 參考手冊導讀 (Reference Router)
+## 核心工作流
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
+1. 設定電機拓撲參數、直流母線電壓、最大相電流與最高轉速
+2. 定義繞組與磁鋼參考溫度，啟動 Lab 效率地圖計算（MTPA + 弱磁控制）
+3. 核對高效率區間面積比例及機械摩擦/風阻損耗假設
+4. 設定槽絕緣、浸漆良率、定子-機殼間隙熱阻與冷卻道進口溫度/流量
+5. 執行 EMag–Thermal 雙向耦合迭代，直至繞組最高溫度變化 `< 1.0 degC`
+6. 針對基速、最高效率與最高轉速點匯出至 Maxwell 交叉驗證（容差 `<= 5%`）
+
+## MCP 工具對應
+
+| `ansys-unified-mcp` 工具 | 用途 |
 |---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| `motorcad_check_connection` | 檢查本機 Motor-CAD 安裝與可用性 |
+| `motorcad_solve_efficiency_point` | 計算單一工況反電動勢、銅損與電磁效率（支援 `dry_run=True`） |
 
-## 官方文檔與 API 動態查詢強制令
+## 參考文件與腳本路由
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='motorcad')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+| 檔案 | 說明 |
+|---|---|
+| [efficiency_map_generation.md](references/efficiency_map_generation.md) | 效率地圖輸入參數、MTPA/弱磁電壓圓檢核與 PyMotorCAD Lab 流程 |
+| [lptn_thermal_modeling.md](references/lptn_thermal_modeling.md) | LPTN 關鍵熱阻介面、絕緣/磁鋼溫升門檻與雙向電磁-熱耦合 |
+| [motorcad_duty_cycle_eval.py](scripts/motorcad_duty_cycle_eval.py) | 計算額定轉矩、弱磁比與最高電氣頻率並輸出合法 JSON（支援 `--dry-run`） |
 
-## 關鍵禁止事項 (Critical Don'ts)
+## 自動化預檢範例
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
+```bash
+python agents/skills/electromagnetics/ansys-motorcad/scripts/motorcad_duty_cycle_eval.py \
+  --rated-power-kw 150 --base-rpm 4500 --max-rpm 16000 --dry-run
+```
+
+## API 查詢與禁止事項 (Don'ts)
+
+- 撰寫腳本前先查核 `ansys.motorcad.core.MotorCAD` 變數名稱與單位。
+- 禁止忽略定子-機殼接觸間隙與槽內浸漆良率，直接以理想接觸低估繞組熱點。
+- 禁止在高速（> 10,000 rpm）效率地圖中省略風阻與軸承摩擦損耗。
+- 禁止未檢查磁鋼最高工作溫度與弱磁反向場即宣稱無不可逆去磁風險。
+- 禁止直接將 LPTN 結果替代 3D CFD 局部油冷噴淋對流係數標定。

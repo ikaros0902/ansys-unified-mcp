@@ -1,39 +1,38 @@
 # -*- coding: utf-8 -*-
 """
-ANSYS Mechanical 邊界條件通用施加腳本 (apply_boundary_conditions.py)
+ANSYS Mechanical universal boundary condition script (apply_boundary_conditions.py).
 
-依 bc_mode 參數在 static / thermal / shock 三種模式間切換施加邏輯：
-- static  : 結構穩態邊界（Fixed/Displacement/Force/Pressure），交叉引用 ansys-mechanical 既有定義。
-- thermal : 熱邊界（Convection/Radiation/HeatFlux/Temperature），本技能新增內容。
-- shock   : LS-DYNA 衝擊脈衝邊界（InitialVelocity/Velocity 半正弦速度歷程）。
+Switches logic by bc_mode across static / thermal / shock:
+- static  : Static structural BCs (Fixed/Displacement/Force/Pressure).
+- thermal : Thermal BCs (Convection/Radiation/HeatFlux/Temperature).
+- shock   : LS-DYNA shock pulse BCs (InitialVelocity from half-sine delta-v).
 
-本腳本設計為「IronPython ACT 環境」執行範本，執行時應在 Mechanical ACT 腳本視窗內，
-全域物件 ExtAPI / Model / Quantity / LoadDefineBy 由 ACT 環境自動注入，此處僅示範呼叫序列。
-註：ACT/IronPython 內嵌程式碼區塊註解需全英文 ASCII，但本檔屬於一般 Python 參考腳本層級，
-故沿用繁體中文註解；若直接貼入 ACT Script Editor，請將下方 # 註解改寫為英文 ASCII。
+Designed as an IronPython ACT execution template. At runtime in the Mechanical
+ACT scripting console, ExtAPI / Model / Quantity / LoadDefineBy are injected.
+All comments and docstrings are pure ASCII English for IronPython 2.7 safety.
 """
 
 import math
 
 
-# 衝擊 G 轉換換算常數：1G = 9806.65 mm/s^2（標準重力加速度）
+# Shock G conversion constant: 1G = 9806.65 mm/s^2 (standard gravity)
 G_TO_MM_S2 = 9806.65
 
 
 def compute_half_sine_delta_v(shock_g, pulse_duration_s):
     """
-    計算半正弦波衝擊脈衝的總速度變化量 (Delta-V)。
+    Compute total velocity change (Delta-V) for a half-sine shock pulse.
 
-    公式推導見 references/shock_pulse_boundary_conditions.md 第 1 節：
+    Formula (see references/shock_pulse_boundary_conditions.md Section 1):
         a(t) = A0 * sin(pi * t / T)
         delta_v = 2 * A0 * T / pi
 
-    參數：
-        shock_g: 衝擊峰值加速度 (單位: G)
-        pulse_duration_s: 脈衝持續時間 (單位: 秒)
+    Args:
+        shock_g: Peak shock acceleration (unit: G).
+        pulse_duration_s: Pulse duration (unit: s).
 
-    回傳：
-        delta_v_mm_s: 總速度變化量 (單位: mm/s)
+    Returns:
+        delta_v_mm_s: Total velocity change (unit: mm/s).
     """
     a0_mm_s2 = shock_g * G_TO_MM_S2
     delta_v_mm_s = (2.0 * a0_mm_s2 * pulse_duration_s) / math.pi
@@ -42,14 +41,14 @@ def compute_half_sine_delta_v(shock_g, pulse_duration_s):
 
 def apply_static_boundary(analysis, bc_config):
     """
-    靜態結構穩態邊界施加（Fixed/Displacement/Force/Pressure）。
+    Apply static structural boundary conditions (Fixed/Force/Pressure).
 
-    完整 API 範例已在 ansys-mechanical/references/boundary_conditions_and_loads.md 定義，
-    本函式僅做參數路由轉發範例，不重複實作細節。
+    Full API examples are in ansys-mechanical/references/boundary_conditions_and_loads.md.
+    This function demonstrates parameter routing only.
 
-    參數：
-        analysis: Mechanical 分析系統物件 (Model.Analyses[i])
-        bc_config: dict，須含 "bc_type" (fixed/displacement/force/pressure) 與 "location_ns"
+    Args:
+        analysis: Mechanical analysis object (Model.Analyses[i]).
+        bc_config: dict containing "bc_type" and "location_ns".
     """
     bc_type = bc_config.get("bc_type")
     location_ns = bc_config.get("location_ns")
@@ -76,18 +75,18 @@ def apply_static_boundary(analysis, bc_config):
         pressure.Magnitude.Output.SetDiscreteValue(0, _quantity(bc_config.get("magnitude", "0 [MPa]")))
         return pressure
 
-    raise ValueError("未支援的 static bc_type: {0}，請改用 ansys-mechanical 既有手冊".format(bc_type))
+    raise ValueError("Unsupported static bc_type: {0}. Refer to ansys-mechanical docs.".format(bc_type))
 
 
 def apply_thermal_boundary(analysis, bc_config):
     """
-    熱邊界施加（Convection/Radiation/HeatFlux/Temperature）。
+    Apply thermal boundary conditions (Convection/Radiation/HeatFlux/Temperature).
 
-    詳細 API 範例見 references/thermal_boundary_conditions.md。
+    See references/thermal_boundary_conditions.md for detailed API examples.
 
-    參數：
-        analysis: Mechanical 熱分析系統物件
-        bc_config: dict，須含 "bc_type" (convection/radiation/heat_flux/temperature) 與 "location_ns"
+    Args:
+        analysis: Mechanical thermal analysis object.
+        bc_config: dict containing "bc_type" and "location_ns".
     """
     bc_type = bc_config.get("bc_type")
     location_ns = bc_config.get("location_ns")
@@ -134,29 +133,29 @@ def apply_thermal_boundary(analysis, bc_config):
         )
         return temp
 
-    raise ValueError("未支援的 thermal bc_type: {0}".format(bc_type))
+    raise ValueError("Unsupported thermal bc_type: {0}".format(bc_type))
 
 
 def apply_shock_boundary(analysis, bc_config):
     """
-    LS-DYNA 衝擊脈衝邊界施加（InitialVelocity，半正弦波換算速度）。
+    Apply LS-DYNA shock pulse boundary condition (InitialVelocity from half-sine pulse).
 
-    詳細公式推導與速度歷程範例見 references/shock_pulse_boundary_conditions.md。
-    求解器 Analysis Settings（Hourglass/TSSFAC/雙精度）請另外呼叫
-    shock-analysis-workflow 06-constraint-load 模組設定，本函式僅負責邊界本身。
+    See references/shock_pulse_boundary_conditions.md for derivation and examples.
+    Configure Analysis Settings (Hourglass/TSSFAC/double precision) separately
+    via shock-analysis-workflow 06-constraint-load.
 
-    參數：
-        analysis: LS-DYNA Explicit Dynamics 分析系統物件
-        bc_config: dict，須含 "shock_g"、"pulse_duration"、"shock_axis"（如 "-Y"）、"location_ns"
+    Args:
+        analysis: LS-DYNA Explicit Dynamics analysis object.
+        bc_config: dict with "shock_g", "pulse_duration", "shock_axis", and "location_ns".
     """
     shock_g = bc_config.get("shock_g")
     pulse_duration = bc_config.get("pulse_duration")
-    shock_axis = bc_config.get("shock_axis", "-Y")  # 格式: 符號 + 軸向
+    shock_axis = bc_config.get("shock_axis", "-Y")  # Format: sign + axis
     location_ns = bc_config.get("location_ns")
 
     delta_v_mm_s = compute_half_sine_delta_v(shock_g, pulse_duration)
 
-    sign = shock_axis[0]  # "+" 或 "-"
+    sign = shock_axis[0]  # "+" or "-"
     axis = shock_axis[1].upper()  # "X" / "Y" / "Z"
     signed_delta_v = delta_v_mm_s if sign == "+" else -delta_v_mm_s
 
@@ -172,15 +171,15 @@ def apply_shock_boundary(analysis, bc_config):
 
 def apply_boundary_conditions(analysis, bc_mode, bc_config):
     """
-    統一入口：依 bc_mode 路由至對應施加函式。
+    Unified entry point: route to the handler matching bc_mode.
 
-    參數：
-        analysis: Mechanical 分析系統物件
-        bc_mode: "static" / "thermal" / "shock"
-        bc_config: dict，詳見各子函式說明
+    Args:
+        analysis: Mechanical analysis object.
+        bc_mode: "static" / "thermal" / "shock".
+        bc_config: dict, see individual handler docstrings.
 
-    回傳：
-        新建立的邊界條件物件
+    Returns:
+        The newly created boundary condition object.
     """
     if bc_mode == "static":
         return apply_static_boundary(analysis, bc_config)
@@ -188,30 +187,30 @@ def apply_boundary_conditions(analysis, bc_mode, bc_config):
         return apply_thermal_boundary(analysis, bc_config)
     if bc_mode == "shock":
         return apply_shock_boundary(analysis, bc_config)
-    raise ValueError("未知的 bc_mode: {0}，須為 static/thermal/shock".format(bc_mode))
+    raise ValueError("Unknown bc_mode: {0}. Must be static/thermal/shock.".format(bc_mode))
 
 
 # --------------------------------------------------------------------------
-# ACT 環境輔助函式（實際執行時由 ExtAPI/Quantity 等全域物件提供，此處為介面示意）
+# ACT environment helpers (injected by ExtAPI/Quantity at runtime)
 # --------------------------------------------------------------------------
 
 def _get_named_selection(name):
-    """透過 ExtAPI 取得 Named Selection 物件，實際執行時由 ACT 環境注入 ExtAPI。"""
+    """Get a Named Selection object via ExtAPI (injected at runtime)."""
     return ExtAPI.DataModel.GetObjectsByName(name)[0]  # noqa: F821
 
 
 def _quantity(value_str):
-    """包裝 Quantity 建構，實際執行時由 ACT 環境注入 Quantity。"""
+    """Wrap Quantity construction (injected at runtime)."""
     return Quantity(value_str)  # noqa: F821
 
 
 def _load_define_by_components():
-    """回傳 LoadDefineBy.Components 列舉值，實際執行時由 ACT 環境注入。"""
+    """Return LoadDefineBy.Components enum (injected at runtime)."""
     return LoadDefineBy.Components  # noqa: F821
 
 
 def _set_force_components(force_obj, components):
-    """依字典設定 Force 三軸分量。"""
+    """Set 3-axis Force components from dict."""
     if "X" in components:
         force_obj.XComponent.Output.SetDiscreteValue(0, _quantity("{0} [N]".format(components["X"])))
     if "Y" in components:
@@ -221,7 +220,7 @@ def _set_force_components(force_obj, components):
 
 
 def _set_velocity_component(vel_obj, axis, value_mm_s):
-    """依軸向字串設定 InitialVelocity 單一分量，其餘分量維持預設 0。"""
+    """Set a single InitialVelocity axis component; leave others at default 0."""
     quantity_str = "{0} [mm sec^-1]".format(value_mm_s)
     if axis == "X":
         vel_obj.XComponent = _quantity(quantity_str)
@@ -230,4 +229,4 @@ def _set_velocity_component(vel_obj, axis, value_mm_s):
     elif axis == "Z":
         vel_obj.ZComponent = _quantity(quantity_str)
     else:
-        raise ValueError("未知軸向: {0}".format(axis))
+        raise ValueError("Unknown axis: {0}".format(axis))

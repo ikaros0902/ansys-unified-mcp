@@ -4,8 +4,8 @@
 ANSYS Mechanical Automation Script for PCB Warpage Analysis
 - Sets MultiZone mesh method with 15mm global element size.
 - Imports APDL ROM material macro into Static Structural.
-- Sets Environment / Reference Temperature to 30 °C.
-- Applies Thermal Condition load (220 °C) to all PCB bodies.
+- Sets Environment / Reference Temperature to 30 degC.
+- Applies Thermal Condition load (220 degC) to all PCB bodies.
 - Applies Statically Determinate 3-Point Displacement Support (3-2-1 Principle) on Layer 79 bottom vertices (Z=0).
 - Automatically checks / creates 78 Bonded Contacts across adjacent layers as fallback if topology sharing is incomplete.
 - Configures Z-displacement (Directional Deformation Z-axis) on L79 bottom face, all layers, and Total Deformation.

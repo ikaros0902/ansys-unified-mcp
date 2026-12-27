@@ -1,41 +1,53 @@
 ---
 name: ansys-cfx
-description: ANSYS CFX turbomachinery and rotating machinery solver workflow. Covers setup, CCL scripting, blade gen, multi-stage interfaces, and solver monitoring.
+description: Configure ANSYS CFX turbomachinery and rotating flow simulations. Use for CCL scripting, rotor-stator interfaces, blade meshing, and solver runs. Requires PyCFX or local CFX.
 ---
 
-# ANSYS-CFX: CFD / Turbomachinery & Rotating Machinery
+# ANSYS CFX：渦輪機械與旋轉流場 CFD 模擬
 
-本技能為 ANSYS 模組技能 專業求解器模組，專責處理 CFD / Turbomachinery & Rotating Machinery 之深度建模、邊界設置與求解後處理。
+專責處理壓縮機、渦輪、離心泵與風扇等旋轉機械流場，涵蓋 CCL 腳本自動化、動靜交界面配置、$y^+$ 網格準則與 `cfx5solve` 批次求解。
 
-## 核心工作流 (Core Workflow)
+## 適用情境
 
-1. 定義渦輪幾何與旋轉座標系（Turbomachinery Domains & Frames）
-2. 配置流體物理屬性與湍流模型（SST / k-epsilon / Transition SST）
-3. 設定旋轉-靜止交界面（Stage, Frozen Rotor, Transient Rotor-Stator）
-4. 透過 CCL (CFX Command Language) 腳本載入網格與邊界條件
-5. 提交 CFX-Solver 求解並即時監控殘差收斂度（RMS Residuals < 1e-4）
-6. 後處理 CFD-Post 抽取總壓損失、等熵效率與葉片表面壓力分佈
+- 設定多級壓縮機/渦輪之旋轉座標系與 `Stage` / `Frozen Rotor` / `Transient Rotor-Stator` 交界面
+- 透過 CCL（CFX Command Language）與 CEL 表達式批次覆蓋邊界條件
+- 搭配 PyTurboGrid 建立結構化葉道六面體網格並以 `cfx5solve` 監控收斂
 
-## 參考手冊導讀 (Reference Router)
+## 核心工作流
 
-| 關鍵需求 / 主題 | 推薦深入研讀之參考文件 |
+1. 定義流體域、參考壓力、材料性質與旋轉參考座標系（角速度含單位）
+2. 選擇湍流模型（`SST` 首選；低雷諾數轉捩用 `Transition SST`）與對應 $y^+$ 網格
+3. 設定動靜交界面並以 CCL 明確標註所有物理量的方括號 SI 單位
+4. 初場可用 `Upwind` 穩定啟動，正式效能計算切換至 `High Resolution`
+5. 透過 `cfx5solve` 提交求解（壓縮機/高長寬比網格啟用 `-double`）
+6. 同時核對 RMS 殘差、全域收支不平衡率（Imbalance `< 1%`）與關鍵監測量穩定度
+
+## MCP 工具對應
+
+- 目前 `ansys-unified-mcp` 尚未提供專用 `cfx_*` MCP 工具。
+- 請透過本技能的 [cfx_solver_runner.py](scripts/cfx_solver_runner.py)、PyCFX API 或本機 `cfx5solve` 執行。
+
+## 參考文件與腳本路由
+
+| 檔案 | 說明 |
 |---|---|
-| 核心物理設定與邊界條件 | [`references/`](references/) |
-| 自動化腳本模板與 CLI 調用 | [`scripts/`](scripts/) |
+| [ccl_scripting_guide.md](references/ccl_scripting_guide.md) | CCL 階層語法、方括號單位規範、CEL 表達式與批次覆蓋指令 |
+| [turbomachinery_best_practices.md](references/turbomachinery_best_practices.md) | 動靜交界面比較、$y^+$ 網格、Physical Timescale 與多重收斂準則 |
+| [official_examples.md](references/official_examples.md) | PyCFX 靜態混合器與 PyTurboGrid 多葉排官方範例與驗收條件 |
+| [official_practical_workflow.md](references/official_practical_workflow.md) | PyCFX `PreProcessing` / `Solver` / `PostProcessing` 實作片段 |
+| [cfx_solver_runner.py](scripts/cfx_solver_runner.py) | 組裝與驗證 `cfx5solve` 指令、偵測環境並輸出合法 JSON（支援 `--dry-run`） |
 
-## 官方文檔與 API 動態查詢強制令
+## 自動化預檢範例
 
-在生成或修改任何程式碼之前，**必須**優先透過 MCP 查詢底層確切 API 簽名與參數：
-- 使用 `search_ansys_docs(query='...')` 檢索官方手冊規範
-- 使用 `api_search(query='...', product='cfx')` 驗證 PyAnsys / IronPython 符號完整路徑
-- 嚴禁憑空猜測非公開屬性或廢棄語法
+```bash
+python agents/skills/fluids-cfd/ansys-cfx/scripts/cfx_solver_runner.py \
+  --def-file pump.def --double-precision --partitions 4 --dry-run
+```
 
-## 關鍵禁止事項 (Critical Don'ts)
+## API 查詢與禁止事項 (Don'ts)
 
-- 嚴禁在未驗證單位制（SI, CGS, N-mm-s）的前提下載入材料或邊界數值。
-- 嚴禁硬編碼本地絕對路徑或使用未受管理的外部進程呼叫。
-- 嚴禁跳過求解收斂性檢查而直接採信未收斂之數值結果。
-
-## 官方實作流程
-
-需要實際 API 與操作範例時，讀取 [官方實作流程](references/official_practical_workflow.md)。
+- 撰寫腳本前先查核 `ansys.cfx.core` API 與 CCL 關鍵字拼法。
+- 禁止在 CCL 中省略物理量方括號單位（如 `[m s^-1]`, `[Pa]`, `[K]`）。
+- 禁止僅憑 RMS 殘差 `< 1e-4` 即判定收斂，必須同時檢查 Imbalance `< 1%` 與監測量平坦度。
+- 禁止將初場用 `Upwind` 結果直接當作最終渦輪效率或總壓損失數據。
+- 禁止以 `Frozen Rotor` 結果直接替代多級 `Stage` 周向平均或 `Transient` 脈動分析。

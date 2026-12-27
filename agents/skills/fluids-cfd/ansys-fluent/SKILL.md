@@ -1,6 +1,6 @@
 ---
 name: ansys-fluent
-description: "Use PyFluent to configure, mesh, solve, and check Fluent CFD and CHT models."
+description: "Configure, mesh, solve, and verify Fluent CFD and CHT models with PyFluent. Use for WGW meshing, solver settings, and y-plus control."
 ---
 
 # ANSYS Fluent 流體力學與熱傳分析主控手冊
@@ -23,10 +23,11 @@ workflow.InitializeWorkflow(WorkflowType="Watertight Geometry")
 
 # 2. 求解器會話 (Solver Mode) - 可自網格切換或獨立啟動
 solver = meshing.switch_to_solver()
-setup = solver.setup
-models = setup.models
-boundary = setup.boundary_conditions
-cell_zone = setup.cell_zone_conditions
+# v242+ 建議使用 solver.settings.* (舊版 pre-v242 使用 solver.setup.*)
+settings = solver.settings if hasattr(solver, "settings") else solver.setup
+models = settings.models
+boundary = settings.boundary_conditions
+cell_zone = settings.cell_zone_conditions
 solution = solver.solution
 methods = solution.methods
 controls = solution.controls
@@ -59,7 +60,7 @@ results = solver.results
 7. **後處理導出**：截圖導出對稱面速度/溫度雲圖，儲存 `.cas.h5` 與 `.dat.h5`。
 
 ### 3. 瞬態流場與渦脫落分析 SOP (Transient Aerodynamics)
-1. **時間設定**：求解器設為瞬態（`setup.general.time = "transient"`）。
+1. **時間設定**：求解器設為瞬態（`settings.general.time = "transient"`，pre-v242 為 `setup.general.time`）。
 2. **時間步長估算**：依據網格特徵尺度與流速計算 Courant 數，確保 $\text{CFL} \le 1.0$（$\Delta t \approx \frac{\Delta x}{U_{max}}$）。
 3. **湍流模型**：採用 SST $k-\omega$ 或變形版 SAS / LES 模型捕捉分離渦。
 4. **自動副步迭代**：每時間步迭代 15~20 次，監控升力係數 $C_l$ 與阻力係數 $C_d$ 之週期性波動。
@@ -90,6 +91,17 @@ results = solver.results
 >    殘差下降僅代表數值代數方程組求解誤差降低，並不保證物理守恆。**必須強制檢驗質量流率不平衡度（Mass Imbalance $< 0.1\%$）**，且關鍵監控量（如出口溫度）連續 50 步波動小於 0.1%。
 > 4. **嚴禁忽視壓力出口持續性逆向回流（Reversed flow）警告**：
 >    若迭代中持續數百步回流，代表出口截斷了真實流場渦流。未延伸管長強行求解會引入虛假邊界條件，導致能量方程嚴重失真。
+
+## MCP 工具對應表 (`fluent_*`)
+
+| 階段 | MCP 工具名稱 | 用途 |
+| :--- | :--- | :--- |
+| 會話控制 | `fluent_launch` / `fluent_status` / `fluent_exit` | 啟動、檢查與關閉 Fluent 會話 |
+| 讀寫檔案 | `fluent_read_mesh` / `fluent_read_case` / `fluent_save` | 讀入網格或算例、儲存 `.cas.h5`/`.dat.h5` |
+| 模型設定 | `fluent_set_solver` / `fluent_set_material` / `fluent_set_boundary` | 設定求解器、材料與邊界條件 |
+| 求解控制 | `fluent_initialize` / `fluent_iterate` / `fluent_get_residuals` | 初始化、迭代求解與查詢殘差 |
+| 進階操作 | `fluent_tui` / `fluent_get_script` / `fluent_screenshot` | 執行 TUI 指令、取回腳本與匯出雲圖 |
+| UDF / 映射 | `fluent_list_udfs` / `fluent_load_udf` / `fluent_hook_udf` / `fluent_get_mapping_report` / `fluent_reset_mapper` | UDF 掛載與熱映射管理 |
 
 ## 官方範例路由
 

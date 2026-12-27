@@ -8,7 +8,7 @@ import sys
 import os
 from pathlib import Path
 
-# 加入專案原始碼路徑以匯入 MechanicalController
+# Add project source path to import MechanicalController
 _repo_src = str(Path(__file__).resolve().parents[3] / "src")
 if _repo_src not in sys.path:
     sys.path.insert(0, _repo_src)
@@ -55,13 +55,13 @@ def parse_and_audit_glstat(block_text):
         elif "energy ratio" in line:
             data["ratio"] = float(line.split()[-1])
             
-    # 能量守恆門禁
+    # Energy conservation gate
     if "ratio" in data:
         r = data["ratio"]
         if r < 0.90 or r > 1.10:
             raise ValueError(f"Energy ratio violation: {r:.4f} outside [0.90, 1.10]")
             
-    # 沙漏能佔比門禁
+    # Hourglass energy ratio gate
     if "hourglass" in data and "internal" in data and data["internal"] > 0:
         hg_ratio = data["hourglass"] / data["internal"]
         if hg_ratio > 0.10:
@@ -74,14 +74,14 @@ def verify_offline_energy_gatekeeper():
     print("SESSION 07: ENERGY BALANCE & GATEKEEPER TEST")
     print("==================================================")
     
-    # 1. 測試正常收斂數據
+    # 1. Test normal converged data
     res_normal = parse_and_audit_glstat(SAMPLE_NORMAL_GLSTAT)
     assert 0.90 <= res_normal["ratio"] <= 1.10, "Normal ratio check failed"
     hg_pct = res_normal["hourglass"] / res_normal["internal"]
     assert hg_pct <= 0.10, "Normal hourglass check failed"
     print(f"[1/3] Normal Convergence Block: PASS (Ratio={res_normal['ratio']:.3f}, HG={hg_pct*100:.1f}%)")
     
-    # 2. 測試能量爆炸阻斷
+    # 2. Test energy blow-up rejection
     caught_explosion = False
     try:
         parse_and_audit_glstat(SAMPLE_EXPLOSION_GLSTAT)
@@ -90,7 +90,7 @@ def verify_offline_energy_gatekeeper():
         print(f"[2/3] Energy Explosion Gate: PASS (Successfully caught: {e})")
     assert caught_explosion, "Energy explosion gate failed to block!"
     
-    # 3. 測試沙漏能超標阻斷
+    # 3. Test excessive hourglass energy rejection
     caught_hg = False
     try:
         parse_and_audit_glstat(SAMPLE_HG_EXCESS_GLSTAT)

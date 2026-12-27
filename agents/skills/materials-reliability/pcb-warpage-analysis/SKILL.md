@@ -1,6 +1,6 @@
 ---
 name: pcb-warpage-analysis
-description: "PCB 多層疊構熱翹曲自動化：無 ODB++ ROM (Track 1) 與 ODB++ Trace Mapping/Leveling (Track 2)，含 3-2-1 支承與 Uz/T_REF 檢核。"
+description: "Automate PCB thermal warpage with ROM (Track 1) or ODB++ mapping (Track 2). Use for 3-2-1 support and Uz leveling in Mechanical."
 ---
 
 # PCB Multi-Layer Thermal Warpage Analysis Skill

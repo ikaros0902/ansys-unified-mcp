@@ -1,39 +1,39 @@
 # -*- coding: utf-8 -*-
 """
-ANSYS Mechanical ACT 標準化設定與求解腳本範例
-適用於 Mechanical run_mechanical_script / execute_mechanical_script_live。
+ANSYS Mechanical ACT standard setup and solve script example.
+Applicable to Mechanical run_mechanical_script / execute_mechanical_script_live.
 """
 
 def setup_and_solve_structural_analysis(ext_api):
     """
-    建立固定支撐 (Fixed Support)、施加壓力 (Pressure)、劃分網格與求解結果
+    Create Fixed Support, apply Pressure, mesh, and solve results.
     """
     model = ext_api.DataModel.Project.Model
     analysis = model.Analyses[0]
     solution = analysis.Solution
     
-    # 1. 取得 Active Unit System
+    # 1. Get Active Unit System
     # ext_api.Application.ActiveUnitSystem = MechanicalUnitSystem.StandardMKS
     
-    # 2. 建立 Fixed Support
+    # 2. Create Fixed Support
     # fixed_support = analysis.AddFixedSupport()
     # fixed_support.Name = "Auto_Fixed_Support"
     # fixed_support.Location = selection_info
     
-    # 3. 建立 Pressure Load
+    # 3. Create Pressure Load
     # pressure = analysis.AddPressure()
     # pressure.Name = "Auto_Pressure"
     # pressure.Magnitude.Output.SetDiscreteValue(0, Quantity("1.0 [MPa]"))
     
-    # 4. 加入 Total Deformation 結果
+    # 4. Add Total Deformation result
     # deformation = solution.AddTotalDeformation()
     # deformation.Name = "Total Deformation Result"
     
-    # 5. 求解
+    # 5. Solve
     # solution.Solve()
     
-    print("Mechanical ACT 結構分析自動化流程完成。")
+    print("Mechanical ACT structural analysis automation completed.")
     return True
 
 if __name__ == "__main__":
-    print("Mechanical ACT Setup 範例模組。")
+    print("Mechanical ACT Setup example module.")

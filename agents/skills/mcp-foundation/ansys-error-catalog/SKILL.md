@@ -1,6 +1,6 @@
 ---
 name: ansys-error-catalog
-description: "ANSYS 與 IronPython 報錯目錄及排障指南，涵蓋 Workbench、Mechanical、SpaceClaim、ACT 錯誤根因（NameError、Scoping 遺失）與修復。"
+description: "Diagnose ANSYS and IronPython runtime errors from root cause. Use for Workbench, Mechanical, SpaceClaim, ACT NameError, and missing scoping issues."
 ---
 
 # ANSYS 錯誤分類目錄

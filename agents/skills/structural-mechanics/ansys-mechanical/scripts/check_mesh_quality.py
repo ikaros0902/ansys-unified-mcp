@@ -1,42 +1,42 @@
 # ==============================================================================
-# 腳本名稱: check_mesh_quality.py
-# 功能描述: ANSYS Mechanical 網格品質自動化評估與量化體檢腳本（林明志標準）
-# 檢驗指標: 歪斜度 (Skewness)、正交品質 (Orthogonal Quality)、長寬比 (Aspect Ratio)
-# 判定準則: 依據有限元求解防護標準輸出 PASS / WARN / FAIL 並給予具體工程處置建議
-# 執行環境: ANSYS Mechanical ACT 腳本環境 / PyMechanical
+# Script: check_mesh_quality.py
+# Purpose: ANSYS Mechanical mesh quality evaluation and quantitative health check.
+# Metrics: Skewness and Orthogonal Quality.
+# Output: PASS / WARN / FAIL status with actionable engineering remedies.
+# Environment: ANSYS Mechanical ACT scripting console / PyMechanical.
 #
-# 差異說明: 本檔僅檢驗 Skewness / Orthogonal Quality 兩項靜態/隱式求解指標，
-# 回傳 dict（含五級分級與中文處置建議），適用一般結構/模態分析前檢。
-# 若需 LS-DYNA 顯式 CFL 步長量測、逐 body 掃描與 CSV 報表匯出，
-# 請見 ansys-mesh/scripts/check_mesh_quality.py（回傳 bool）。
+# Scope note: This version checks Skewness / Orthogonal Quality for implicit
+# structural and modal analyses and returns a dict. For LS-DYNA explicit CFL
+# time-step tuning, per-body scanning, and CSV export, use
+# ansys-mesh/scripts/check_mesh_quality.py (returns bool).
 # ==============================================================================
 
 def check_and_report_mesh_quality():
     """
-    執行全模型有限元網格品質自動化檢驗，並輸出結構化體檢報告。
-    
-    :return: dict 包含各項統計數據與最終檢驗合格布林值
+    Evaluate model mesh quality metrics and print a structured report.
+
+    :return: dict with statistics, status, and remediation actions.
     """
     print("==================================================================")
-    print(">>> ANSYS Mechanical 網格品質自動化量化體檢程序啟動 <<<")
+    print(">>> ANSYS Mechanical Mesh Quality Automated Check Started <<<")
     print("==================================================================")
 
     model = DataModel.Project.Model
     mesh = model.Mesh
 
-    # 1. 檢查網格是否存在
+    # 1. Verify mesh exists
     element_count = mesh.Elements
     node_count = mesh.Nodes
 
     if element_count == 0 or node_count == 0:
-        print("[錯誤] 當前模型尚未劃分網格！請先執行 Mesh.GenerateMesh()。")
+        print("[ERROR] Model has no mesh yet. Run Mesh.GenerateMesh() first.")
         return {"is_valid": False, "status": "NO_MESH"}
 
-    print("總體規模概況:")
-    print("  - 單元總數 (Elements): {:,}".format(element_count))
-    print("  - 節點總數 (Nodes):    {:,}".format(node_count))
+    print("Mesh size summary:")
+    print("  - Elements: {:,}".format(element_count))
+    print("  - Nodes:    {:,}".format(node_count))
 
-    # 2. 提取網格品質統計數據
+    # 2. Extract mesh quality statistics
     stats = mesh.MeshStatistics
 
     max_skewness = stats.MaxSkewness if hasattr(stats, "MaxSkewness") else 0.0
@@ -44,40 +44,40 @@ def check_and_report_mesh_quality():
     min_ortho = stats.MinOrthogonalQuality if hasattr(stats, "MinOrthogonalQuality") else 1.0
     avg_ortho = stats.AverageOrthogonalQuality if hasattr(stats, "AverageOrthogonalQuality") else 1.0
 
-    print("\n網格品質量化統計指標:")
-    print("  [歪斜度 Skewness]      最大值: {:.4f} | 平均值: {:.4f}".format(max_skewness, avg_skewness))
-    print("  [正交品質 Orthogonal]  最小值: {:.4f} | 平均值: {:.4f}".format(min_ortho, avg_ortho))
+    print("\nMesh quality statistics:")
+    print("  [Skewness]             Max: {:.4f} | Avg: {:.4f}".format(max_skewness, avg_skewness))
+    print("  [Orthogonal Quality]   Min: {:.4f} | Avg: {:.4f}".format(min_ortho, avg_ortho))
 
-    # 3. 執行工程級多維度判定準則
-    # 準則 A: 歪斜度 (Skewness) 判定
+    # 3. Grade element quality
+    # Criterion A: Skewness
     if max_skewness < 0.50:
-        skew_grade = "優秀 (Excellent)"
+        skew_grade = "Excellent"
     elif max_skewness < 0.75:
-        skew_grade = "良好 (Good)"
+        skew_grade = "Good"
     elif max_skewness < 0.85:
-        skew_grade = "可接受 (Acceptable)"
+        skew_grade = "Acceptable"
     elif max_skewness < 0.95:
-        skew_grade = "警示 (Warning: 非線性易震盪)"
+        skew_grade = "Warning: nonlinear oscillation risk"
     else:
-        skew_grade = "嚴重不合格 (Critical Fail: 剛度病態)"
+        skew_grade = "Critical Fail: ill-conditioned stiffness"
 
-    # 準則 B: 正交品質 (Orthogonal Quality) 判定
+    # Criterion B: Orthogonal Quality
     if min_ortho > 0.70:
-        ortho_grade = "優秀 (Excellent)"
+        ortho_grade = "Excellent"
     elif min_ortho > 0.30:
-        ortho_grade = "良好 (Good)"
+        ortho_grade = "Good"
     elif min_ortho > 0.15:
-        ortho_grade = "可接受 (Acceptable)"
+        ortho_grade = "Acceptable"
     elif min_ortho > 0.05:
-        ortho_grade = "警示 (Warning: 精度不足)"
+        ortho_grade = "Warning: reduced accuracy"
     else:
-        ortho_grade = "嚴重不合格 (Critical Fail: 數值奇異)"
+        ortho_grade = "Critical Fail: numerical singularity"
 
-    print("\n單元品質分級評定:")
-    print("  - 歪斜度評級:   {}".format(skew_grade))
-    print("  - 正交品質評級: {}".format(ortho_grade))
+    print("\nElement quality grades:")
+    print("  - Skewness grade:   {}".format(skew_grade))
+    print("  - Orthogonal grade: {}".format(ortho_grade))
 
-    # 4. 綜合放行決策 (三大 Don'ts 嚴格落實)
+    # 4. Overall gate decision
     is_pass = True
     status = "PASS"
     remedy_actions = []
@@ -85,20 +85,20 @@ def check_and_report_mesh_quality():
     if max_skewness >= 0.95 or min_ortho <= 0.05:
         is_pass = False
         status = "FAIL"
-        remedy_actions.append("偵測到極度畸變單元！嚴禁直接啟動求解器（會引發發散或主元錯誤）。")
-        remedy_actions.append("處置措施 1: 檢查 CAD 模型是否存在微小碎面 (Sliver Faces) 或微小尖銳邊線。")
-        remedy_actions.append("處置措施 2: 在嚴重畸變處新增局部 Face Sizing 或 Edge Sizing 加密網格。")
-        remedy_actions.append("處置措施 3: 將自動劃分方法由 AllTriAllTet 改為 HexDominant 或 MultiZone。")
+        remedy_actions.append("Severely distorted elements detected. Do not launch solver (divergence / pivot error risk).")
+        remedy_actions.append("Action 1: Inspect CAD for sliver faces or tiny sharp edges.")
+        remedy_actions.append("Action 2: Add local Face Sizing or Edge Sizing at distorted regions.")
+        remedy_actions.append("Action 3: Switch mesh method from AllTriAllTet to HexDominant or MultiZone.")
     elif max_skewness >= 0.85 or min_ortho <= 0.15:
         status = "WARN"
-        remedy_actions.append("部分單元處於邊界警戒區，對於高度非線性接觸或大塑性分析可能影響收斂速率。")
-        remedy_actions.append("建議微調局部單元過渡膨脹率 (Growth Rate 改為 1.15 以下)。")
+        remedy_actions.append("Some elements are in the warning band; nonlinear contact or plasticity may converge slowly.")
+        remedy_actions.append("Consider lowering local Growth Rate to 1.15 or below.")
     else:
         status = "PASS"
-        remedy_actions.append("網格品質整體優良，允許直接放行進入求解階段。")
+        remedy_actions.append("Overall mesh quality is acceptable for solving.")
 
     print("\n==================================================================")
-    print(">>> 綜合品質判定結論: [{}] <<<".format(status))
+    print(">>> Overall Quality Verdict: [{}] <<<".format(status))
     print("==================================================================")
     for idx, act in enumerate(remedy_actions, 1):
         print("  {}. {}".format(idx, act))
@@ -116,6 +116,6 @@ def check_and_report_mesh_quality():
         "remedies": remedy_actions
     }
 
-# 執行入口
+
 if __name__ == "__main__":
     check_and_report_mesh_quality()

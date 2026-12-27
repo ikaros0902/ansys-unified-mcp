@@ -1,18 +1,13 @@
 # -*- coding: utf-8 -*-
 """
 create_bonded_contacts_from_ns.py
-由 2-face Named Selection（"Connect Topology*" 命名慣例）批次建立 Bonded Contact
+Batch-create Bonded Contacts from 2-face Named Selections ("Connect Topology*").
 
-通用於 static / thermal / lsdyna_explicit 三類分析；
-ContactType / ContactPinballType 等列舉行為定義見
-ansys-mechanical/references/connections_and_contacts.md，本檔不重複定義。
+Supports static / thermal / lsdyna_explicit analyses.
+See ansys-mechanical/references/connections_and_contacts.md for enum details.
 
-本腳本使用 `from __future__ import annotations` / `dataclasses` / 型別註解，
-僅相容 CPython 3.7+，設計為透過 PyMechanical gRPC 連線執行。嚴禁直接貼入
-ACT Script Editor：Mechanical ACT 腳本環境為 IronPython 2.7，不支援本檔語法，
-貼入會在載入階段立即 SyntaxError。若需要 ACT 腳本版本，請改寫為 IronPython
-2.7 相容語法（移除型別註解與 dataclass），此時 ExtAPI / Model 才會是 ACT
-環境自動注入的全域物件。
+Requires CPython 3.7+ via PyMechanical gRPC (`from __future__ import annotations`,
+`dataclasses`, type hints). Do NOT paste directly into IronPython 2.7 ACT Editor.
 """
 
 from __future__ import annotations
@@ -28,7 +23,7 @@ DEFAULT_GROUP_NAME = "_Bonded_by_script"
 
 @dataclass
 class BondedContactResult:
-    """統一回傳格式，供呼叫端做客觀驗證。"""
+    """Structured result for objective caller verification."""
 
     created: int = 0
     skipped_empty: int = 0
@@ -45,10 +40,7 @@ class BondedContactResult:
 
 
 def _get_or_create_connection_group(model: Any, group_name: str) -> Any:
-    """
-    尋找既有同名 ConnectionGroup，不存在則新建。
-    避免每次執行都產生重複群組，與既有 Mech_bonded.py 行為一致。
-    """
+    """Return existing ConnectionGroup by name, or create a new one."""
     for grp in model.Connections.Children:
         if grp.Name == group_name:
             return grp
@@ -66,18 +58,18 @@ def create_bonded_contacts_from_ns(
     group_name: str = DEFAULT_GROUP_NAME,
 ) -> BondedContactResult:
     """
-    掃描指定前綴的 2-face Named Selection，批次建立 Bonded Contact。
+    Scan 2-face Named Selections with the given prefix and create Bonded Contacts.
 
     Args:
-        model: Mechanical Model 物件。
-        ext_api: ACT 全域 ExtAPI 物件（提供 SelectionManager）。
-        named_selections: 待掃描的 NS 清單；省略則使用 model.NamedSelections.Children。
-        pinball_mm: Pinball 搜尋半徑（毫米），預設沿用既有 1.22 mm 經驗值。
-        ns_prefix: NS 名稱前綴判斷依據，預設 "Connect Topology"。
-        group_name: 新建 Bonded Contact 所屬的 ConnectionGroup 名稱。
+        model: Mechanical Model object.
+        ext_api: ACT ExtAPI object providing SelectionManager.
+        named_selections: Optional iterable of Named Selections; defaults to model.NamedSelections.Children.
+        pinball_mm: Pinball search radius in mm (default 1.22 mm).
+        ns_prefix: Named Selection prefix filter (default "Connect Topology").
+        group_name: Target ConnectionGroup name.
 
     Returns:
-        BondedContactResult: 建立與跳過統計，供客觀驗收。
+        BondedContactResult with creation and skip counts.
     """
     from Ansys.Core.Units import Quantity  # type: ignore
     from Ansys.ACT.Interfaces.Common import SelectionTypeEnum  # type: ignore
@@ -128,9 +120,8 @@ def create_bonded_contacts_from_ns(
 
 def verify_contacts_with_tool(analysis: Any) -> Any:
     """
-    建立 Contact Tool 並觸發評估，回傳 contact_tool 物件供呼叫端讀取
-    Status / Penetration 結果，判讀準則見
-    references/contact_verification_and_overconstraint_guard.md。
+    Create and evaluate a Contact Tool returning Status / Penetration results.
+    See references/contact_verification_and_overconstraint_guard.md.
     """
     contact_tool = analysis.Solution.AddContactTool()
     contact_tool.AddStatus()
@@ -140,6 +131,6 @@ def verify_contacts_with_tool(analysis: Any) -> Any:
 
 
 if __name__ == "__main__":
-    # 獨立執行時僅驗證資料結構，不連線真實 Mechanical 實例
+    # Standalone execution verifies data structure without live Mechanical
     demo_result = BondedContactResult(created=3, skipped_empty=1, skipped_not_pair=0, skipped_duplicate=0)
     print(demo_result.to_dict())

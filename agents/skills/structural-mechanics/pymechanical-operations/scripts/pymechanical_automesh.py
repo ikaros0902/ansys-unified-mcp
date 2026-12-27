@@ -1,12 +1,12 @@
 # -*- coding: utf-8 -*-
 """
-PyMechanical 自動網格劃分與多體連線腳本
-透過 PyMechanical run_python_script 執行全體 Solid/Shell 分類與 MultiZone, Edge Sizing 及 Washer 劃分。
+PyMechanical automatic meshing and multi-body setup script.
+Runs Solid/Shell classification, MultiZone, Edge Sizing, and Washer meshing via run_python_script.
 """
 
 def generate_automesh_script(solid_size_mm=2.0, shell_size_mm=3.0):
     """
-    生成傳送至 Mechanical 執行的 AutoMesh 核心 Python 代碼
+    Generate AutoMesh core Python script sent to Mechanical.
     """
     code_lines = [
         "import time",
@@ -18,7 +18,7 @@ def generate_automesh_script(solid_size_mm=2.0, shell_size_mm=3.0):
         "mesher = model.Mesh",
         "geo_data = ExtAPI.DataModel.GeoData",
         "",
-        "# 取得所有 Solid Body ID",
+        "# Collect all Solid Body IDs",
         "solid_ids = []",
         "for part in geo_data.Assemblies[0].Parts:",
         "    for body in part.Bodies:",
@@ -38,14 +38,14 @@ def generate_automesh_script(solid_size_mm=2.0, shell_size_mm=3.0):
         "    method.Location = sel",
         "    method.Method = MethodType.MultiZone",
         "",
-        "# 執行 Generate Mesh",
+        "# Run Generate Mesh",
         "start_t = time.time()",
         "mesher.GenerateMesh()",
-        "print('AutoMesh 自動網格劃分成功，耗時: {:.2f}s'.format(time.time() - start_t))"
+        "print('AutoMesh completed in {:.2f}s'.format(time.time() - start_t))"
     ]
     return "\n".join(code_lines)
 
 if __name__ == "__main__":
     script_str = generate_automesh_script()
-    print("生成之 PyMechanical 網格自動化腳本:\n")
+    print("Generated PyMechanical AutoMesh script:\n")
     print(script_str)
