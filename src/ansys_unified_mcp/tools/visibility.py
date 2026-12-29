@@ -19,10 +19,89 @@ from __future__ import annotations
 
 import contextvars
 from contextlib import contextmanager
+import importlib
+import logging
 import os
-from typing import Any, Iterator, Optional, Sequence, Set
+from typing import Any, Iterable, Iterator, Optional, Sequence, Set
 
 from fastmcp.server.middleware import Middleware
+
+_VISIBILITY_LOGGER = logging.getLogger("ansys-unified-mcp.visibility")
+
+# Active startup profile tracked for WorkspaceVisibilityMiddleware.
+_ACTIVE_PROFILE: str = "core"
+
+
+def set_active_profile(profile: str) -> str:
+    """Record the active server startup profile."""
+    global _ACTIVE_PROFILE
+    normalized = (profile or "core").strip().lower() or "core"
+    _ACTIVE_PROFILE = normalized
+    return _ACTIVE_PROFILE
+
+
+def get_active_profile() -> str:
+    """Return the active server startup profile."""
+    return _ACTIVE_PROFILE
+
+
+# Resident core tools exposed under the default "core" profile (<= 20 tools).
+CORE_RESIDENT_TOOLS: frozenset[str] = frozenset(
+    {
+        "check_ansys_installation",
+        "ans_list_installed_versions",
+        "ans_set_active_version",
+        "submit_simulation_job",
+        "get_simulation_status",
+        "tail_simulation_log",
+        "abort_simulation_job",
+        "ans_session_diagnose",
+        "ans_session_connect",
+        "ans_session_launch",
+        "ans_session_status",
+        "ans_session_disconnect",
+        "ans_session_set_workspace",
+        "ans_capture_screenshot",
+        "ans_list_domain_tools",
+        "ans_call_domain_tool",
+    }
+)
+
+# Product-to-module map aligned with DOMAIN_MODULE_MAP and _load_server_modules for
+# lazy on-demand product loading when a session expands its workspace under "core".
+PRODUCT_MODULE_MAP: dict[str, tuple[str, ...]] = {
+    "mechanical": ("ansys_unified_mcp.products.mechanical.tools",),
+    "fluent": ("ansys_unified_mcp.products.fluent.tools",),
+    "geometry": ("ansys_unified_mcp.products.geometry.tools",),
+    "workbench": ("ansys_unified_mcp.products.workbench.tools",),
+    "optislang": ("ansys_unified_mcp.products.optislang.tools",),
+    "dpf": ("ansys_unified_mcp.products.dpf.tools",),
+    "dyna": ("ansys_unified_mcp.products.dyna.tools",),
+    "mapdl": ("ansys_unified_mcp.products.mapdl.tools",),
+    "aedt": ("ansys_unified_mcp.products.aedt.tools",),
+    "icepak": ("ansys_unified_mcp.products.icepak.tools",),
+    "optics": ("ansys_unified_mcp.products.optics.tools",),
+    "systems": ("ansys_unified_mcp.products.systems.tools",),
+    "granta": ("ansys_unified_mcp.products.granta.tools",),
+    "sherlock": ("ansys_unified_mcp.products.sherlock.tools",),
+    "rocky": ("ansys_unified_mcp.products.rocky.tools",),
+    "motorcad": ("ansys_unified_mcp.products.motorcad.tools",),
+    "aqwa": ("ansys_unified_mcp.products.aqwa.tools",),
+    "chemkin": ("ansys_unified_mcp.products.chemkin.tools",),
+    "sound": ("ansys_unified_mcp.tools.sound_tools",),
+    "workflow": ("ansys_unified_mcp.tools.intent_tools",),
+}
+
+
+def _ensure_products_loaded(products: Iterable[str]) -> None:
+    """Lazily import product tool modules requested by a session workspace."""
+    for prod in products:
+        modules = PRODUCT_MODULE_MAP.get(prod, ())
+        for mod in modules:
+            try:
+                importlib.import_module(mod)
+            except Exception as exc:
+                _VISIBILITY_LOGGER.debug("Lazy import notice for %s (%s): %s", prod, mod, exc)
 
 # Internal context flag allowing Meta-Router discovery to bypass default-hidden filtering.
 INTERNAL_DISCOVERY_VAR: contextvars.ContextVar[bool] = contextvars.ContextVar(
@@ -198,15 +277,28 @@ class WorkspaceVisibilityMiddleware(Middleware):
         return None
 
     async def on_list_tools(self, context: Any, call_next: Any) -> Sequence[Any]:
-        tools = await call_next(context)
         if INTERNAL_DISCOVERY_VAR.get():
-            return tools
+            return await call_next(context)
+
+        visible = await self._visible_products(context)
+        explicit_products = {p for p in (visible or set()) if p != "core"}
+
+        # Under lazy profiles (e.g. "core"), import requested product modules before
+        # call_next() so the provider snapshot includes newly registered tools.
+        if explicit_products:
+            _ensure_products_loaded(explicit_products)
+
+        tools = await call_next(context)
 
         name_to_product = self._ensure_map()
         name_to_module = self._name_to_module or {}
+        if any(getattr(t, "name", None) not in name_to_module for t in tools):
+            self._last_registry_size = -1
+            name_to_product = self._ensure_map()
+            name_to_module = self._name_to_module or {}
+
         expose_offline = should_expose_offline_tools()
-        visible = await self._visible_products(context)
-        explicit_products = {p for p in (visible or set()) if p != "core"}
+        active_profile = get_active_profile()
 
         def _is_hidden_for_session(tool: Any) -> bool:
             if expose_offline:
@@ -221,6 +313,25 @@ class WorkspaceVisibilityMiddleware(Middleware):
             if mod == _WORKFLOW_MODULE and "workflow" in explicit_products:
                 return False
             return True
+
+        # Core profile (with unset or {"core"} workspace) or explicit {"core"} workspace
+        # restricts top-level list_tools to CORE_RESIDENT_TOOLS, isolating any
+        # dynamically loaded product modules from other sessions.
+        if (active_profile == "core" and not explicit_products) or (
+            visible is not None and not explicit_products
+        ):
+            result = []
+            for t in tools:
+                name = getattr(t, "name", "") or ""
+                if name in CORE_RESIDENT_TOOLS:
+                    result.append(t)
+                elif (
+                    expose_offline
+                    and name_to_module.get(name, "") in DEFAULT_HIDDEN_MODULES
+                    and name_to_product.get(name, COMMON_PRODUCT) == COMMON_PRODUCT
+                ):
+                    result.append(t)
+            return result
 
         tools = [t for t in tools if not _is_hidden_for_session(t)]
 

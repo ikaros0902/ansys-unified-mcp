@@ -17,7 +17,7 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 
 from pydantic import BaseModel, ConfigDict, field_validator
 
-from ansys_unified_mcp.drivers.base import BaseSolverDriver, SolverDriverError
+from ansys_unified_mcp.drivers.base import BaseDualTrackDriver, ExecutionModeEnum, SolverDriverError
 from ansys_unified_mcp.drivers.contour_helper import generate_white_contour_png
 from ansys_unified_mcp.core.jobs.models import (
     ExecutionMetadata,
@@ -46,7 +46,7 @@ class IcepakJobConfig(BaseModel):
         return bool(value)
 
 
-class IcepakDriver(BaseSolverDriver):
+class IcepakDriver(BaseDualTrackDriver):
     """ANSYS Icepak 電子散熱分析驅動程式。"""
 
     DEFAULT_EXECUTABLE_NAMES: tuple[str, ...] = (
@@ -411,4 +411,45 @@ print("Icepak 求解完成並導出溫度場 (SYNTHETIC)。")
             "mock_reason": mock_reason,
             "result_source": "synthetic" if is_synthetic else "unverified",
         }
-        return result_dict
+        if is_synthetic:
+            return self.with_backend_metadata(
+                result_dict,
+                execution_mode=ExecutionModeEnum.SYNTHETIC_MOCK,
+                scope_disclaimer=(
+                    "Executed in synthetic mock mode; temperature field is generated from "
+                    "an empirical estimate and must not be used for commercial sign-off."
+                ),
+                valid_envelope={
+                    "ambient_temperature_c": ambient_temp,
+                    "chip_power_w": chip_power,
+                    "temperature_source": temperature_source,
+                    "model_type": "synthetic_empirical",
+                },
+                gates_passed=False,
+            )
+        if temperature_source != "solver_log":
+            return self.with_backend_metadata(
+                result_dict,
+                execution_mode=ExecutionModeEnum.BENCHMARK_FALLBACK,
+                scope_disclaimer=(
+                    "Icepak solver log did not provide a parseable temperature; empirical "
+                    "estimate only and not eligible for engineering sign-off."
+                ),
+                valid_envelope={
+                    "ambient_temperature_c": ambient_temp,
+                    "chip_power_w": chip_power,
+                    "temperature_source": temperature_source,
+                    "model_type": "empirical_estimate",
+                },
+                gates_passed=False,
+            )
+        return self.with_backend_metadata(
+            result_dict,
+            execution_mode=ExecutionModeEnum.NATIVE_SOLVER,
+            valid_envelope={
+                "ambient_temperature_c": ambient_temp,
+                "chip_power_w": chip_power,
+                "temperature_source": temperature_source,
+            },
+            gates_passed=False,
+        )

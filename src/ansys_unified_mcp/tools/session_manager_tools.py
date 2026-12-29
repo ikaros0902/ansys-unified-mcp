@@ -30,6 +30,7 @@ from typing import Any, Optional, cast
 
 import anyio
 
+from ansys_unified_mcp.core.pyansys_guardrails import evaluate_sdk_compatibility
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope, _VISIBILITY_STATE_KEY
 from ansys_unified_mcp.schemas import (
     CaptureScreenshotInput,
@@ -41,10 +42,10 @@ from ansys_unified_mcp.connection.session_manager import session_manager
 
 @mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False})
 def ans_session_diagnose(product: str) -> dict:
-    """唯讀檢查產品安裝、SDK 與已登錄 session；不啟動產品或修改模型。
+    """Check product installation, SDK packages, and registered sessions in read-only mode.
 
-    transport、script、model 與 license 目前僅回報為未知，因為僅憑 session
-    登錄或安裝資訊不能證明通訊、模型狀態、腳本執行或授權有效。
+    This tool does not start a product or change any model.
+    Transport, script, model, and license status stay unknown without live probing.
     """
     normalized = product.strip().lower()
     products = {
@@ -86,13 +87,20 @@ def ans_session_diagnose(product: str) -> dict:
         sdk_version = None
         import_status = "not_attempted"
         import_error = None
+    compat = evaluate_sdk_compatibility(
+        normalized,
+        sdk_name=sdk_name,
+        sdk_version=sdk_version,
+        ansys_version=version or None,
+    )
     sdk_check = {
         "package": sdk_name,
         "module": sdk_module,
         "distribution_status": distribution_status,
         "import_status": import_status,
         "version": sdk_version,
-        "compatibility": "unknown",
+        "compatibility": compat["compatibility"],
+        "advisories": compat["advisories"],
     }
     if import_error:
         sdk_check["import_error"] = import_error
@@ -106,6 +114,7 @@ def ans_session_diagnose(product: str) -> dict:
         {
             "ok": True,
             "product": normalized,
+            "guardrail_warnings": compat["guardrail_warnings"],
             "checks": {
                 "installation": install_check,
                 "sdk": sdk_check,
@@ -122,18 +131,15 @@ def ans_session_diagnose(product: str) -> dict:
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 @validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_connect(product: str, options: dict[str, Any] | None = None) -> dict:
-    """連線至既有的 ANSYS 實例（跨產品統一入口）。
+    """Connect to an active ANSYS product session.
 
-    依 ``product`` 委派至對應 controller，各產品實際接受的參數不同，
-    經 ``options`` 字典透傳：
-    - mechanical: {"port": int, "pid": int}
-    - geometry / fluent: 委派至該產品的 launch()（無獨立 connect），
-      如 {"port": int, "host": str, "connect_timeout": int}
-    - optislang: {"project_path": str, "ini_timeout": float}
+    Pass native arguments in options for mechanical (port, pid),
+    geometry or fluent (port, host, connect_timeout),
+    or optislang (project_path, ini_timeout).
 
     Args:
-        product: 目標產品名稱，支援 "mechanical" / "geometry" / "fluent" / "optislang"。
-        options: 透傳至對應產品 controller 的原生參數字典，可省略。
+        product: Target product ('mechanical', 'geometry', 'fluent', or 'optislang').
+        options: Optional native controller arguments.
     """
     result = session_manager.connect(product, **(options or {}))
     return _envelope(result)
@@ -142,14 +148,11 @@ def ans_session_connect(product: str, options: dict[str, Any] | None = None) -> 
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True})
 @validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_launch(product: str, options: dict[str, Any] | None = None) -> dict:
-    """啟動新的 ANSYS 實例（跨產品統一入口）。
-
-    依 ``product`` 委派至對應 controller 的 launch（或對無獨立 launch 概念
-    的產品委派至其對應入口，如 optiSLang 委派至 connect）。
+    """Start a new ANSYS product session through one common interface.
 
     Args:
-        product: 目標產品名稱，支援 "mechanical" / "geometry" / "fluent" / "optislang"。
-        options: 透傳至對應產品 controller 的原生參數字典，可省略。
+        product: Target product ('mechanical', 'geometry', 'fluent', or 'optislang').
+        options: Optional native controller arguments.
     """
     result = session_manager.launch(product, **(options or {}))
     return _envelope(result)
@@ -158,11 +161,11 @@ def ans_session_launch(product: str, options: dict[str, Any] | None = None) -> d
 @mcp.tool(annotations={"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 @validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_status(product: str, options: dict[str, Any] | None = None) -> dict:
-    """查詢指定產品目前的連線狀態（跨產品統一入口）。
+    """Read the current connection status for one ANSYS product.
 
     Args:
-        product: 目標產品名稱，支援 "mechanical" / "geometry" / "fluent" / "optislang"。
-        options: 透傳至對應產品 controller 的 status() 原生參數字典，可省略。
+        product: Target product ('mechanical', 'geometry', 'fluent', or 'optislang').
+        options: Optional native status arguments.
     """
     result = session_manager.status(product, **(options or {}))
     return _envelope(result)
@@ -171,14 +174,11 @@ def ans_session_status(product: str, options: dict[str, Any] | None = None) -> d
 @mcp.tool(annotations={"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True})
 @validate_flat_pydantic(SessionLifecycleInput)
 def ans_session_disconnect(product: str, options: dict[str, Any] | None = None) -> dict:
-    """中斷指定產品的連線（跨產品統一入口）。
-
-    依 ``product`` 委派至對應 controller 的 disconnect/close/exit（各產品
-    方法名稱不同，由 session_manager 內部處理對應關係）。
+    """Close the active connection for one ANSYS product.
 
     Args:
-        product: 目標產品名稱，支援 "mechanical" / "geometry" / "fluent" / "optislang"。
-        options: 透傳至對應產品 controller 的原生參數字典，可省略。
+        product: Target product ('mechanical', 'geometry', 'fluent', or 'optislang').
+        options: Optional native disconnect arguments.
     """
     result = session_manager.disconnect(product, **(options or {}))
     return _envelope(result)

@@ -15,8 +15,14 @@ Design goals:
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+import os
+from pathlib import Path
+import shutil
 import socket
+import tempfile
 import threading
+import uuid
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
@@ -460,3 +466,103 @@ class SessionRegistry:
 
 # Process-wide singleton shared by all product facades.
 registry = SessionRegistry()
+
+
+def _validate_file_path_arg(path_val: Path | str, label: str) -> Path:
+    """Validate and resolve a file path argument, rejecting blank values."""
+    if path_val is None or not str(path_val).strip():
+        raise ValueError(f"{label} must be a non-empty path.")
+    return Path(path_val).expanduser().resolve()
+
+
+def _atomic_copy_file(src: Path, dst: Path, *, allow_overwrite: bool = False) -> None:
+    """Copy src to dst using a temporary staging file and atomic replace."""
+    if dst.exists() and not allow_overwrite:
+        raise FileExistsError(f"Destination already exists and overwrite is disabled: {dst}")
+
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=str(dst.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        os.close(fd)
+        shutil.copy2(src, tmp_path)
+        if allow_overwrite:
+            os.replace(tmp_path, dst)
+        else:
+            # Verify destination still does not exist before finalizing
+            if dst.exists():
+                raise FileExistsError(f"Destination appeared concurrently: {dst}")
+            os.replace(tmp_path, dst)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise
+
+
+def snapshot_project_copy(source_path: Path, snapshot_dir: Path) -> Path:
+    """建立專案檔案的寫時複製 (Copy-on-Write) 唯讀快照複本，絕不覆寫既有檔案。
+
+    Args:
+        source_path: 原始專案檔案路徑。
+        snapshot_dir: 快照存放目錄。
+
+    Returns:
+        Path: 新建立之不可變快照檔案路徑。
+    """
+    src = _validate_file_path_arg(source_path, "source_path")
+    if not src.exists():
+        raise FileNotFoundError(f"Source project file does not exist: {src}")
+    if not src.is_file():
+        raise ValueError(f"Source project path must be a regular file: {src}")
+
+    if snapshot_dir is None or not str(snapshot_dir).strip():
+        raise ValueError("snapshot_dir must be a non-empty directory path.")
+    snap_dir = Path(snapshot_dir).expanduser().resolve()
+    if snap_dir.exists() and not snap_dir.is_dir():
+        raise NotADirectoryError(f"snapshot_dir must be a directory: {snap_dir}")
+
+    snap_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    unique_id = uuid.uuid4().hex[:8]
+    snap_name = f"{src.stem}.snap_{stamp}_{unique_id}{src.suffix}"
+    snap_path = snap_dir / snap_name
+
+    _atomic_copy_file(src, snap_path, allow_overwrite=False)
+    return snap_path
+
+
+def restore_project_snapshot(snapshot_path: Path, target_path: Path) -> Path:
+    """從快照安全還原專案檔案，覆寫既有目標前強制執行寫時備份。
+
+    Args:
+        snapshot_path: 已驗證存在之快照檔案路徑。
+        target_path: 還原目標檔案路徑。
+
+    Returns:
+        Path: 還原後之目標檔案路徑。
+    """
+    snap = _validate_file_path_arg(snapshot_path, "snapshot_path")
+    if not snap.exists():
+        raise FileNotFoundError(f"Snapshot file does not exist: {snap}")
+    if not snap.is_file():
+        raise ValueError(f"Snapshot path must be a regular file: {snap}")
+
+    target = _validate_file_path_arg(target_path, "target_path")
+    if target.exists() and not target.is_file():
+        raise IsADirectoryError(f"Target path must be a regular file, not a directory: {target}")
+    if snap == target:
+        raise ValueError("snapshot_path and target_path must not refer to the same file.")
+
+    # 若目標已存在，先建立寫時備份複本至快照同目錄，絕不未備份即覆寫原檔
+    if target.exists():
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        unique_id = uuid.uuid4().hex[:8]
+        backup_name = f"{target.stem}.pre_restore_{stamp}_{unique_id}{target.suffix}"
+        backup_path = snap.parent / backup_name
+        _atomic_copy_file(target, backup_path, allow_overwrite=False)
+
+    _atomic_copy_file(snap, target, allow_overwrite=True)
+    return target

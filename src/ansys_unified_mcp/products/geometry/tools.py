@@ -35,14 +35,21 @@ def _progress_notifier():
     return notify
 
 @register_tool(wrap_envelope=True, name='geometry_launch')
-async def geometry_launch(port: int = None, host: str = "127.0.0.1", transport_mode: str = "insecure", connect_timeout: int = 30) -> dict:
+async def geometry_launch(
+    port: int = None,
+    host: str = "127.0.0.1",
+    transport_mode: str = None,
+    connect_timeout: int = 30,
+    ansys_version: str = None,
+) -> dict:
     """Start SpaceClaim or Discovery, or connect to a running instance.
 
     Args:
         port: gRPC port of an existing SpaceClaim instance (omit to auto-detect or start).
         host: SpaceClaim host address (default '127.0.0.1').
-        transport_mode: gRPC transport mode (default 'insecure').
+        transport_mode: gRPC transport mode ('wnua', 'uds', 'mtls', or 'insecure'; omit for secure default).
         connect_timeout: Connection timeout in seconds (default 30).
+        ansys_version: Optional target ANSYS release string for transport compatibility check.
     """
     args = {}
     if port is not None:
@@ -53,6 +60,8 @@ async def geometry_launch(port: int = None, host: str = "127.0.0.1", transport_m
         args['transport_mode'] = transport_mode
     if connect_timeout is not None:
         args['connect_timeout'] = connect_timeout
+    if ansys_version is not None:
+        args['ansys_version'] = ansys_version
     res = await sim_impl.call_tool('geometry_launch', args)
     return "\n".join([c.text for c in res])
 
@@ -645,20 +654,18 @@ async def geometry_list_named_selections() -> dict:
 
 @mcp.resource("ansys://geometry/model-tree")
 async def geometry_model_tree_resource() -> str:
-    """唯讀讀取 SpaceClaim/Geometry 目前設計中的組裝件與實體清單，不觸發任何 Tool 呼叫額度。
+    """Read assemblies and bodies in the active geometry design.
 
-    對應 Phase 3 任務 3.3（docs/reviews/2026-10-02-phase2-3-feasibility-assessment.md）。
-    內部委派既有 geometry_list_bodies 工具邏輯，不重複實作。
+    This resource delegates to geometry_list_bodies without using a tool call.
     """
     res = await sim_impl.call_tool('geometry_list_bodies', {})
     return "\n".join([c.text for c in res])
 
 @mcp.resource("ansys://geometry/named-selections")
 async def geometry_named_selections_resource() -> str:
-    """唯讀讀取 SpaceClaim/Geometry 目前設計中的具名選擇 (Named Selection) 清單，不觸發任何 Tool 呼叫額度。
+    """Read named selections in the active geometry design.
 
-    對應 Phase 3 任務 3.3（docs/reviews/2026-10-02-phase2-3-feasibility-assessment.md）。
-    內部委派既有 geometry_list_named_selections 工具邏輯，不重複實作。
+    This resource delegates to geometry_list_named_selections without using a tool call.
     """
     res = await sim_impl.call_tool('geometry_list_named_selections', {})
     return "\n".join([c.text for c in res])

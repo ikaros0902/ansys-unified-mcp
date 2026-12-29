@@ -21,8 +21,9 @@ import subprocess
 import time
 import uuid
 from abc import ABC, abstractmethod
+from enum import Enum
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 logger = logging.getLogger("ansys-unified-mcp.drivers.base")
 
@@ -40,6 +41,34 @@ class SolverNotFoundError(SolverDriverError):
 class SolverExecutionError(SolverDriverError):
     """求解器執行失敗或非正常退出。"""
     pass
+
+
+class ExecutionModeEnum(str, Enum):
+    """Five-level provenance classification for solver and staging outputs."""
+
+    NATIVE_SOLVER = "native_solver"
+    REDUCED_ORDER_1D = "reduced_order_1d"
+    BENCHMARK_FALLBACK = "benchmark_fallback"
+    VALIDATED_STAGING = "validated_staging"
+    SYNTHETIC_MOCK = "synthetic_mock"
+
+
+_DEFAULT_SCOPE_DISCLAIMERS: dict[ExecutionModeEnum, str] = {
+    ExecutionModeEnum.REDUCED_ORDER_1D: (
+        "Executed via a 1D reduced-order model; not equivalent to 3D commercial solver output "
+        "and not eligible for engineering sign-off."
+    ),
+    ExecutionModeEnum.BENCHMARK_FALLBACK: (
+        "Executed via internal analytical/numerical benchmark engine; do not sign off as commercial solver output."
+    ),
+    ExecutionModeEnum.VALIDATED_STAGING: (
+        "Parameters passed staging schema validation only; no solver was executed "
+        "and this result is not eligible for engineering sign-off."
+    ),
+    ExecutionModeEnum.SYNTHETIC_MOCK: (
+        "Executed in synthetic mock mode; do not sign off as commercial solver output."
+    ),
+}
 
 
 class BaseSolverDriver(ABC):
@@ -368,8 +397,19 @@ class BaseDualTrackDriver(BaseSolverDriver):
         payload: Dict[str, Any],
         force_benchmark: bool = False,
         trace_id: Optional[str] = None,
+        *,
+        execution_mode: Optional[Union[ExecutionModeEnum, str]] = None,
+        scope_disclaimer: str = "",
+        valid_envelope: Optional[Dict[str, Any]] = None,
+        gates_passed: bool = False,
     ) -> Dict[str, Any]:
-        """Attach standardized backend provenance and traceability metadata (P0 / B10 rule)."""
+        """Attach standardized five-level provenance and traceability metadata.
+
+        When ``execution_mode`` is explicitly supplied for any non-native mode,
+        a non-empty ``scope_disclaimer`` is required and ``ValueError`` is raised
+        if omitted. Legacy callers that omit ``execution_mode`` retain backward
+        compatibility while still receiving all provenance flags.
+        """
         from ansys_unified_mcp.core.jobs.models import (
             collect_sdk_versions,
             resolve_ansys_version,
@@ -378,48 +418,91 @@ class BaseDualTrackDriver(BaseSolverDriver):
         valid, msg = self.validate_prerequisites()
         out = dict(payload)
 
-        payload_mode = str(out.get("execution_mode", "")).strip()
-        payload_source = str(out.get("result_source", "")).strip().lower()
-        solver_label = str(out.get("solver", "")).lower()
-        is_benchmark_payload = (
-            payload_mode == "benchmark_fallback"
-            or out.get("is_benchmark") is True
-            or payload_source in {
-                "analytical_benchmark",
-                "estimated_analytical",
-                "internal_benchmark",
-                "benchmark",
-                "estimated",
-            }
-            or (
-                "engine)" in solver_label
-                and any(
-                    marker in solver_label
-                    for marker in (
-                        "analytical",
-                        "benchmark",
-                        "pof",
-                        "mechanics",
-                        "strip theory",
-                        "batch reactor",
-                        "digital twin",
-                        "compliance",
-                        "property",
-                        "paraxial",
+        if execution_mode is not None:
+            if isinstance(execution_mode, ExecutionModeEnum):
+                mode = execution_mode
+            else:
+                try:
+                    mode = ExecutionModeEnum(str(execution_mode).strip())
+                except ValueError as exc:
+                    allowed = ", ".join(m.value for m in ExecutionModeEnum)
+                    raise ValueError(
+                        f"Invalid execution_mode '{execution_mode}'. Allowed values: {allowed}."
+                    ) from exc
+
+            clean_disclaimer = (scope_disclaimer or "").strip()
+            if mode != ExecutionModeEnum.NATIVE_SOLVER and not clean_disclaimer:
+                raise ValueError(
+                    f"scope_disclaimer is required when execution_mode is '{mode.value}'."
+                )
+        else:
+            payload_mode = str(out.get("execution_mode", "")).strip()
+            payload_source = str(out.get("result_source", "")).strip().lower()
+            solver_label = str(out.get("solver", "")).lower()
+            is_benchmark_payload = (
+                payload_mode == ExecutionModeEnum.BENCHMARK_FALLBACK.value
+                or out.get("is_benchmark") is True
+                or payload_source in {
+                    "analytical_benchmark",
+                    "estimated_analytical",
+                    "internal_benchmark",
+                    "benchmark",
+                    "estimated",
+                }
+                or (
+                    "engine)" in solver_label
+                    and any(
+                        marker in solver_label
+                        for marker in (
+                            "analytical",
+                            "benchmark",
+                            "pof",
+                            "mechanics",
+                            "strip theory",
+                            "batch reactor",
+                            "digital twin",
+                            "compliance",
+                            "property",
+                            "paraxial",
+                        )
                     )
                 )
             )
-        )
 
-        if out.get("is_synthetic") is True or payload_mode == "synthetic_mock" or payload_source == "synthetic":
-            mode = "synthetic_mock"
-        elif valid and not force_benchmark and not is_benchmark_payload:
-            mode = "native_solver"
-        else:
-            mode = "benchmark_fallback"
+            if (
+                out.get("is_synthetic") is True
+                or payload_mode == ExecutionModeEnum.SYNTHETIC_MOCK.value
+                or payload_source == "synthetic"
+            ):
+                mode = ExecutionModeEnum.SYNTHETIC_MOCK
+            elif payload_mode == ExecutionModeEnum.REDUCED_ORDER_1D.value:
+                mode = ExecutionModeEnum.REDUCED_ORDER_1D
+            elif payload_mode == ExecutionModeEnum.VALIDATED_STAGING.value:
+                mode = ExecutionModeEnum.VALIDATED_STAGING
+            elif valid and not force_benchmark and not is_benchmark_payload:
+                mode = ExecutionModeEnum.NATIVE_SOLVER
+            else:
+                mode = ExecutionModeEnum.BENCHMARK_FALLBACK
 
-        # Never allow benchmark or synthetic fallback to silently pose as native_solver.
-        out["execution_mode"] = mode
+            clean_disclaimer = (scope_disclaimer or "").strip()
+            if mode != ExecutionModeEnum.NATIVE_SOLVER and not clean_disclaimer:
+                clean_disclaimer = str(out.get("scope_disclaimer", "")).strip() or _DEFAULT_SCOPE_DISCLAIMERS[mode]
+
+        is_native = mode == ExecutionModeEnum.NATIVE_SOLVER
+
+        # Never allow non-native modes to pose as commercial or signoff-eligible results.
+        out["execution_mode"] = mode.value
+        out["is_commercial_solver_result"] = is_native
+        out["signoff_eligible"] = bool(is_native and gates_passed)
+        out["scope_disclaimer"] = clean_disclaimer
+        if valid_envelope is not None:
+            out["valid_envelope"] = dict(valid_envelope)
+        elif not isinstance(out.get("valid_envelope"), dict):
+            out["valid_envelope"] = {
+                "execution_mode": mode.value,
+                "native_solver_available": valid,
+            }
+
         out.setdefault("native_solver_available", valid)
         out.setdefault("solver_bin", self.solver_bin)
         out.setdefault("backend_status", msg)
@@ -427,18 +510,18 @@ class BaseDualTrackDriver(BaseSolverDriver):
         out.setdefault("ansys_version", resolve_ansys_version(self.solver_bin))
         out.setdefault("sdk_versions", collect_sdk_versions())
 
-        if mode == "native_solver":
+        if mode == ExecutionModeEnum.NATIVE_SOLVER:
             out.setdefault("result_source", "commercial_solver")
-        elif mode == "synthetic_mock":
+        elif mode == ExecutionModeEnum.SYNTHETIC_MOCK:
             out.setdefault("result_source", "synthetic")
-            out.setdefault(
-                "backend_notice",
-                "Executed in synthetic mock mode; do not sign off as commercial solver output.",
-            )
+            out.setdefault("backend_notice", _DEFAULT_SCOPE_DISCLAIMERS[mode])
+        elif mode == ExecutionModeEnum.REDUCED_ORDER_1D:
+            out.setdefault("result_source", "reduced_order_1d")
+            out.setdefault("backend_notice", _DEFAULT_SCOPE_DISCLAIMERS[mode])
+        elif mode == ExecutionModeEnum.VALIDATED_STAGING:
+            out.setdefault("result_source", "validated_staging")
+            out.setdefault("backend_notice", _DEFAULT_SCOPE_DISCLAIMERS[mode])
         else:
             out.setdefault("result_source", "analytical_benchmark")
-            out.setdefault(
-                "backend_notice",
-                "Executed via internal analytical/numerical benchmark engine; do not sign off as commercial solver output.",
-            )
+            out.setdefault("backend_notice", _DEFAULT_SCOPE_DISCLAIMERS[mode])
         return out

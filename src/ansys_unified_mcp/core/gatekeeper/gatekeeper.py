@@ -19,8 +19,10 @@ from ansys_unified_mcp.core.gatekeeper.prescription import (
 from ansys_unified_mcp.core.gatekeeper.rules import BaseGateRule
 from ansys_unified_mcp.core.gatekeeper.rules.drop_impact_rules import (
     ContactIntegrityRule,
+    ContactPenetrationRule,
     CriticalTimeStepRule,
     DropVelocityVectorRule,
+    RefinementIndependenceRule,
 )
 from ansys_unified_mcp.core.gatekeeper.rules.thermal_rules import (
     NonZeroSecantCTERule,
@@ -50,6 +52,7 @@ class Gatekeeper:
                 DropVelocityVectorRule(),            # GATE-DRP-001
                 CriticalTimeStepRule(),              # GATE-DRP-002
                 ContactIntegrityRule(),              # GATE-DRP-003
+                ContactPenetrationRule(),            # GATE-DRP-004
                 # 熱翹曲規則
                 NonZeroSecantCTERule(),              # GATE-THM-001
                 ZeroStressReferenceTemperatureRule(),# GATE-THM-002
@@ -57,6 +60,8 @@ class Gatekeeper:
                 UnitConsistencyRule(),               # GATE-UNI-001
                 # 證據資料完整性規則
                 EvidenceIntegrityRule(),             # GATE-EVI-001
+                # 網格 / 時間步收斂獨立性規則
+                RefinementIndependenceRule(),        # GATE-VER-001
             ]
 
     def validate(
@@ -103,12 +108,16 @@ class Gatekeeper:
                 warning_count += 1
 
         passed = blocking_count == 0
+        signoff_eligible = passed and all(
+            c.signoff_eligible is not False for c in results
+        )
         now_str = datetime.now(timezone.utc).isoformat()
 
         report = PreFlightPrescriptionReport(
             gatekeeper="pre_flight_sentinel",
             timestamp=now_str,
             passed=passed,
+            signoff_eligible=signoff_eligible,
             blocking_issues_count=blocking_count,
             warnings_count=warning_count,
             checks=results,
@@ -196,6 +205,38 @@ class Gatekeeper:
             "stress_unit": stress_unit,
             "density_value": density_value,
             "youngs_modulus_value": youngs_modulus_value,
+        }
+        return rule.check(ctx)
+
+    def check_contact_penetration(
+        self,
+        max_penetration_mm: float,
+        thickness_mm: Optional[float] = None,
+        max_allowed_mm: float = 0.5,
+        diagnostic_mode: str = "signoff",
+    ) -> CheckResult:
+        """檢核顯式動力學後處理接觸幾何穿透深度 (GATE-DRP-004)。"""
+        rule = ContactPenetrationRule()
+        ctx: Dict[str, Any] = {
+            "max_penetration_mm": max_penetration_mm,
+            "thickness_mm": thickness_mm,
+            "max_allowed_mm": max_allowed_mm,
+            "diagnostic_mode": diagnostic_mode,
+        }
+        return rule.check(ctx)
+
+    def verify_refinement(
+        self,
+        coarse_metric: float,
+        fine_metric: float,
+        max_delta_pct: float = 5.0,
+    ) -> CheckResult:
+        """檢核網格或時間步加密前後之收斂獨立性 (GATE-VER-001)。"""
+        rule = RefinementIndependenceRule()
+        ctx: Dict[str, Any] = {
+            "coarse_metric": coarse_metric,
+            "fine_metric": fine_metric,
+            "max_delta_pct": max_delta_pct,
         }
         return rule.check(ctx)
 

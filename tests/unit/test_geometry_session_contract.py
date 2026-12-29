@@ -122,8 +122,11 @@ def test_heatsink_suppression_escapes_literal_names(monkeypatch):
 
 
 def test_facade_reuse_busy_record():
-    from ansys_unified_mcp.products.geometry.session_state import resolve_endpoint_key
-    key = resolve_endpoint_key("localhost", 51239, "insecure")
+    from ansys_unified_mcp.products.geometry.session_state import (
+        default_local_transport_mode,
+        resolve_endpoint_key,
+    )
+    key = resolve_endpoint_key("localhost", 51239, default_local_transport_mode())
     registry.put("geometry", key, object())
     record = registry.record("geometry", key)
     record.lock.acquire()
@@ -138,9 +141,12 @@ def test_facade_reuse_busy_record():
 def test_native_launch_reuse_busy_record():
     import json
     from ansys_unified_mcp.products.geometry import call_dispatch
-    from ansys_unified_mcp.products.geometry.session_state import resolve_endpoint_key
+    from ansys_unified_mcp.products.geometry.session_state import (
+        default_local_transport_mode,
+        resolve_endpoint_key,
+    )
 
-    key = resolve_endpoint_key("localhost", 50051, "insecure")
+    key = resolve_endpoint_key("localhost", 50051, default_local_transport_mode())
     registry.put("geometry", key, object())
     record = registry.record("geometry", key)
     record.lock.acquire()
@@ -154,9 +160,12 @@ def test_native_launch_reuse_busy_record():
         registry.drop("geometry", key)
 
 
-def test_facade_pid_lookup_is_local_and_best_effort(monkeypatch):
+def test_facade_pid_lookup_is_local_and_best_effort(monkeypatch, tmp_path):
     import ansys.geometry.core
 
+    certs_dir = tmp_path / "certs"
+    certs_dir.mkdir()
+    monkeypatch.setenv("ANSYS_GRPC_CERTIFICATES", str(certs_dir))
     monkeypatch.setattr(ansys.geometry.core, "Modeler", lambda **kwargs: object())
     def broken_pid(port):
         raise RuntimeError("pid unavailable")
@@ -168,7 +177,7 @@ def test_facade_pid_lookup_is_local_and_best_effort(monkeypatch):
         assert remote["ok"] and remote["pid"] is None
     finally:
         registry.drop("geometry", "51240")
-        registry.drop("geometry", "remote.example:51241:insecure")
+        registry.drop("geometry", "remote.example:51241:mtls")
 
 
 def test_facade_registers_endpoint_before_record_can_be_replaced(monkeypatch):
@@ -886,9 +895,12 @@ def test_default_endpoint_reuses_local_alias_and_environment_port(monkeypatch):
         registry.drop("geometry", "default")
 
 
-def test_native_explicit_tls_does_not_probe_insecure(monkeypatch):
+def test_native_explicit_tls_does_not_probe_insecure(monkeypatch, tmp_path):
     import ansys.geometry.core
 
+    certs_dir = tmp_path / "certs"
+    certs_dir.mkdir()
+    monkeypatch.setenv("ANSYS_GRPC_CERTIFICATES", str(certs_dir))
     created = []
     monkeypatch.setattr(ansys.geometry.core, "Modeler", lambda **kwargs: created.append(kwargs) or object())
     monkeypatch.setattr(call_dispatch.socket, "create_connection", lambda *a, **k: (_ for _ in ()).throw(AssertionError("unexpected probe")))
@@ -1123,9 +1135,12 @@ def test_unified_connect_is_visible_to_native_tools(monkeypatch):
         registry.drop("geometry", "51234")
 
 
-def test_different_hosts_are_not_reused(monkeypatch):
+def test_different_hosts_are_not_reused(monkeypatch, tmp_path):
     import ansys.geometry.core
 
+    certs_dir = tmp_path / "certs"
+    certs_dir.mkdir()
+    monkeypatch.setenv("ANSYS_GRPC_CERTIFICATES", str(certs_dir))
     created = []
 
     def make_modeler(**kwargs):
@@ -1141,8 +1156,8 @@ def test_different_hosts_are_not_reused(monkeypatch):
         assert controller.launch(port=51235, host="second")["ok"]
         assert len(created) == 2
     finally:
-        registry.drop("geometry", "first:51235:insecure")
-        registry.drop("geometry", "second:51235:insecure")
+        registry.drop("geometry", "first:51235:mtls")
+        registry.drop("geometry", "second:51235:mtls")
 
 
 def test_geometry_status_is_non_blocking_when_record_busy_or_launching():
@@ -1469,12 +1484,12 @@ def test_geometry_launch_handles_explicit_none_timeouts_and_cleanup_on_put_failu
             )
         )
         assert "已連線" in res_native[0].text
-        assert seen[0]["timeout"] == 15
+        assert seen[0]["timeout"] == 30
         assert registry.get("geometry", "51248")._grpc_client._grpc_health_timeout == 180
 
         res_facade = controller.launch(port=51249, connect_timeout=None, rpc_timeout=None)
         assert res_facade["ok"] is True
-        assert seen[1]["timeout"] == 15
+        assert seen[1]["timeout"] == 30
         assert registry.get("geometry", "51249")._grpc_client._grpc_health_timeout == 180
 
         cleaned = []

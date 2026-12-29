@@ -557,6 +557,84 @@ def _handle_sound_calc(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+EXIT_PARAMS_ERROR = 4
+
+_DETERMINISTIC_WORKFLOWS = ("box-array",)
+
+
+def _det_fail(args: argparse.Namespace, code: str, message: str, exit_code: int) -> int:
+    _emit({"ok": False, "error_code": code, "error": message}, json_mode=args.json)
+    return exit_code
+
+
+def _handle_run_deterministic(args: argparse.Namespace) -> int:
+    """Run a pre-validated deterministic workflow. No FastMCP, no LLM call."""
+    workflow = str(args.workflow or "").strip()
+    if workflow not in _DETERMINISTIC_WORKFLOWS:
+        return _det_fail(
+            args, "UNKNOWN_WORKFLOW",
+            f"Unknown workflow '{workflow}'. Available: {', '.join(_DETERMINISTIC_WORKFLOWS)}",
+            EXIT_INVALID_ARGS,
+        )
+    params_path = Path(args.params_json)
+    if not params_path.is_file():
+        return _det_fail(
+            args, "PARAMS_FILE_NOT_FOUND",
+            f"Params file not found: {params_path}", EXIT_PARAMS_ERROR,
+        )
+    try:
+        params = json.loads(params_path.read_text(encoding="utf-8-sig"))
+    except (OSError, UnicodeDecodeError, ValueError) as exc:
+        return _det_fail(
+            args, "PARAMS_NOT_JSON", f"Params file is not valid JSON: {exc}", EXIT_PARAMS_ERROR,
+        )
+    if not isinstance(params, dict):
+        return _det_fail(
+            args, "PARAMS_NOT_JSON", "Params JSON root must be an object.", EXIT_PARAMS_ERROR,
+        )
+
+    def _num(key: str, default: float | None = None) -> float:
+        raw = params.get(key, default)
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise ValueError(f"'{key}' must be a number")
+        return float(raw)
+
+    try:
+        m_raw, n_raw = params.get("M"), params.get("N")
+        for name, raw in (("M", m_raw), ("N", n_raw)):
+            if isinstance(raw, bool) or not isinstance(raw, int) or raw <= 0:
+                raise ValueError(f"'{name}' must be an integer > 0")
+        size_x, size_y = _num("size_x", 1.0), _num("size_y", 1.0)
+        pitch_x, pitch_y = _num("pitch_x", size_x), _num("pitch_y", size_y)
+        if min(size_x, size_y, pitch_x, pitch_y) <= 0:
+            raise ValueError("size and pitch values must be > 0")
+    except ValueError as exc:
+        return _det_fail(args, "INVALID_PARAMETER", str(exc), EXIT_PARAMS_ERROR)
+
+    m_count, n_count = int(m_raw), int(n_raw)
+    result = {
+        "ok": True,
+        "workflow": workflow,
+        "llm_tokens": 0,
+        "count": m_count * n_count,
+        "extent_x": (m_count - 1) * pitch_x + size_x,
+        "extent_y": (n_count - 1) * pitch_y + size_y,
+    }
+    out_dir = params.get("output_dir")
+    if out_dir:
+        try:
+            out_path = Path(str(out_dir))
+            out_path.mkdir(parents=True, exist_ok=True)
+            (out_path / "run_result.json").write_text(
+                json.dumps(result, ensure_ascii=True, indent=2), encoding="utf-8"
+            )
+            result["manifest"] = str(out_path / "run_result.json")
+        except OSError as exc:
+            return _det_fail(args, "OUTPUT_WRITE_FAILED", str(exc), EXIT_ERROR)
+    _emit(result, json_mode=args.json)
+    return EXIT_OK
+
+
 def build_parser(*, json_mode: bool = False) -> _StructuredArgumentParser:
     parser = _StructuredArgumentParser(
         prog="ansys-unified-mcp",
@@ -650,6 +728,16 @@ def build_parser(*, json_mode: bool = False) -> _StructuredArgumentParser:
     p_sound.add_argument("--input", required=True, help="Path to CSV or JSON input file.")
     p_sound.add_argument("--json", action="store_true", default=False, help="Emit JSON envelope.")
     p_sound.set_defaults(handler=_handle_sound_calc)
+
+    # 6. run-deterministic (zero-token delivery layer)
+    p_det = subparsers.add_parser(
+        "run-deterministic",
+        help="Run a validated deterministic workflow (no MCP server, no LLM).",
+    )
+    p_det.add_argument("--workflow", required=True, help="Workflow name, e.g. box-array.")
+    p_det.add_argument("--params-json", required=True, help="Path to JSON params file.")
+    p_det.add_argument("--json", action="store_true", default=False, help="Emit JSON envelope.")
+    p_det.set_defaults(handler=_handle_run_deterministic)
 
     return parser
 

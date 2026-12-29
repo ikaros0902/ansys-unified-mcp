@@ -162,9 +162,9 @@ def run_random_vibration(
 ) -> Dict[str, Any]:
     """Run the random vibration PSD analysis workflow.
 
-    This tool checks that effective modal mass ratios are at least 90 percent
-    and that cutoff frequency is at least 1.5 times the excitation limit.
-    If checks pass, it runs the random vibration solve through Workbench.
+    Effective modal mass ratios must reach 90 percent.
+    Cutoff frequency must reach 1.5 times the excitation limit.
+    If checks pass, this tool runs the random vibration solve through Workbench.
 
     Args:
         cad_path: Path to the geometry model file.
@@ -260,22 +260,23 @@ def train_surrogate_model(
     cop_target: float = 0.80,
     tag: str = "surrogate_mop",
 ) -> Dict[str, Any]:
-    """執行 optiSLang 代理模型 (MOP) 訓練工作流。
+    """Run the optiSLang metamodel training workflow and check the CoP score.
 
-    進行參數化取樣 (LHS/Sobol)、批次計算、最佳預測係數 (CoP) 評估與元模型擬合，
-    若 CoP >= cop_target 則匯出 ProxySolver；若未達標則給出自適應補點處方。
+    This tool runs LHS or Sobol sampling and fits a metamodel.
+    If CoP meets cop_target, this tool exports a ProxySolver file.
+    If CoP fails cop_target, this tool returns an adaptive sampling plan.
 
     Args:
-        workflow_config: 底層關聯分析作業配置字典 (可選)
-        design_parameters: 參數化設計變數清單 [{'name': 't', 'min': 1.0, 'max': 3.0}]
-        target_responses: 目標響應輸出清單 ['max_stress', 'max_deformation']
-        num_samples: 取樣樣本點數 (預設 50)
-        sampling_method: 採樣演算法 ('LHS' 或 'Sobol')
-        cop_target: 最佳預測係數目標合格門檻 (預設 0.80)
-        tag: 作業自訂標籤
+        workflow_config: Optional dictionary with base analysis settings.
+        design_parameters: List of variable bounds such as [{'name': 't', 'min': 1.0, 'max': 3.0}].
+        target_responses: List of output response names such as ['max_stress', 'max_deformation'].
+        num_samples: Number of sampling points. Default is 50.
+        sampling_method: Sampling algorithm ('LHS' or 'Sobol').
+        cop_target: Minimum CoP threshold. Default is 0.80.
+        tag: Custom job label.
 
     Returns:
-        包含 ok, job_id, status, sandbox_dir 或參數校驗錯誤的字典。
+        Envelope dictionary with ok, job_id, status, sandbox_dir, or error details.
     """
     logger.info(f"收到 train_surrogate_model 呼叫: samples={num_samples}, method={sampling_method}")
     # 延遲 import: 僅在實際呼叫時才載入 workflow 實作

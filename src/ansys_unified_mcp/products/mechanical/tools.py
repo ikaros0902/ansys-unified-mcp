@@ -30,11 +30,9 @@ logger = logging.getLogger("ansys-unified-mcp.products.mechanical.tools")
 
 @mcp.resource("ansys://mechanical/model-tree")
 def mechanical_model_tree_resource() -> str:
-    """唯讀讀取 Mechanical 目前模型樹（Bodies、Named Selections、Analyses），不觸發任何 Tool 呼叫額度。
+    """Read bodies, named selections, and analyses from Mechanical.
 
-    對應 Phase 3 任務 3.3（docs/reviews/2026-10-02-phase2-3-feasibility-assessment.md）。
-    內部委派 MechanicalController.run_script 執行既有 get_model_info 查詢腳本
-    （與 mechanical_get_model_info 工具共用同一段 ACT 查詢邏輯，不重複實作）。
+    This resource delegates to MechanicalController.run_script without using a tool call.
     """
     if not controller.is_connected():
         return json.dumps({"ok": False, "error": "尚未連線至 ANSYS Mechanical。"}, ensure_ascii=False)
@@ -58,10 +56,9 @@ def mechanical_model_tree_resource() -> str:
 
 @mcp.resource("ansys://mechanical/materials")
 def mechanical_materials_resource() -> str:
-    """唯讀讀取 Mechanical Engineering Data 中已載入的材料清單，不觸發任何 Tool 呼叫額度。
+    """Read loaded materials from Mechanical Engineering Data.
 
-    內部委派 MechanicalController.run_script，與 mechanical_list_materials 工具
-    共用同一段 ACT 查詢腳本。
+    This resource delegates to MechanicalController.run_script without using a tool call.
     """
     if not controller.is_connected():
         return json.dumps({"ok": False, "error": "尚未連線至 ANSYS Mechanical。"}, ensure_ascii=False)

@@ -1,0 +1,169 @@
+# -*- coding: utf-8 -*-
+# Deterministic ANSYS Mechanical boundary condition template (ASCII only).
+# Compatible with IronPython 2.7 and ACT compiled mode.
+# Forbidden constructs intentionally omitted: dynamic file loading, file path
+# dunder attributes, and direct host filesystem existence checks.
+
+import json
+
+
+def _find_named_selection(ns_name):
+    ns = None
+    for item in ExtAPI.DataModel.Project.Model.GetChildren(
+        DataModelObjectCategory.NamedSelection, True
+    ):
+        if str(item.Name) == ns_name:
+            ns = item
+            break
+    return ns
+
+
+def _count_ns_entities(ns):
+    loc = getattr(ns, "Location", None)
+    ids = getattr(loc, "Ids", None) if loc is not None else None
+    try:
+        if hasattr(ids, "Count"):
+            return int(ids.Count)
+        if ids is not None:
+            return len(ids)
+    except Exception:
+        pass
+    return 0
+
+
+def _resolve_ns_or_error(ns_name):
+    ns = _find_named_selection(ns_name)
+    if ns is None:
+        return None, 0, {
+            "ok": False,
+            "verified": False,
+            "partial_failure": False,
+            "error": "Named selection not found: " + str(ns_name),
+        }
+    count = _count_ns_entities(ns)
+    if count <= 0:
+        return None, 0, {
+            "ok": False,
+            "verified": False,
+            "partial_failure": False,
+            "entity_count": 0,
+            "error": "Named selection is empty (0 scoped entities): " + str(ns_name),
+        }
+    return ns, count, None
+
+
+def _set_vector_components(bc, values, unit):
+    bc.DefineBy = LoadDefineBy.Components
+    for key, attr in (("x", "XComponent"), ("y", "YComponent"), ("z", "ZComponent")):
+        val = values.get(key)
+        if val is not None:
+            comp = getattr(bc, attr)
+            comp.Output.SetDiscreteValue(0, Quantity(float(val), unit))
+
+
+def _dispatch():
+    op = ${operation}
+    ns_name = ${named_selection}
+    analysis_index = int(${analysis_index})
+    values = ${values}
+    if values is None:
+        values = {}
+
+    analysis = ExtAPI.DataModel.Project.Model.Analyses[analysis_index]
+
+    if op == "list":
+        bcs = [
+            {"name": str(c.Name), "type": str(c.GetType().Name)}
+            for c in analysis.Children
+        ]
+        return {"ok": True, "verified": True, "partial_failure": False, "boundary_conditions": bcs}
+
+    if op == "standard_gravity":
+        grav = analysis.AddStandardEarthGravity()
+        grav.DefineBy = LoadDefineBy.Components
+        gx = float(values.get("x", 0.0)) * 9.80665
+        gy = float(values.get("y", -1.0)) * 9.80665
+        gz = float(values.get("z", 0.0)) * 9.80665
+        grav.XComponent.Output.SetDiscreteValue(0, Quantity(gx, "m s^-2"))
+        grav.YComponent.Output.SetDiscreteValue(0, Quantity(gy, "m s^-2"))
+        grav.ZComponent.Output.SetDiscreteValue(0, Quantity(gz, "m s^-2"))
+        return {
+            "ok": True,
+            "verified": True,
+            "partial_failure": False,
+            "message": "Standard Earth Gravity added",
+        }
+
+    ns, ns_count, err = _resolve_ns_or_error(ns_name)
+    if err is not None:
+        return err
+
+    if op == "fixed_support":
+        bc = analysis.AddFixedSupport()
+        bc.Location = ns
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Fixed Support added"}
+
+    if op == "frictionless_support":
+        bc = analysis.AddFrictionlessSupport()
+        bc.Location = ns
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Frictionless Support added"}
+
+    if op == "force":
+        bc = analysis.AddForce()
+        bc.Location = ns
+        _set_vector_components(bc, values, "N")
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Force added"}
+
+    if op == "remote_force":
+        bc = analysis.AddRemoteForce()
+        bc.Location = ns
+        _set_vector_components(bc, values, "N")
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Remote Force added"}
+
+    if op == "moment":
+        bc = analysis.AddMoment()
+        bc.Location = ns
+        _set_vector_components(bc, values, "N m")
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Moment added"}
+
+    if op == "pressure":
+        bc = analysis.AddPressure()
+        bc.Location = ns
+        bc.Magnitude.Output.SetDiscreteValue(0, Quantity(float(values.get("magnitude_pa", 0.0)), "Pa"))
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Pressure added"}
+
+    if op == "displacement":
+        bc = analysis.AddDisplacement()
+        bc.Location = ns
+        bc.DefineBy = LoadDefineBy.Components
+        for key, attr in (("x_mm", "XComponent"), ("y_mm", "YComponent"), ("z_mm", "ZComponent")):
+            val = values.get(key)
+            if val is not None:
+                comp = getattr(bc, attr)
+                comp.Output.SetDiscreteValue(0, Quantity(float(val) / 1000.0, "m"))
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Displacement added"}
+
+    if op == "remote_displacement":
+        bc = analysis.AddRemoteDisplacement()
+        bc.Location = ns
+        for key, attr in (("x_mm", "XComponent"), ("y_mm", "YComponent"), ("z_mm", "ZComponent")):
+            val = values.get(key)
+            if val is not None:
+                comp = getattr(bc, attr)
+                comp.Output.SetDiscreteValue(0, Quantity(float(val) / 1000.0, "m"))
+        for key, attr in (("rot_x_deg", "XRotation"), ("rot_y_deg", "YRotation"), ("rot_z_deg", "ZRotation")):
+            val = values.get(key)
+            if val is not None:
+                comp = getattr(bc, attr)
+                comp.Output.SetDiscreteValue(0, Quantity(float(val), "deg"))
+        return {"ok": True, "verified": True, "partial_failure": False, "entity_count": ns_count, "message": "Remote Displacement added"}
+
+    return {
+        "ok": False,
+        "verified": False,
+        "partial_failure": False,
+        "error": "Unsupported boundary operation: " + str(op),
+    }
+
+
+print(json.dumps(_dispatch()))

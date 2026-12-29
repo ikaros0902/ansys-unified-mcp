@@ -21,11 +21,16 @@ from __future__ import annotations
 import asyncio
 import importlib
 import inspect
+import json
 import logging
 import time
-from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set
+from typing import Any, Callable, Dict, Iterable, List, Literal, Optional, Sequence, Set
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+
+from ansys_unified_mcp.core.routing_policy import classify_task_tier
+from ansys_unified_mcp.core.telemetry import record_tool_token_metric
+from ansys_unified_mcp.drivers.base import ExecutionModeEnum
 
 from ansys_unified_mcp.schemas.common_envelope import (
     create_error_envelope,
@@ -59,6 +64,24 @@ def normalize_domain(domain: str) -> str:
     """Normalize domain name using synonym dictionary."""
     clean = (domain or "").strip().lower()
     return DOMAIN_SYNONYMS.get(clean, clean)
+
+
+def _build_telemetry(
+    tool_name: str,
+    payload: Any,
+    routing_key: str,
+    context: Optional[Dict[str, Any]] = None,
+) -> dict[str, Any]:
+    """Build compact telemetry metadata and persist a JSONL token metric."""
+    payload_chars = len(json.dumps(payload, default=str, ensure_ascii=True))
+    routing = classify_task_tier(routing_key, context=context)
+    tier_value = routing["tier"].value
+    record_tool_token_metric(tool_name=tool_name, payload_chars=payload_chars, tier=tier_value)
+    return {
+        "payload_chars": payload_chars,
+        "recommended_tier": tier_value,
+        "recommended_model_class": routing["recommended_model_class"],
+    }
 
 
 def ensure_domain_loaded(domain: str) -> None:
@@ -319,6 +342,62 @@ class ListDomainToolsInput(BaseModel):
         ...,
         description="Target physics domain (e.g. structural, fluids, electromagnetics, optics, sound, aqwa, lumerical, chemkin, motorcad, thermal, multibody, coupling, materials, geometry, optimization, workbench, common, all).",
     )
+    detail_level: Literal["summary", "schema"] = Field(
+        default="summary",
+        description="Disclosure level: 'summary' returns compact STE-100 summaries, 'schema' returns full parameters for one tool_name.",
+    )
+    tool_name: Optional[str] = Field(
+        default=None,
+        description="Target tool name (required when detail_level is 'schema').",
+    )
+
+
+def _extract_annotations(annotations: Any) -> dict[str, bool]:
+    """Normalize FastMCP tool annotations into the standard 4-key dictionary."""
+    ann_dict = {
+        "readOnlyHint": False,
+        "destructiveHint": False,
+        "idempotentHint": False,
+        "openWorldHint": False,
+    }
+    if annotations:
+        if hasattr(annotations, "model_dump"):
+            ann_dump = annotations.model_dump()
+            ann_dict = {k: bool(ann_dump.get(k, False)) for k in ann_dict}
+        elif isinstance(annotations, dict):
+            ann_dict = {k: bool(annotations.get(k, False)) for k in ann_dict}
+    return ann_dict
+
+
+def _summarize_ste100(desc: str, tool_name: str, max_len: int = 120) -> str:
+    """Extract a concise one-line summary capped at max_len characters."""
+    raw_lines: List[str] = []
+    for line in (desc or "").splitlines():
+        stripped = line.strip()
+        if not stripped:
+            if raw_lines:
+                break
+            continue
+        if stripped.lower().startswith(("args:", "returns:", "parameters:", "note:", "notes:", "example:", "examples:")):
+            break
+        raw_lines.append(stripped)
+        if stripped.endswith("."):
+            break
+
+    text = " ".join(" ".join(raw_lines).split())
+    if not text:
+        text = f"Execute {tool_name} operation."
+
+    if len(text) <= max_len:
+        return text
+
+    cutoff = max_len - 3
+    truncated = text[:cutoff].rstrip()
+    if " " in truncated:
+        truncated = truncated.rsplit(" ", 1)[0].rstrip(" ,;:")
+    if not truncated:
+        truncated = text[:cutoff]
+    return f"{truncated}..."
 
 
 class CallDomainToolInput(BaseModel):
@@ -343,22 +422,38 @@ class CallDomainToolInput(BaseModel):
 @aliased_tool(
     name="ans_list_domain_tools",
     annotations=create_tool_annotations(read_only=True, idempotent=True),
-    description="Query and list all available tools for a physics domain with descriptions, 4-key annotations, and JSON parameter schemas.",
+    description="Discover tools in a physics domain with compact summaries by default or full JSON schema for one tool_name.",
 )
 @validate_flat_pydantic(ListDomainToolsInput)
-async def ans_list_domain_tools(domain: str) -> dict:
-    """List available tools in a physics domain.
-
-    This tool imports the domain modules on demand and returns tool metadata.
+async def ans_list_domain_tools(
+    domain: str,
+    detail_level: Literal["summary", "schema"] = "summary",
+    tool_name: Optional[str] = None,
+) -> dict:
+    """List available tools in a physics domain with two-stage progressive disclosure.
 
     Args:
         domain: Target physics domain name.
+        detail_level: 'summary' (default) returns compact STE-100 summaries without
+            JSON schemas; 'schema' returns full JSON parameters for one tool_name.
+        tool_name: Target tool name (required when detail_level is 'schema').
 
     Returns:
-        Response envelope with tool names, descriptions, annotations, and JSON schemas.
+        Response envelope with tool summaries or single-tool JSON parameter schema.
     """
     start_time = time.perf_counter()
     canonical_domain = normalize_domain(domain)
+    clean_tool_name = (tool_name or "").strip()
+
+    if detail_level == "schema" and not clean_tool_name:
+        elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+        return create_error_envelope(
+            status="error",
+            error_code="INVALID_ARGUMENTS",
+            message="Parameter 'tool_name' is required when detail_level is 'schema'.",
+            recovery_action="Call ans_list_domain_tools with detail_level='summary' first, then specify a valid tool_name.",
+            execution_time_ms=elapsed_ms,
+        )
 
     # 1. Ensure domain product modules are imported on-demand
     ensure_domain_loaded(canonical_domain)
@@ -367,11 +462,74 @@ async def ans_list_domain_tools(domain: str) -> dict:
     with internal_discovery():
         raw_tools = await mcp.list_tools()
 
-    def _module_of(tool_name: str) -> str:
-        fn = get_tool_function(tool_name)
+    def _module_of(t_name: str) -> str:
+        fn = get_tool_function(t_name)
         return getattr(fn, "__module__", "") if fn else ""
 
     DOMAIN_TOOL_INDEX.sync_tools(raw_tools, get_module=_module_of)
+
+    if detail_level == "schema":
+        canonical_target = get_canonical_name(clean_tool_name)
+        schema_entry: Optional[dict[str, Any]] = None
+
+        for t in raw_tools:
+            if t.name not in (clean_tool_name, canonical_target):
+                continue
+            if DOMAIN_TOOL_INDEX.is_tool_in_domain(t.name, canonical_domain):
+                desc = t.description or ""
+                parameters = getattr(t, "parameters", None) or {"type": "object", "properties": {}}
+                schema_entry = {
+                    "name": t.name,
+                    "description": desc,
+                    "summary_ste100": _summarize_ste100(desc, t.name),
+                    "annotations": _extract_annotations(t.annotations),
+                    "parameters": parameters,
+                }
+                break
+
+        if schema_entry is None:
+            virtual_tools = VIRTUAL_DOMAIN_TOOLS.get(canonical_domain, [])
+            for vt in virtual_tools:
+                if vt["name"] in (clean_tool_name, canonical_target):
+                    vdesc = vt.get("description", "")
+                    schema_entry = {
+                        "name": vt["name"],
+                        "description": vdesc,
+                        "summary_ste100": _summarize_ste100(vdesc, vt["name"]),
+                        "annotations": _extract_annotations(vt.get("annotations")),
+                        "parameters": vt["parameters"],
+                    }
+                    break
+
+        elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
+        if schema_entry is None:
+            return create_error_envelope(
+                status="error",
+                error_code="TOOL_NOT_FOUND",
+                message=f"Tool '{clean_tool_name}' was not found in domain '{canonical_domain}'.",
+                recovery_action=f"Call ans_list_domain_tools(domain='{domain}', detail_level='summary') to inspect available tools.",
+                execution_time_ms=elapsed_ms,
+            )
+
+        schema_data = {
+            "domain": canonical_domain,
+            "catalog": DOMAIN_CATALOG.get(canonical_domain, {}),
+            "detail_level": "schema",
+            "tool_count": 1,
+            "tools": [schema_entry],
+        }
+        telemetry = _build_telemetry(
+            tool_name="ans_list_domain_tools",
+            payload=schema_data,
+            routing_key="ans_list_domain_tools",
+            context={"detail_level": "schema"},
+        )
+        return create_response_envelope(
+            data=schema_data,
+            summary=f"Retrieved JSON schema for '{schema_entry['name']}' in domain '{canonical_domain}'.",
+            execution_time_ms=elapsed_ms,
+            telemetry=telemetry,
+        )
 
     matched_tools: list[dict[str, Any]] = []
     seen_names: Set[str] = set()
@@ -384,29 +542,10 @@ async def ans_list_domain_tools(domain: str) -> dict:
         if DOMAIN_TOOL_INDEX.is_tool_in_domain(name, canonical_domain):
             seen_names.add(name)
             desc = t.description or ""
-
-            # Extract 4-key annotations
-            ann_dict = {
-                "readOnlyHint": False,
-                "destructiveHint": False,
-                "idempotentHint": False,
-                "openWorldHint": False,
-            }
-            if t.annotations:
-                if hasattr(t.annotations, "model_dump"):
-                    ann_dump = t.annotations.model_dump()
-                    ann_dict = {k: bool(ann_dump.get(k, False)) for k in ann_dict}
-                elif isinstance(t.annotations, dict):
-                    ann_dict = {k: bool(t.annotations.get(k, False)) for k in ann_dict}
-
-            # Extract parameters JSON schema
-            parameters = getattr(t, "parameters", None) or {"type": "object", "properties": {}}
-
             matched_tools.append({
                 "name": name,
-                "description": desc,
-                "annotations": ann_dict,
-                "parameters": parameters,
+                "summary_ste100": _summarize_ste100(desc, name),
+                "annotations": _extract_annotations(t.annotations),
             })
 
     # 3. Include virtual staging tools if domain has dedicated models
@@ -416,23 +555,31 @@ async def ans_list_domain_tools(domain: str) -> dict:
             seen_names.add(vt["name"])
             matched_tools.append({
                 "name": vt["name"],
-                "description": vt["description"],
-                "annotations": vt["annotations"],
-                "parameters": vt["parameters"],
+                "summary_ste100": _summarize_ste100(vt.get("description", ""), vt["name"]),
+                "annotations": _extract_annotations(vt.get("annotations")),
             })
 
     elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
     summary = f"Discovered {len(matched_tools)} available tools for domain '{canonical_domain}'."
+    summary_data = {
+        "domain": canonical_domain,
+        "catalog": DOMAIN_CATALOG.get(canonical_domain, {}),
+        "detail_level": "summary",
+        "tool_count": len(matched_tools),
+        "tools": matched_tools,
+    }
+    telemetry = _build_telemetry(
+        tool_name="ans_list_domain_tools",
+        payload=summary_data,
+        routing_key="ans_list_domain_tools",
+        context={"detail_level": "summary"},
+    )
 
     return create_response_envelope(
-        data={
-            "domain": canonical_domain,
-            "catalog": DOMAIN_CATALOG.get(canonical_domain, {}),
-            "tool_count": len(matched_tools),
-            "tools": matched_tools,
-        },
+        data=summary_data,
         summary=summary,
         execution_time_ms=elapsed_ms,
+        telemetry=telemetry,
     )
 
 
@@ -476,15 +623,36 @@ async def ans_call_domain_tool(domain: str, tool_name: str, arguments: Optional[
             try:
                 validated = schema_model(**args)
                 elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
-                return create_response_envelope(
-                    data={
-                        "tool": target_name,
+                staging_data = {
+                    "tool": target_name,
+                    "domain": canonical_domain,
+                    "parameters": validated.model_dump(),
+                    "status": "validated_staging",
+                    "execution_mode": ExecutionModeEnum.VALIDATED_STAGING.value,
+                    "is_commercial_solver_result": False,
+                    "signoff_eligible": False,
+                    "native_solver_available": False,
+                    "verified": False,
+                    "scope_disclaimer": (
+                        "Parameters passed staging schema validation only; no commercial solver "
+                        "was executed and this result is not eligible for engineering sign-off."
+                    ),
+                    "valid_envelope": {
+                        "schema_model": schema_model.__name__,
+                        "validation_only": True,
                         "domain": canonical_domain,
-                        "parameters": validated.model_dump(),
-                        "status": "validated_staging",
                     },
+                }
+                telemetry = _build_telemetry(
+                    tool_name=target_name,
+                    payload=staging_data,
+                    routing_key=target_name,
+                )
+                return create_response_envelope(
+                    data=staging_data,
                     summary=f"Staging parameters for '{target_name}' validated successfully.",
                     execution_time_ms=elapsed_ms,
+                    telemetry=telemetry,
                 )
             except ValidationError as exc:
                 elapsed_ms = round((time.perf_counter() - start_time) * 1000.0, 2)
@@ -583,16 +751,28 @@ async def ans_call_domain_tool(domain: str, tool_name: str, arguments: Optional[
         summary = raw_result.get("summary") or f"Tool '{tool_name}' executed successfully."
         file_path = raw_result.get("file_path") or raw_result.get("path")
         sha256 = raw_result.get("sha256")
+        telemetry = _build_telemetry(
+            tool_name=target_name,
+            payload=raw_result,
+            routing_key=target_name,
+        )
         return create_response_envelope(
             data=raw_result,
             summary=summary,
             file_path=file_path,
             sha256=sha256,
             execution_time_ms=elapsed_ms,
+            telemetry=telemetry,
         )
 
+    telemetry = _build_telemetry(
+        tool_name=target_name,
+        payload=raw_result,
+        routing_key=target_name,
+    )
     return create_response_envelope(
         data=raw_result,
         summary=f"Tool '{tool_name}' executed successfully.",
         execution_time_ms=elapsed_ms,
+        telemetry=telemetry,
     )

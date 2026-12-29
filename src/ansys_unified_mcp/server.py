@@ -16,13 +16,15 @@ import os
 import ansys_unified_mcp.__main__ as _entrypoint
 from ansys_unified_mcp.shared import mcp
 
-_active_profile = os.environ.get("ANSYS_MCP_PROFILE", "all").strip().lower() or "all"
+DEFAULT_PROFILE: str = _entrypoint.DEFAULT_PROFILE
+
+_active_profile = os.environ.get("ANSYS_MCP_PROFILE", DEFAULT_PROFILE).strip().lower() or DEFAULT_PROFILE
 _entrypoint._load_server_modules(_active_profile)
 
 # Main execution callable alias
 main = _entrypoint.main
 
-__all__ = ["mcp", "main"]
+__all__ = ["DEFAULT_PROFILE", "mcp", "main"]
 
 if __name__ == "__main__":
     main()

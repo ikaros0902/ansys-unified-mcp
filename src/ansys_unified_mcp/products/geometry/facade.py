@@ -23,8 +23,10 @@ from ansys_unified_mcp.core.security_middleware import (
 )
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.products.geometry.session_state import (
-    active_record, apply_rpc_timeout, cleanup_late_modeler, construct_modeler, endpoint_key,
-    launch_lock, leased_script, resolve_endpoint_key, serialized_launch,
+    DEFAULT_CONNECT_TIMEOUT, DEFAULT_HOST, LOCAL_HOSTS, active_record,
+    apply_rpc_timeout, cleanup_late_modeler, construct_modeler, endpoint_key,
+    launch_lock, leased_script, resolve_and_validate_geometry_transport,
+    resolve_endpoint_key, serialized_launch,
 )
 
 PRODUCT = "geometry"
@@ -117,23 +119,53 @@ class GeometryController:
     def launch(
         self,
         port: Optional[int] = None,
-        host: str = "localhost",
+        host: str = DEFAULT_HOST,
         transport_mode: Optional[str] = None,
-        connect_timeout: Optional[int] = 15,
+        connect_timeout: Optional[int] = DEFAULT_CONNECT_TIMEOUT,
         rpc_timeout: Optional[int] = 180,
+        ansys_version: Optional[str] = None,
     ) -> dict:
         """Launch or connect to SpaceClaim/Discovery via PyAnsys Geometry."""
+        resolved = resolve_and_validate_geometry_transport(
+            host=host,
+            port=port,
+            transport_mode=transport_mode,
+            connect_timeout=connect_timeout,
+            ansys_version=ansys_version,
+        )
+        if not resolved["ok"]:
+            err_payload = {
+                "ok": False,
+                "error_code": resolved["error_code"],
+                "error": resolved["error"],
+            }
+            if resolved.get("recovery_action"):
+                err_payload["recovery_action"] = resolved["recovery_action"]
+            return err_payload
+
+        eff_host = resolved["host"]
+        eff_mode = resolved["transport_mode"]
+        timeout = resolved["connect_timeout"]
+        eff_port = resolved["port"]
+
         try:
-            key = resolve_endpoint_key(host, port, transport_mode)
+            key = resolve_endpoint_key(eff_host, port, eff_mode)
         except ValueError as exc:
-            return {"ok": False, "error": str(exc)}
+            return {"ok": False, "error_code": "INVALID_ARGUMENTS", "error": str(exc)}
         if registry.record(PRODUCT, key) is not None:
             record, reason = registry.acquire_live(PRODUCT, key)
             if record is None:
                 return {"ok": False, "error": f"Session {reason}."}
             try:
                 registry.set_current(PRODUCT, key)
-                return {"ok": True, "key": key, "port": port, "pid": self._local_pid(host, port), "note": "Reused existing Geometry session."}
+                return {
+                    "ok": True,
+                    "key": key,
+                    "port": port,
+                    "transport_mode": eff_mode,
+                    "pid": self._local_pid(eff_host, port),
+                    "note": "Reused existing Geometry session.",
+                }
             finally:
                 record.lock.release()
 
@@ -143,28 +175,35 @@ class GeometryController:
             return {"ok": False, "error": "ansys-geometry-core not installed."}
 
         try:
-            # 握手期間僅使用 connect_timeout，避免 wait_until_healthy 卡死；
-            # 註：在 ansys-geometry-core 0.18.4 中，_grpc_health_timeout 僅用於 __init__ 的 wait_until_healthy，
-            # apply_rpc_timeout 不會強制設定 post-connect gRPC stub deadline（連線後長操作逾時依賴外層 _run_geom_long / 執行預算）。
-            raw_connect = 15 if connect_timeout is None else connect_timeout
-            timeout = max(3, min(int(raw_connect), 30))
+            # Use connect_timeout only for handshake so wait_until_healthy does not hang;
+            # restore rpc_timeout after connecting.
             effective_rpc_timeout = 180 if rpc_timeout is None else int(rpc_timeout)
-            options = {"host": host, "timeout": timeout}
-            options["port"] = int(port if port is not None else os.environ.get("ANSRV_GEO_PORT", "50051"))
-            options["transport_mode"] = transport_mode or "insecure"
+            options = {
+                "host": eff_host,
+                "port": eff_port,
+                "timeout": timeout,
+                "transport_mode": eff_mode,
+            }
             modeler = construct_modeler(lambda: Modeler(**options), timeout)
             apply_rpc_timeout(modeler, effective_rpc_timeout)
             try:
-                registry.put(PRODUCT, key, modeler, cache={"endpoint": endpoint_key(host, port, transport_mode)})
+                registry.put(PRODUCT, key, modeler, cache={"endpoint": resolved["endpoint_key"]})
             except Exception:
                 cleanup_late_modeler(modeler)
                 raise
-            return {"ok": True, "key": key, "port": port, "pid": self._local_pid(host, port), "message": "Connected to Geometry Modeler."}
+            return {
+                "ok": True,
+                "key": key,
+                "port": port,
+                "transport_mode": eff_mode,
+                "pid": self._local_pid(eff_host, port),
+                "message": "Connected to Geometry Modeler.",
+            }
         except Exception as exc:
             return {"ok": False, "error": str(exc)}
 
     def _local_pid(self, host: str, port: Optional[int]) -> Optional[int]:
-        if host.lower() not in {"localhost", "127.0.0.1", "::1"}:
+        if host.lower() not in LOCAL_HOSTS:
             return None
         try:
             return self._find_pid(port)

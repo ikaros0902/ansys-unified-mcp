@@ -15,7 +15,7 @@ from typing import Any, Dict, Optional
 
 import numpy as np
 
-from ansys_unified_mcp.drivers.base import BaseDualTrackDriver
+from ansys_unified_mcp.drivers.base import BaseDualTrackDriver, ExecutionModeEnum
 
 logger = logging.getLogger("ansys-unified-mcp.products.aedt")
 
@@ -90,7 +90,7 @@ class AEDTDriver(BaseDualTrackDriver):
         min_s11 = min(s11_db)
         bandwidth_10db_mhz = round((f_res_ghz / q_total) * 1000.0, 1)
 
-        return {
+        payload = {
             "solver": "HFSS (Cavity Resonator Analytical Engine)",
             "resonant_frequency_ghz": round(f_res_ghz, 4),
             "effective_permittivity": round(eeff, 3),
@@ -100,6 +100,23 @@ class AEDTDriver(BaseDualTrackDriver):
             "frequencies_ghz": [round(float(x), 3) for x in freqs_ghz[::10]],
             "s11_sample_db": s11_db[::10],
         }
+        return self.with_backend_metadata(
+            payload,
+            execution_mode=ExecutionModeEnum.BENCHMARK_FALLBACK,
+            scope_disclaimer=(
+                "Solved via analytical transmission-line cavity model; not a full-wave HFSS "
+                "native solve and not eligible for engineering sign-off."
+            ),
+            valid_envelope={
+                "length_mm": length_mm,
+                "width_mm": width_mm,
+                "substrate_h_mm": substrate_h_mm,
+                "er": er,
+                "f_range_ghz": [f_start_ghz, f_stop_ghz],
+                "model_type": "analytical_cavity",
+            },
+            gates_passed=False,
+        )
 
     def solve_maxwell_magnetic_circuit(
         self,
@@ -129,7 +146,7 @@ class AEDTDriver(BaseDualTrackDriver):
         # Maxwell stress tensor attraction force (N) = B^2 * A / (2 * mu0) * 2 gaps
         force_n = (b_field_t**2 * area_m2) / mu0
 
-        return {
+        payload = {
             "solver": "Maxwell (Magnetic Circuit Analytical Engine)",
             "mmf_ampere_turns": round(mmf, 2),
             "total_reluctance_at_per_wb": round(reluctance_total, 1),
@@ -138,6 +155,24 @@ class AEDTDriver(BaseDualTrackDriver):
             "attraction_force_n": round(force_n, 2),
             "air_gap_energy_j": round(0.5 * mmf * flux_wb, 4),
         }
+        return self.with_backend_metadata(
+            payload,
+            execution_mode=ExecutionModeEnum.BENCHMARK_FALLBACK,
+            scope_disclaimer=(
+                "Solved via lumped magnetic circuit analytical formula; ignores fringing "
+                "and saturation and is not eligible for engineering sign-off."
+            ),
+            valid_envelope={
+                "current_a": current_a,
+                "turns": turns,
+                "air_gap_mm": air_gap_mm,
+                "core_area_cm2": core_area_cm2,
+                "core_ur": core_ur,
+                "core_path_length_mm": core_path_length_mm,
+                "model_type": "analytical_magnetic_circuit",
+            },
+            gates_passed=False,
+        )
 
     def extract_q3d_rlcg(
         self,
@@ -172,7 +207,7 @@ class AEDTDriver(BaseDualTrackDriver):
         # DC resistance per meter
         r_per_m = 1.0 / (copper_conductivity_sm * w * t)
 
-        return {
+        payload = {
             "solver": "Q3D Extractor (RLCG Analytical Engine)",
             "characteristic_impedance_z0_ohm": round(z0, 2),
             "effective_permittivity": round(eeff, 3),
@@ -183,3 +218,20 @@ class AEDTDriver(BaseDualTrackDriver):
             "total_inductance_nh": round(l_per_m * l_len * 1e9, 3),
             "total_resistance_mohm": round(r_per_m * l_len * 1e3, 2),
         }
+        return self.with_backend_metadata(
+            payload,
+            execution_mode=ExecutionModeEnum.BENCHMARK_FALLBACK,
+            scope_disclaimer=(
+                "Solved via analytical microstrip RLCG transmission-line equations; "
+                "not a native Q3D field solve and not eligible for engineering sign-off."
+            ),
+            valid_envelope={
+                "trace_width_um": trace_width_um,
+                "trace_thickness_um": trace_thickness_um,
+                "dielectric_height_um": dielectric_height_um,
+                "er": er,
+                "length_mm": length_mm,
+                "model_type": "analytical_microstrip_rlcg",
+            },
+            gates_passed=False,
+        )

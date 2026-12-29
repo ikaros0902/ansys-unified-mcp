@@ -13,8 +13,10 @@ from ansys_unified_mcp.core.gatekeeper.prescription import (
 from ansys_unified_mcp.core.gatekeeper.rules import BaseGateRule
 from ansys_unified_mcp.core.gatekeeper.rules.drop_impact_rules import (
     ContactIntegrityRule,
+    ContactPenetrationRule,
     CriticalTimeStepRule,
     DropVelocityVectorRule,
+    RefinementIndependenceRule,
 )
 from ansys_unified_mcp.core.gatekeeper.rules.thermal_rules import (
     NonZeroSecantCTERule,
@@ -61,6 +63,8 @@ __all__ = [
     "DropVelocityVectorRule",
     "CriticalTimeStepRule",
     "ContactIntegrityRule",
+    "ContactPenetrationRule",
+    "RefinementIndependenceRule",
     "NonZeroSecantCTERule",
     "ZeroStressReferenceTemperatureRule",
     "UnitConsistencyRule",

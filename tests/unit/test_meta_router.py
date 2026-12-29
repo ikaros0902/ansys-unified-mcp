@@ -250,15 +250,36 @@ class TestMetaRouterTools:
         assert res["status"] == "success"
         data = res["data"]
         assert data["domain"] == "fluids"
+        assert data["detail_level"] == "summary"
         assert data["tool_count"] >= 10
         tool_names = [t["name"] for t in data["tools"]]
         assert "fluent_read_case" in tool_names
 
-        # Verify tool structure
+        # Verify summary structure omits full JSON parameter schemas
         sample_tool = next(t for t in data["tools"] if t["name"] == "fluent_read_case")
         assert "annotations" in sample_tool
-        assert "parameters" in sample_tool
+        assert "summary_ste100" in sample_tool
+        assert len(sample_tool["summary_ste100"]) <= 150
+        assert "parameters" not in sample_tool
         assert "readOnlyHint" in sample_tool["annotations"]
+
+        # Verify single-tool schema lookup
+        schema_res = await ans_list_domain_tools(
+            domain="fluids",
+            detail_level="schema",
+            tool_name="fluent_read_case",
+        )
+        assert schema_res["ok"] is True
+        assert schema_res["data"]["detail_level"] == "schema"
+        assert schema_res["data"]["tool_count"] == 1
+        schema_tool = schema_res["data"]["tools"][0]
+        assert schema_tool["name"] == "fluent_read_case"
+        assert "parameters" in schema_tool
+
+        # Verify missing tool_name on schema lookup returns INVALID_ARGUMENTS
+        missing_res = await ans_list_domain_tools(domain="fluids", detail_level="schema")
+        assert missing_res["ok"] is False
+        assert missing_res["error_code"] == "INVALID_ARGUMENTS"
 
     @pytest.mark.anyio
     async def test_list_domain_tools_electromagnetics(self):
@@ -325,7 +346,12 @@ class TestMetaRouterTools:
             arguments={"port": "not_an_integer_port"},
         )
         assert res["ok"] is False
-        assert res["error_code"] in ("INVALID_ARGUMENTS", "VALIDATION_ERROR", "TOOL_EXECUTION_EXCEPTION")
+        assert res["error_code"] in (
+            "INVALID_ARGUMENTS",
+            "VALIDATION_ERROR",
+            "TOOL_EXECUTION_EXCEPTION",
+            "TOOL_EXECUTION_FAILED",
+        )
 
 
 class TestServerAliasExport:

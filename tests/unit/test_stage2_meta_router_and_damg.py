@@ -403,21 +403,23 @@ class TestMetaRouterTools:
     """測試萬能路由 Meta-Tools 之工具發現與動態調用。"""
 
     def test_ans_list_domain_tools_structural(self):
-        """驗證 ans_list_domain_tools 查詢 structural 領域，回傳完備之工具清單與 Schema。"""
+        """驗證 ans_list_domain_tools 查詢 structural 領域，預設回傳精簡摘要並支援單一工具 Schema 查詢。"""
         res = asyncio.run(ans_list_domain_tools(domain="structural"))
         assert res["ok"] is True
         assert res["status"] == "success"
         data = res["data"]
         assert data["domain"] == "structural"
+        assert data["detail_level"] == "summary"
         assert data["tool_count"] > 0
         tools = data["tools"]
 
-        # 驗證每個工具包含必要欄位：name, description, annotations, parameters
+        # 驗證每個工具包含必要摘要欄位：name, summary_ste100, annotations（不含 parameters）
         for tool_info in tools:
             assert "name" in tool_info
-            assert "description" in tool_info
+            assert "summary_ste100" in tool_info
+            assert len(tool_info["summary_ste100"]) <= 150
             assert "annotations" in tool_info
-            assert "parameters" in tool_info
+            assert "parameters" not in tool_info
 
             # 驗證 annotations 包含 4-key 布林值
             ann = tool_info["annotations"]
@@ -425,6 +427,27 @@ class TestMetaRouterTools:
             assert "destructiveHint" in ann
             assert "idempotentHint" in ann
             assert "openWorldHint" in ann
+
+        # 驗證 detail_level='schema' 搭配單一 tool_name 回傳完整 parameters
+        schema_res = asyncio.run(
+            ans_list_domain_tools(
+                domain="structural",
+                detail_level="schema",
+                tool_name="mechanical_solve_analysis",
+            )
+        )
+        assert schema_res["ok"] is True
+        assert schema_res["data"]["tool_count"] == 1
+        schema_tool = schema_res["data"]["tools"][0]
+        assert schema_tool["name"] == "mechanical_solve_analysis"
+        assert "parameters" in schema_tool
+
+        # 驗證 detail_level='schema' 缺少 tool_name 回傳 INVALID_ARGUMENTS
+        missing_res = asyncio.run(
+            ans_list_domain_tools(domain="structural", detail_level="schema", tool_name="")
+        )
+        assert missing_res["ok"] is False
+        assert missing_res["error_code"] == "INVALID_ARGUMENTS"
 
     def test_ans_list_domain_tools_virtual_staging(self):
         """驗證 ans_list_domain_tools 支援 electromagnetics 與 optics 虛擬暫存工具。"""

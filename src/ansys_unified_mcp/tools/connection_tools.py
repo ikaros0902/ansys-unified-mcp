@@ -26,6 +26,10 @@ from pathlib import Path
 from ansys_unified_mcp.shared import mcp, as_envelope as _envelope
 from ansys_unified_mcp.config import config, discover_installed_versions, set_active_version
 from ansys_unified_mcp.bridges.connection_manager import connection_manager
+from ansys_unified_mcp.core.capabilities import (
+    build_official_mcp_coverage_summary,
+    probe_official_mcp_packages,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 try:
@@ -75,6 +79,8 @@ def check_ansys_installation() -> dict:
         "cfx_pre": str(config.cfx_pre_exe),
         "cfx_pre_exists": config.cfx_pre_exe.exists(),
         "running_instances": running,
+        "official_mcp_installed": probe_official_mcp_packages(),
+        "official_mcp_coverage_summary": build_official_mcp_coverage_summary(),
     }
     return _envelope(data)
 

@@ -24,11 +24,14 @@ from ansys_unified_mcp.core.security_middleware import (
 )
 from ansys_unified_mcp.core.sessions import registry
 from ansys_unified_mcp.products.geometry.session_state import (
+    DEFAULT_CONNECT_TIMEOUT,
+    DEFAULT_HOST,
     active_record,
     apply_rpc_timeout,
     cleanup_late_modeler,
     endpoint_key,
     launch_lock,
+    resolve_and_validate_geometry_transport,
     resolve_endpoint_key,
 )
 from ansys_unified_mcp.shared import as_envelope, structured_envelope
@@ -216,6 +219,7 @@ __all__ = [
     "compute_continuous_geometry_metrics",
     "endpoint_key",
     "launch_lock",
+    "resolve_and_validate_geometry_transport",
     "resolve_endpoint_key",
 ]
 
@@ -304,15 +308,42 @@ async def _run_geom_long(fn: Callable[[Callable[[str], None]], Any], timeout_s: 
 
 async def _handle_geometry_launch(arguments: dict[str, Any]) -> dict[str, Any]:
     """Connect or auto-scan SpaceClaim/Discovery Modeler via PyAnsys Geometry."""
-    from ansys.geometry.core import Modeler
-
     loop = asyncio.get_event_loop()
     port = arguments.get("port")
-    host = arguments.get("host", "localhost")
-    transport_mode = arguments.get("transport_mode", "insecure")
-    raw_connect_val = arguments.get("connect_timeout")
-    raw_connect_timeout = int(15 if raw_connect_val is None else raw_connect_val)
-    connect_timeout = max(3, min(raw_connect_timeout, 30))
+    resolved = resolve_and_validate_geometry_transport(
+        host=arguments.get("host", DEFAULT_HOST),
+        port=port,
+        transport_mode=arguments.get("transport_mode"),
+        connect_timeout=arguments.get("connect_timeout"),
+        ansys_version=arguments.get("ansys_version"),
+    )
+    if not resolved["ok"]:
+        err_extra = (
+            {"recovery_action": resolved["recovery_action"]}
+            if resolved.get("recovery_action")
+            else {}
+        )
+        return structured_envelope(
+            ok=False,
+            verified=False,
+            error_code=resolved["error_code"],
+            error=resolved["error"],
+            **err_extra,
+        )
+
+    try:
+        from ansys.geometry.core import Modeler
+    except ImportError as exc:
+        return structured_envelope(
+            ok=False,
+            verified=False,
+            error_code="DEPENDENCY_MISSING",
+            error=f"ansys-geometry-core is not installed: {exc}",
+        )
+
+    host = resolved["host"]
+    transport_mode = resolved["transport_mode"]
+    connect_timeout = resolved["connect_timeout"]
     raw_rpc_val = arguments.get("rpc_timeout")
     rpc_timeout = int(180 if raw_rpc_val is None else raw_rpc_val)
 
@@ -374,6 +405,7 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> dict[str, Any]:
                 verified=True,
                 host=host,
                 port=int(port),
+                transport_mode=transport_mode,
                 key=key,
                 output=f"已連線 SpaceClaim ({host}:{port})",
             )
@@ -404,6 +436,7 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> dict[str, Any]:
                     verified=True,
                     host=host,
                     port=scan_port,
+                    transport_mode=transport_mode,
                     key=key,
                     output=f"已連線 SpaceClaim ({host}:{scan_port})",
                 )
@@ -425,6 +458,7 @@ async def _handle_geometry_launch(arguments: dict[str, Any]) -> dict[str, Any]:
                 verified=True,
                 host=host,
                 port=scan_port,
+                transport_mode=transport_mode,
                 key=key,
                 output=f"已連線 SpaceClaim ({host}:{scan_port})",
             )
@@ -509,13 +543,43 @@ async def call_tool(name: str, arguments: dict[str, Any],
         handoff = [False]
         handoff_token = _launch_handoff.set(handoff)
         try:
+            resolved = resolve_and_validate_geometry_transport(
+                host=arguments.get("host", DEFAULT_HOST),
+                port=arguments.get("port"),
+                transport_mode=arguments.get("transport_mode"),
+                connect_timeout=arguments.get("connect_timeout"),
+                ansys_version=arguments.get("ansys_version"),
+            )
+            if not resolved["ok"]:
+                err_extra = (
+                    {"recovery_action": resolved["recovery_action"]}
+                    if resolved.get("recovery_action")
+                    else {}
+                )
+                return _as_text_content(
+                    structured_envelope(
+                        ok=False,
+                        verified=False,
+                        error_code=resolved["error_code"],
+                        error=resolved["error"],
+                        **err_extra,
+                    )
+                )
             port = arguments.get("port")
+            eff_host = resolved["host"]
+            eff_mode = resolved["transport_mode"]
             if port is not None:
                 try:
-                    key = resolve_endpoint_key(arguments.get("host", "localhost"), port,
-                                               arguments.get("transport_mode", "insecure"))
+                    key = resolve_endpoint_key(eff_host, port, eff_mode)
                 except (TypeError, ValueError, OverflowError) as exc:
-                    return _as_text_content(structured_envelope(ok=False, verified=False, error=str(exc)))
+                    return _as_text_content(
+                        structured_envelope(
+                            ok=False,
+                            verified=False,
+                            error_code="INVALID_ARGUMENTS",
+                            error=str(exc),
+                        )
+                    )
                 if registry.record("geometry", key) is not None:
                     record, reason = registry.acquire_live("geometry", key)
                     if record is None:
@@ -526,10 +590,11 @@ async def call_tool(name: str, arguments: dict[str, Any],
                             structured_envelope(
                                 ok=True,
                                 verified=True,
-                                host=arguments.get("host", "localhost"),
+                                host=eff_host,
                                 port=int(port),
+                                transport_mode=eff_mode,
                                 key=key,
-                                output=f"已連線 SpaceClaim ({arguments.get('host', 'localhost')}:{port})",
+                                output=f"已連線 SpaceClaim ({eff_host}:{port})",
                             )
                         )
                     finally:

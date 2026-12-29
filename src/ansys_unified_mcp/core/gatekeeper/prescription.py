@@ -34,6 +34,8 @@ class ActionCodeEnum(str, Enum):
     INVERT_VELOCITY_OR_NORMAL = "INVERT_VELOCITY_OR_NORMAL"
     CONFIGURE_MASS_SCALING = "CONFIGURE_MASS_SCALING"
     DEFINE_RIGIDWALL_OR_CONTACT = "DEFINE_RIGIDWALL_OR_CONTACT"
+    REFINE_CONTACT_MESH_OR_PENALTY = "REFINE_CONTACT_MESH_OR_PENALTY"
+    REFINE_MESH_OR_TIMESTEP = "REFINE_MESH_OR_TIMESTEP"
     ASSIGN_TEMPERATURE_DEPENDENT_CTE = "ASSIGN_TEMPERATURE_DEPENDENT_CTE"
     SPECIFY_REFERENCE_TEMPERATURE = "SPECIFY_REFERENCE_TEMPERATURE"
     CONVERT_TO_CONSISTENT_UNIT_SYSTEM = "CONVERT_TO_CONSISTENT_UNIT_SYSTEM"
@@ -60,6 +62,12 @@ class CheckResult(BaseModel):
     observed_value: Dict[str, Any] = Field(default_factory=dict, description="觀測到的參數數值")
     required_threshold: Dict[str, Any] = Field(default_factory=dict, description="期望物理門檻值")
     diagnosis: str = Field(description="診斷分析說明")
+    signoff_eligible: Optional[bool] = Field(
+        default=None, description="是否具備正式工程簽收資格"
+    )
+    verdict: Optional[str] = Field(
+        default=None, description="結構化裁決 (PASS, FAIL, INCONCLUSIVE)"
+    )
     prescription: Optional[PrescriptionDetail] = Field(
         default=None, description="自愈處方箋 (若通過則為 None)"
     )
@@ -75,6 +83,9 @@ class PreFlightPrescriptionReport(BaseModel):
         description="核驗時間戳記 (ISO 8601 UTC)",
     )
     passed: bool = Field(description="是否全員放行允許送算")
+    signoff_eligible: Optional[bool] = Field(
+        default=None, description="綜合簽收資格判定"
+    )
     blocking_issues_count: int = Field(default=0, description="致命阻斷項目總數")
     warnings_count: int = Field(default=0, description="警告項目總數")
     checks: List[CheckResult] = Field(default_factory=list, description="各規則檢核明細列表")

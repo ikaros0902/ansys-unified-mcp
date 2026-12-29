@@ -1,0 +1,88 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Embedded Panel (zero token, offline)</title>
+<style>
+  body { font-family: Segoe UI, Arial, sans-serif; margin: 12px; }
+  table { border-collapse: collapse; }
+  td, th { border: 1px solid #888; padding: 2px 6px; min-width: 70px; }
+  td[contenteditable] { background: #fffff0; }
+  #msg { color: #b00; min-height: 1.2em; }
+  svg { border: 1px solid #888; background: #fafafa; margin-top: 8px; }
+</style>
+</head>
+<body>
+<h3>Layer table</h3>
+<p>Paste rows copied from Excel (Ctrl+V) while the table is focused. Columns: name, thickness (mil).</p>
+<table id="tbl">
+  <thead><tr><th>Name</th><th>Thickness</th></tr></thead>
+  <tbody id="body">
+    <tr><td contenteditable>L1</td><td contenteditable>1.4</td></tr>
+    <tr><td contenteditable>L2</td><td contenteditable>4.0</td></tr>
+  </tbody>
+</table>
+<p>Total thickness: <span id="total">0</span></p>
+<p id="msg"></p>
+<svg id="preview" width="240" height="320" xmlns="http://www.w3.org/2000/svg"></svg>
+<script>
+(function () {
+  var body = document.getElementById("body");
+  var msg = document.getElementById("msg");
+
+  function readRows() {
+    var rows = [], err = "";
+    Array.prototype.forEach.call(body.rows, function (tr, i) {
+      var t = parseFloat(tr.cells[1].textContent);
+      if (!isFinite(t) || t <= 0) { err = "Row " + (i + 1) + ": thickness must be a number > 0"; }
+      rows.push({ name: tr.cells[0].textContent.trim(), t: t });
+    });
+    return { rows: rows, err: err };
+  }
+
+  function render() {
+    var r = readRows();
+    msg.textContent = r.err;
+    var svg = document.getElementById("preview");
+    while (svg.firstChild) { svg.removeChild(svg.firstChild); }
+    if (r.err) { return; }
+    var total = r.rows.reduce(function (a, x) { return a + x.t; }, 0);
+    document.getElementById("total").textContent = total.toFixed(2);
+    var y = 10, scale = 300 / Math.max(total, 1e-9);
+    r.rows.forEach(function (x, i) {
+      var h = Math.max(x.t * scale, 2);
+      var rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+      rect.setAttribute("x", 10); rect.setAttribute("y", y);
+      rect.setAttribute("width", 220); rect.setAttribute("height", h);
+      rect.setAttribute("fill", i % 2 ? "#9bb7d4" : "#d4b79b");
+      rect.setAttribute("stroke", "#333");
+      svg.appendChild(rect);
+      y += h;
+    });
+  }
+
+  function addRow(name, thick) {
+    var tr = body.insertRow(-1);
+    [name, thick].forEach(function (v) {
+      var td = tr.insertCell(-1); td.contentEditable = "true"; td.textContent = v;
+    });
+  }
+
+  document.getElementById("tbl").addEventListener("paste", function (e) {
+    var text = (e.clipboardData || window.clipboardData).getData("text");
+    if (!text) { return; }
+    e.preventDefault();
+    while (body.rows.length) { body.deleteRow(0); }
+    text.split(/\r?\n/).forEach(function (line) {
+      if (!line.trim()) { return; }
+      var c = line.split("\t");
+      addRow(c[0] || "", c[1] || "");
+    });
+    render();
+  });
+  body.addEventListener("input", render);
+  render();
+})();
+</script>
+</body>
+</html>

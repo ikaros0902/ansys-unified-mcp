@@ -14,6 +14,7 @@ import sys
 import threading
 from typing import Sequence
 
+DEFAULT_PROFILE: str = "core"
 DEFAULT_LOG_DIR = ".runtime/logs"
 DEFAULT_LOG_MAX_BYTES = 10 * 1024 * 1024
 DEFAULT_LOG_BACKUP_COUNT = 5
@@ -21,7 +22,7 @@ DEFAULT_LOG_BACKUP_COUNT = 5
 logger = logging.getLogger("ansys-unified-mcp")
 
 _CLI_SUBCOMMANDS = frozenset(
-    {"serve", "docs-index", "apikb-query", "batch-wb", "sound-calc"}
+    {"serve", "docs-index", "apikb-query", "batch-wb", "sound-calc", "run-deterministic"}
 )
 
 
@@ -151,6 +152,11 @@ def _register_shutdown_hooks() -> None:
 
 def _load_server_modules(profile: str) -> None:
     """載入核心通用工具、依 profile 篩選的產品工具模組與 connection_manager。"""
+    from ansys_unified_mcp.tools.visibility import set_active_profile
+
+    profile = (profile or DEFAULT_PROFILE).strip().lower() or DEFAULT_PROFILE
+    set_active_profile(profile)
+
     # 核心通用診斷、文件、非同步守護與高階意圖工況工具（一律載入）
     import ansys_unified_mcp.tools.connection_tools  # noqa: F401
     import ansys_unified_mcp.tools.docs_tools  # noqa: F401
@@ -232,8 +238,8 @@ def run_mcp_server(profile: str | None = None) -> None:
     from ansys_unified_mcp.shared import mcp
 
     active_profile = (
-        profile if profile is not None else os.environ.get("ANSYS_MCP_PROFILE", "all")
-    ).strip().lower() or "all"
+        profile if profile is not None else os.environ.get("ANSYS_MCP_PROFILE", DEFAULT_PROFILE)
+    ).strip().lower() or DEFAULT_PROFILE
     logger.info("Dynamic Tool Routing active. Profile: '%s'", active_profile)
 
     _load_server_modules(active_profile)
