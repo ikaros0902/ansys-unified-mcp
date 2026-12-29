@@ -187,7 +187,7 @@ def main():
         # 稍微暫停避免觸發頻率限制
         time.sleep(0.2)
 
-    print(f"\n=== 補抓成果統計 ===", flush=True)
+    print("\n=== 補抓成果統計 ===", flush=True)
     print(f"成功抓取並生成 Markdown: {success_count} 筆")
     print(f"已確認實體歸位: {resolved_existing} 筆")
     print(f"上游已下架 (404 Not Found): {not_found_count} 筆")

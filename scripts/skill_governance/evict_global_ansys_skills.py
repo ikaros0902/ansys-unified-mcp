@@ -285,7 +285,7 @@ def main() -> int:
     to_evict, to_preserve = scan_skills(args.global_dir)
 
     if not to_evict:
-        print(f"[資訊] 全域技能目錄中未發現任何 ANSYS 重複技能（已清退完畢）。")
+        print("[資訊] 全域技能目錄中未發現任何 ANSYS 重複技能（已清退完畢）。")
         print(f"現存保留技能數：{len(to_preserve)}")
         return 0
 

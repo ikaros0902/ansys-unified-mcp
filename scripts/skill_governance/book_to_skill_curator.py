@@ -374,7 +374,7 @@ class AntiPlagiarismAnnotator:
         in_table = False
 
         def evaluate_paragraph(para_lines: List[str], start_line: int):
-            content = " ".join(l.strip() for l in para_lines if l.strip())
+            content = " ".join(line.strip() for line in para_lines if line.strip())
             if not content:
                 return
             # 排除標題、列表、引用或表格行
@@ -807,7 +807,7 @@ class MarkdownCircuitBreaker:
             return text
 
         # 檢查是否已有目錄
-        if any("## 目錄" in l or "Table of Contents" in l for l in lines[:50]):
+        if any("## 目錄" in line or "Table of Contents" in line for line in lines[:50]):
             return text
 
         toc_block = cls.generate_toc(text)
@@ -983,7 +983,7 @@ class BookToSkillCurator:
                     )
                 )
             elif len(lines) > MarkdownCircuitBreaker.TOC_LINE_THRESHOLD:
-                if not any("## 目錄" in l or "Table of Contents" in l for l in lines[:50]):
+                if not any("## 目錄" in line or "Table of Contents" in line for line in lines[:50]):
                     all_violations.append(
                         SieveViolation(
                             file_path=rel_path,

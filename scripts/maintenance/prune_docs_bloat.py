@@ -206,7 +206,7 @@ def main():
         print("[OK] 清理後核心資料庫 100% 健全完整！", flush=True)
 
     total_est_freed_gb = (clean_backup_bytes + cat_bytes + kd_freed_bytes) / (1024*1024*1024) + 6.21 + 1.69
-    print(f"\n=== 預估瘦身總結 ===", flush=True)
+    print("\n=== 預估瘦身總結 ===", flush=True)
     print(f"預估釋放磁碟空間: 約 {total_est_freed_gb:.2f} GB", flush=True)
     if not args.apply:
         print("提示：目前為預覽模式，請加上 --apply 正式執行瘦身。", flush=True)
