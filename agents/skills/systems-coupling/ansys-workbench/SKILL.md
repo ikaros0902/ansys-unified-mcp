@@ -33,6 +33,7 @@ description: Manage Ansys Workbench projects, design points, and journal automat
 | [api_and_workflows.md](references/api_and_workflows.md) | Workbench v261 Schematic、Parameters 與 DesignPoint 指南 |
 | [official_examples.md](references/official_examples.md) | 官方 Workbench 自動化範例入口 |
 | [engineering_checklist.md](references/engineering_checklist.md) | 橋接模式選型、單位表達式與 Journal 限制清單 |
+| [workbench_automation_guide.md](references/workbench_automation_guide.md) | Workbench 專案自動化、系統建立、參數與日誌實務指南 |
 | [verify_workbench_baseline.py](scripts/verify_workbench_baseline.py) | 設計點 CSV 解析基準與環境預檢腳本 |
 
 ## 物理與工程 Don'ts

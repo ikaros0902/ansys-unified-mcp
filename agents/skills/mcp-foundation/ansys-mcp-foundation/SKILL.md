@@ -30,6 +30,8 @@ description: Universal foundation and session router for ANSYS Unified MCP. Use 
 | 材料特性、複合材料鋪層、電子可靠度疲勞 | `materials-reliability` | [ANSYS 技能總索引](../../README.md) / [ansys-sherlock](../../materials-reliability/ansys-sherlock/SKILL.md) |
 | CAD 前處理、簡化去特徵、網格品質劃分 | `geometry-meshing` | [ANSYS 技能總索引](../../README.md) / [ansys-spaceclaim](../../geometry-meshing/ansys-spaceclaim/SKILL.md) |
 | 通用錯誤碼排查與診斷指南 | `mcp-foundation` | [ansys-error-catalog](../ansys-error-catalog/SKILL.md) |
+| PyAnsys 套件快速指南彙編 | `mcp-foundation` | [pyansys_quick_guides.md](references/pyansys_quick_guides.md) |
+| 生態系 MCP 與外部 AI 技能索引（含 STK 說明） | `mcp-foundation` | [ecosystem_mcp_catalog.md](references/ecosystem_mcp_catalog.md) |
 
 ## 官方文檔與 APIKB 動態查詢強制令
 

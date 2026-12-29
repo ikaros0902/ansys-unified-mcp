@@ -69,6 +69,7 @@ flowchart LR
 |---|---|---|
 | ACT API 存在性與簽名查證 | `api_search(query, product="mechanical")` / `api_validate_script(code, product="mechanical")` | 撰寫 ACT 腳本前先查證類別/成員是否存在，避免幻覺 API；查手冊細節改用 `search_ansys_docs` |
 | 材料導入與批次映射 | [`references/materials.md`](references/materials.md) | XML 材料庫匯入、EngineeringData、溫變非線性屬性指派 |
+| 雙軌材料指派與螺栓預載 | [`references/material_assignment_and_bolt_preload.md`](references/material_assignment_and_bolt_preload.md) | BOM／關鍵字雙軌指派、未指定部件隔離、Part-Safe 分組與 `compiled="true"` embedded-source 預載螺栓模式 |
 | 超彈性/黏彈性材料模型選型 | [`references/hyperelastic_viscoelastic_materials.md`](references/hyperelastic_viscoelastic_materials.md) | Mooney-Rivlin/Yeoh/Ogden 選型決策表、Drucker 穩定性檢查、Prony series、WLF/TN 時溫等效 |
 | 網格尺寸、方法與品質檢驗 | [`references/mesh.md`](references/mesh.md) | Sizing、Method、網格品質量化評估標準 (Skewness/Orthogonal) |
 | 接觸對建立、穿透與震盪 | [`references/connections_and_contacts.md`](references/connections_and_contacts.md) | 接觸對公式、法向剛度、Pinball 範圍、穩定化阻尼 |
@@ -80,6 +81,9 @@ flowchart LR
 | 疲勞分析標準流程 | [`references/fatigue_analysis_standards.md`](references/fatigue_analysis_standards.md) | S-N 曲線、Goodman/Soderberg/Gerber 平均應力修正、Miner's Rule 累積損傷 |
 | 多物理場耦合、CFD 負載映射與過渡 | [`references/multiphysics_mapping.md`](references/multiphysics_mapping.md) | 熱-結構弱耦合、Fluent 壓力/HTC 映射、聖維南平滑準則 |
 | 求解報錯（主元錯誤、不收斂）自愈 | [`references/solver_diagnostics.md`](references/solver_diagnostics.md) | Pivot Error、Convergence Failure 自愈對策表 |
+| 腳本開發總覽 | [`references/mechanical_scripting_overview.md`](references/mechanical_scripting_overview.md) | Mechanical ACT 腳本架構與核心物件導覽 |
+| DataModel 選取與走訪 | [`references/mechanical_datamodel_selection.md`](references/mechanical_datamodel_selection.md) | 樹狀結構走訪、Named Selection 與幾何拓撲選取範例 |
+| 結果後處理與提取 | [`references/mechanical_results_processing.md`](references/mechanical_results_processing.md) | 結果讀取器、應力變形提取與 CSV/雲圖導出模式 |
 
 示範腳本推薦：
 - [`scripts/run_static_structural_demo.py`](scripts/run_static_structural_demo.py)：標準靜態剛強度與模態分析 ACT 示範。

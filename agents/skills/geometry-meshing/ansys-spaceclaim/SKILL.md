@@ -48,7 +48,11 @@ description: "Model and inspect geometry in SpaceClaim or PyAnsys Geometry. Use 
 | **版本與 Session** | [`references/native_session_and_versions.md`](references/native_session_and_versions.md) | `SpaceClaim.Api` 載入、單位與更新步進 |
 | **實體選擇器** | [`references/native_selection.md`](references/native_selection.md) | `Selection` 拓撲過濾與 `PowerSelection` |
 | **特徵與拓撲命令** | [`references/native_commands.md`](references/native_commands.md) | `Midsurface` 中面、`ForceShare` 拓撲共享、`Fill` 填補 |
+| **RM 群組、Defeature 與大地平面** | [`references/rm_group_and_defeature_workflow.md`](references/rm_group_and_defeature_workflow.md) | RM 孔邊配對、`Defeature` 簡化、Share Topology NS、落摔大地平面與模板 [`scripts/sc_rm_group_template.py`](scripts/sc_rm_group_template.py) |
 | **原生草圖** | [`references/native_sketch_and_geometry.md`](references/native_sketch_and_geometry.md) | `SketchRectangle`、`Point2D` 原生幾何建構 |
+| **SpaceClaim 幾何指南** | [`references/sc_geometry_guide.md`](references/sc_geometry_guide.md) | 原生幾何 API 主題索引與快速導覽 |
+| **實體建模與變換** | [`references/sc_solid_modeling.md`](references/sc_solid_modeling.md) | 實體建模、布林操作、矩陣幾何變換與邊特徵範例 |
+| **Wizard 控制與介面** | [`references/sc_wizard_control.md`](references/sc_wizard_control.md) | SpaceClaim ACT Wizard 介面、屬性與互動控制模式 |
 | **BGA 錫球、焊盤與陣列幾何** | [`references/simplification/bga_parameters.md`](references/simplification/bga_parameters.md)、[`scripts/bga_ball_creator.ironpy`](scripts/bga_ball_creator.ironpy)／[`scripts/bga_array_creator.ironpy`](scripts/bga_array_creator.ironpy)（範例）；MCP `geometry_create_bga_array` 在目前 Geometry session 載入封裝腳本，尺寸參數使用 mm |
 | **Named Selection／Remote Point 跨產品命名與消費** | [`references/named_selections/naming_convention_reference.md`](references/named_selections/naming_convention_reference.md)、[`cross_product_consumption_matrix.md`](references/named_selections/cross_product_consumption_matrix.md)、[`Mechanical contact guard`](../../structural-mechanics/ansys-mechanical/references/connections/contact_verification_and_overconstraint_guard.md) |
 | **常見錯誤排查** | [`ansys-error-catalog`](../../mcp-foundation/ansys-error-catalog/references/spaceclaim_pygeometry.md) | 唯讀屬性、編碼陷阱與確定性建構模式 |

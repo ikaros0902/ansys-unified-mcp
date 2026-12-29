@@ -32,6 +32,9 @@ description: Automate Ansys Discovery geometry preparation and interactive model
 | [api_and_workflows.md](references/api_and_workflows.md) | 知識字典摘錄：Add-In 生命週期、9 大互動模式與 Document/Part 階層 |
 | [official_examples.md](references/official_examples.md) | 官方範例索引與來源追蹤 |
 | [engineering_checklist.md](references/engineering_checklist.md) | SI 單位與精度判等、Master/Occurrence 座標轉換與 Add-In Manifest 檢核 |
+| [discovery_api_ref_part1.md](references/discovery_api_ref_part1.md) | 社群 API 參考 (1/3)：總覽、核心命名空間、幾何建立、選取與布林/邊操作 |
+| [discovery_api_ref_part2.md](references/discovery_api_ref_part2.md) | 社群 API 參考 (2/3)：Live Physics 模擬設定、結果匯出與最佳實踐 |
+| [discovery_api_ref_part3.md](references/discovery_api_ref_part3.md) | 社群 API 參考 (3/3)：常見模式、排錯、進階主題、版本遷移與材料附錄 |
 | [verify_discovery_baseline.py](scripts/verify_discovery_baseline.py) | 環境預檢與邊界框體積 JSON 基準驗證腳本（支援 `--help` / `--dry-run`） |
 
 ## 工程 Don'ts

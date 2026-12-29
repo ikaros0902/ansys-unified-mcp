@@ -39,6 +39,7 @@ flowchart TD
 | **MOP 元模型** | `references/mop_metamodel.md` | MOP 最佳模型競賽架構（多項式/MLS/Kriging/MLP）、最佳子空間搜索、ProxySolver 導出與毫秒級推論。 |
 | **最佳化演算法** | `references/optimization_algorithms.md` | 局部梯度法 (`NLPQLPActor`) vs 全域啟發式 (`NOAActor` / `EAActor`)、多目標 Pareto 前沿解集提取。 |
 | **判斷力庫** | `references/optislang_judgment.md` | CoP、共線性與驗證誤差的案例化解讀；失敗設計點與外推風險。 |
+| **最佳化工作坊指南** | [`references/optislang_optimization_workshop_guide.md`](references/optislang_optimization_workshop_guide.md) | 端到端參數最佳化工作坊流程與跨工具串接參考。 |
 | **自動化腳本** | `scripts/setup_mop_workflow_demo.py` | 完整 optiSLang 原生 Python 流程建立腳本，內建 CoP 評估、TSI 降維過濾與過擬合警示模組。 |
 
 ---

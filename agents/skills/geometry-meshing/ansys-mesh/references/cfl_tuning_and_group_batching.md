@@ -146,3 +146,18 @@ LS-DYNA 的全域時間步 $\Delta t_{\text{global}} = \min_e(\Delta t_e)$ 取�
 ### 3. 與本文件既有 Group Batching 演算法的分工
 
 本節描述的是「網格策略選用」層級的判斷（CFD 網格是否該沿用），與第一~四節 `MECH_MeshTuner` 的「零件尺寸數值調優」層級互補：前者決定要不要帶著 Inflation 層進入顯式網格，後者負責在確定網格策略後，針對已存在的個別零件尺寸進行高效率的 CFL 達標調優。
+
+---
+
+## 六、One-Click AutoMesh V6 策略對照與演進摘要
+
+本節對照進階自動化調優器（V6）與既有 [`scripts/cfl_mesh_tuner_fast.py`](../scripts/cfl_mesh_tuner_fast.py)（Option B 動態隔離通用版）之關鍵策略差異，供選型時參考。既有已驗證腳本維持不變，不擅自重寫。
+
+| 策略維度 | 既有 `cfl_mesh_tuner_fast.py` (Option B) | V6 One-Click AutoMesh 演進策略 | 工程取捨重點 |
+| :--- | :--- | :--- | :--- |
+| **孔邊 Washer 範圍** | 不自動新增孔邊 Washer | 新增 `SHEET_WASHER`（預設 `False`），僅對薄殼/鈑金件 `Scr_RM_grp` 孔邊施加 1 層 Washer，取代舊版全類別 `ENABLE_EDGE_WASHER` | 避免對厚實體件孔邊過度細分拖累顯式 $\Delta t$ |
+| **Sweep 策略與面搜尋** | 依既有 Sizing 調整尺寸 | `P3B_SWEEP = True` 但預設僅啟用 `Src/Trg Selection = Program Controlled`（auto `Src/Trg`），跳過手動 Source/Target 面候選搜尋與 Thin Sweep | 大幅降低 Phase 3b 嘗試次數與失敗回退耗時 |
+| **Wedge / Pyramid 檢查** | 僅追蹤 CFL 與是否完成劃分 | 放寬 wedge 比例限制（`WEDGE_MAX_FRAC = SWEEP_WEDGE_MAX_FRAC = 1.0`），但**仍嚴格禁止 pyramid 過渡單元**；`MultiZone` free mesh 偏好 Tetra（無 pyramid） | 避免在 hex/tet 交界面產生扁平 pyramid 造成極小 $L_{c,\min}$ |
+| **Phase 4 尺寸掃描順序** | `Floating Range` / `Fixed Range` / `Percentage Range`，達標即鎖定並 Suppress | 先執行 `max -> min` 遞減掃描（Solid `3.0 -> 1.0`、Shell `4.0 -> 1.0`，step `0.5`），跳過既有尺寸；達標早停，未達標則以 2% 雜訊門檻保留最佳 $\Delta t$（champion rule），最後才做退化元素 fallback 與局部特徵控制 | 減少不必要的局部控制嘗試與外推失真 |
+| **選取保護與全模型讀取** | 處理全部未抑制（Unsuppressed）Body | `REQUIRE_SELECTION = True`（未選取即中止不更動模型）；先依名稱篩選 Named Selection 再讀取 `Location`，減少大型裝配體掃描耗時；支援 `USE_MESH_COPY` 原生網格複製 | 適合 200+ 件裝配體的局部快速重調與相同件批次複用 |
+| **薄殼方法開關** | 沿用既有 Mesh Method | 新增 `SHELL_PRIME_METHOD`（`True` 用 Prime，`False` 用 Quad Dominant）與 `ENABLE_EDGE_SIZING` 獨立開關 | 與面板勾選項直接對應，便於可控比較 |
