@@ -28,13 +28,47 @@ class TestContactPenetrationRule:
     """驗證接觸幾何穿透深度閘門 (GATE-DRP-004)。"""
 
     def test_preflight_omission_preserves_passed_status(self) -> None:
-        """前置檢核未提供 max_penetration_mm 時，必須回傳 PASSED (INFO) 以相容 pre-flight 流程。"""
+        """前置檢核 (預設 pre_flight) 未提供 max_penetration_mm 時，必須回傳 PASSED (INFO) 以相容 pre-flight 流程。"""
         rule = ContactPenetrationRule()
-        res = rule.check({"velocity_vector": [0.0, 0.0, -4429.0]})
-        assert res.rule_id == "GATE-DRP-004"
-        assert res.status == RuleStatusEnum.PASSED
-        assert res.severity == SeverityEnum.INFO
-        assert res.prescription is None
+        for ctx in (
+            {"velocity_vector": [0.0, 0.0, -4429.0]},
+            {"velocity_vector": [0.0, 0.0, -4429.0], "phase": None},
+            {"velocity_vector": [0.0, 0.0, -4429.0], "phase": "pre_flight"},
+            {"velocity_vector": [0.0, 0.0, -4429.0], "phase": "Pre_Flight"},
+        ):
+            res = rule.check(ctx)
+            assert res.rule_id == "GATE-DRP-004"
+            assert res.status == RuleStatusEnum.PASSED
+            assert res.severity == SeverityEnum.INFO
+            assert res.observed_value["phase"] == "pre_flight"
+            assert res.prescription is None
+
+    def test_post_solve_missing_penetration_is_blocked(self) -> None:
+        """求解後 (post_solve) 若仍缺少 max_penetration_mm，必須 BLOCKED 且禁止簽收，避免 silently pass。"""
+        rule = ContactPenetrationRule()
+        for raw_phase in ("post_solve", "  POST_SOLVE  "):
+            res = rule.check({"phase": raw_phase})
+            assert res.rule_id == "GATE-DRP-004"
+            assert res.status == RuleStatusEnum.BLOCKED
+            assert res.severity == SeverityEnum.FATAL
+            assert res.signoff_eligible is False
+            assert res.verdict == "FAIL"
+            assert res.observed_value == {"max_penetration_mm": None, "phase": "post_solve"}
+            assert res.prescription is not None
+            assert res.prescription.action_code == ActionCodeEnum.REFINE_CONTACT_MESH_OR_PENALTY.value
+            assert res.prescription.code_snippet.isascii()
+
+        res_ok = rule.check({"phase": "post_solve", "max_penetration_mm": 0.05, "max_allowed_mm": 0.5})
+        assert res_ok.status == RuleStatusEnum.PASSED
+        assert res_ok.signoff_eligible is True
+        assert res_ok.verdict == "PASS"
+        assert res_ok.observed_value["phase"] == "post_solve"
+
+        with pytest.raises(ValueError, match="phase"):
+            rule.check({"phase": "unknown_phase"})
+
+        with pytest.raises(ValueError, match="phase type"):
+            rule.check({"phase": 123})
 
     def test_low_hourglass_but_excessive_penetration_blocked_in_signoff(self) -> None:
         """BDD-04 核心情境：即使 HG/IE=3.2% (<5%)，只要穿透 3.19 mm > 0.10 mm，signoff 模式必須 BLOCKED。"""

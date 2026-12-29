@@ -4,8 +4,10 @@
 from __future__ import annotations
 
 import asyncio
+from decimal import Decimal
 import inspect
 import json
+import threading
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -183,11 +185,46 @@ def test_bdd07_invalid_arguments_and_transport_mode_fail_fast():
         assert env["ok"] is False
         assert env["error_code"] == "INVALID_ARGUMENTS"
 
-    # Invalid port
-    for bad_port in (0, -1, 65536):
+    # Invalid port (consistent error message across facade and endpoint_key)
+    expected_port_msg = "port must be an integer between 1 and 65535"
+    for bad_port in (0, -1, 65536, 1234.5, 50051.0, Decimal("50051.5"), "50_051", "abc", 1 + 0j, True, False):
         res_facade = facade.controller.launch(port=bad_port)
         assert res_facade["ok"] is False
         assert res_facade["error_code"] == "INVALID_ARGUMENTS"
+        assert res_facade["error"] == expected_port_msg
+        with pytest.raises(ValueError, match=f"^{expected_port_msg}$"):
+            session_state.endpoint_key("127.0.0.1", bad_port, "wnua", platform="windows")
+
+    # Positive float connect_timeout preserves precision instead of truncating to 0
+    res_float_timeout = session_state.resolve_and_validate_geometry_transport(
+        host="127.0.0.1",
+        port=50051,
+        connect_timeout=0.5,
+        ansys_version="unavailable",
+        platform="windows",
+    )
+    assert res_float_timeout["ok"] is True
+    assert res_float_timeout["connect_timeout"] == pytest.approx(0.5)
+
+    for bad_timeout in (
+        0.0,
+        -0.1,
+        threading.TIMEOUT_MAX + 1,
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        True,
+        False,
+    ):
+        res_bad_timeout = session_state.resolve_and_validate_geometry_transport(
+            host="127.0.0.1",
+            port=50051,
+            connect_timeout=bad_timeout,
+            ansys_version="unavailable",
+            platform="windows",
+        )
+        assert res_bad_timeout["ok"] is False
+        assert res_bad_timeout["error_code"] == "INVALID_ARGUMENTS"
 
     # Remote host given wnua or uds
     for local_mode in ("wnua", "uds"):

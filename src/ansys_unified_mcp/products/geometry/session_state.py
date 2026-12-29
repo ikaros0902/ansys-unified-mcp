@@ -4,11 +4,12 @@ import concurrent.futures
 import logging
 import math
 import os
+import re
 import sys
 from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from threading import Event, Lock, Thread, local
+from threading import TIMEOUT_MAX, Event, Lock, Thread, local
 from typing import Any, Optional
 
 from ansys_unified_mcp.core.pyansys_guardrails import (
@@ -27,7 +28,26 @@ active_record = ContextVar("geometry_active_record", default=None)
 launch_lock = Lock()
 _launch_state = local()
 _CLOSE_CLEANUP_TIMEOUT_S = 5.0
+_PORT_ERROR_MSG = "port must be an integer between 1 and 65535"
 logger = logging.getLogger(__name__)
+
+
+def _parse_port(port: Any) -> int:
+    """Parse TCP port from a non-bool int or pure ASCII decimal string in 1..65535."""
+    if isinstance(port, bool):
+        raise ValueError(_PORT_ERROR_MSG)
+    if isinstance(port, int):
+        parsed_port = port
+    elif isinstance(port, str):
+        text = port.strip()
+        if not re.fullmatch(r"[0-9]+", text):
+            raise ValueError(_PORT_ERROR_MSG)
+        parsed_port = int(text)
+    else:
+        raise ValueError(_PORT_ERROR_MSG)
+    if not 1 <= parsed_port <= 65535:
+        raise ValueError(_PORT_ERROR_MSG)
+    return parsed_port
 
 
 def _is_docker_env() -> bool:
@@ -171,11 +191,7 @@ def endpoint_key(
         mode = str(transport_mode).strip().lower()
 
     port_val = port if port is not None else os.environ.get("ANSRV_GEO_PORT", "50051")
-    if isinstance(port_val, bool):
-        raise ValueError("port must be between 1 and 65535")
-    parsed_port = int(port_val)
-    if not 1 <= parsed_port <= 65535:
-        raise ValueError("port must be between 1 and 65535")
+    parsed_port = _parse_port(port_val)
 
     if is_local and mode == default_local_mode:
         return str(parsed_port)
@@ -224,27 +240,16 @@ def resolve_and_validate_geometry_transport(
     is_local = clean_host.lower() in LOCAL_HOSTS
 
     raw_port = port if port is not None else os.environ.get("ANSRV_GEO_PORT", "50051")
-    if isinstance(raw_port, bool):
-        return {
-            "ok": False,
-            "error_code": "INVALID_ARGUMENTS",
-            "error": "port must be between 1 and 65535",
-        }
     try:
-        parsed_port = int(raw_port)
-    except (TypeError, ValueError, OverflowError):
+        parsed_port = _parse_port(raw_port)
+    except ValueError as exc:
         return {
             "ok": False,
             "error_code": "INVALID_ARGUMENTS",
-            "error": "port must be between 1 and 65535",
-        }
-    if not 1 <= parsed_port <= 65535:
-        return {
-            "ok": False,
-            "error_code": "INVALID_ARGUMENTS",
-            "error": "port must be between 1 and 65535",
+            "error": str(exc),
         }
 
+    effective_timeout: int | float
     if connect_timeout is None:
         effective_timeout = DEFAULT_CONNECT_TIMEOUT
     else:
@@ -268,7 +273,13 @@ def resolve_and_validate_geometry_transport(
                 "error_code": "INVALID_ARGUMENTS",
                 "error": "connect_timeout must be greater than 0.",
             }
-        effective_timeout = max(1, int(numeric_timeout))
+        if numeric_timeout > TIMEOUT_MAX:
+            return {
+                "ok": False,
+                "error_code": "INVALID_ARGUMENTS",
+                "error": f"connect_timeout must be <= {TIMEOUT_MAX}.",
+            }
+        effective_timeout = connect_timeout if isinstance(connect_timeout, int) else numeric_timeout
 
     is_win = _resolve_is_windows(platform=platform, is_docker=is_docker)
     default_local_mode = "wnua" if is_win else "uds"

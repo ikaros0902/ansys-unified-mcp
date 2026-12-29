@@ -295,16 +295,51 @@ class ContactPenetrationRule(BaseGateRule):
         if raw_pen is None:
             raw_pen = context.get("max_contact_penetration_mm")
 
-        # 前置檢核若未提供後處理穿透深度，維持放行以相容 pre-flight 流程
+        raw_phase = context.get("phase")
+        if raw_phase is None:
+            phase = "pre_flight"
+        elif isinstance(raw_phase, str):
+            phase = raw_phase.strip().lower()
+        else:
+            raise ValueError(
+                f"Unsupported phase type: {type(raw_phase).__name__}; expected 'pre_flight' or 'post_solve'."
+            )
+        if phase not in {"pre_flight", "post_solve"}:
+            raise ValueError(f"Unsupported phase: {phase!r}; expected 'pre_flight' or 'post_solve'.")
+
+        # 區分 pre_flight（尚未求解）與 post_solve（求解後缺漏穿透值必須阻斷簽收）
         if raw_pen is None:
+            if phase == "post_solve":
+                return CheckResult(
+                    rule_id=self.rule_id,
+                    rule_name=self.rule_name,
+                    status=RuleStatusEnum.BLOCKED,
+                    severity=SeverityEnum.FATAL,
+                    observed_value={"max_penetration_mm": None, "phase": phase},
+                    required_threshold={"max_allowed_mm": self.DEFAULT_MAX_ALLOWED_MM, "phase": phase},
+                    diagnosis=(
+                        "求解後 (post_solve) 缺少接觸穿透深度 (max_penetration_mm)，"
+                        "無法確認接觸幾何完整性，強制阻斷簽收！"
+                    ),
+                    signoff_eligible=False,
+                    verdict="FAIL",
+                    prescription=PrescriptionDetail(
+                        action_code=ActionCodeEnum.REFINE_CONTACT_MESH_OR_PENALTY.value,
+                        suggested_fix="請於後處理階段提取並提供 max_penetration_mm (mm) 後再執行簽收檢核。",
+                        code_snippet=(
+                            "# Extract post-solve maximum contact penetration (mm) before signoff\n"
+                            "res = gatekeeper.check_contact_penetration(max_penetration_mm=0.05, max_allowed_mm=0.5)"
+                        ),
+                    ),
+                )
             return CheckResult(
                 rule_id=self.rule_id,
                 rule_name=self.rule_name,
                 status=RuleStatusEnum.PASSED,
                 severity=SeverityEnum.INFO,
-                observed_value={"max_penetration_mm": None},
-                required_threshold={"max_allowed_mm": self.DEFAULT_MAX_ALLOWED_MM},
-                diagnosis="未提供接觸穿透深度 (max_penetration_mm)，略過後處理穿透檢核。",
+                observed_value={"max_penetration_mm": None, "phase": phase},
+                required_threshold={"max_allowed_mm": self.DEFAULT_MAX_ALLOWED_MM, "phase": phase},
+                diagnosis="前置檢核 (pre_flight) 未提供接觸穿透深度 (max_penetration_mm)，略過後處理穿透檢核。",
                 prescription=None,
             )
 
@@ -324,7 +359,7 @@ class ContactPenetrationRule(BaseGateRule):
                 rule_name=self.rule_name,
                 status=RuleStatusEnum.BLOCKED,
                 severity=SeverityEnum.FATAL,
-                observed_value={"max_penetration_mm": raw_pen, "max_allowed_mm": raw_allowed},
+                observed_value={"max_penetration_mm": raw_pen, "max_allowed_mm": raw_allowed, "phase": phase},
                 required_threshold={"max_allowed_mm": self.DEFAULT_MAX_ALLOWED_MM},
                 diagnosis=f"接觸穿透檢核參數格式無效: {exc}",
                 signoff_eligible=False,
@@ -348,6 +383,7 @@ class ContactPenetrationRule(BaseGateRule):
             "thickness_mm": thickness_mm,
             "penetration_to_thickness_ratio": ratio,
             "diagnostic_mode": mode,
+            "phase": phase,
         }
         if hg_pct is not None:
             observed["hourglass_energy_ratio_pct"] = float(hg_pct)
