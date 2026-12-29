@@ -1,6 +1,6 @@
 # ANSYS Skills Index
 
-依 ANSYS 模組分類的唯一技能總索引（共 42 個技能，13 個模組分類）。每個技能均以 `SKILL.md` 為入口，遵循 4-Folder Anatomy 規範。
+依 ANSYS 模組分類的唯一技能總索引（共 40 個 `SKILL.md` + 1 個子技能 `TRACK2_SKILL.md`，12 個模組分類）。每個主技能均以 `SKILL.md` 為入口，遵循 4-Folder Anatomy 規範。
 
 ## 領域路由總表（原 9 個空殼 `domains/*` 收斂整合）
 
@@ -18,14 +18,11 @@
 | 海事水動力與聲學 | `multiphysics` | [ansys-aqwa-sound](multiphysics/ansys-aqwa-sound/SKILL.md) |
 | Workbench 協同、系統耦合、數位孿生、最佳化 | `systems-coupling` | [ansys-workbench](systems-coupling/ansys-workbench/SKILL.md)、[ansys-system-coupling](systems-coupling/ansys-system-coupling/SKILL.md)、[ansys-twin-scade](systems-coupling/ansys-twin-scade/SKILL.md)、[ansys-optislang](systems-coupling/ansys-optislang/SKILL.md) |
 | AI 代理模型 | `optimization-surrogates` | [ansys-simai](optimization-surrogates/ansys-simai/SKILL.md) |
-| 後處理動態報告與文檔轉換 | `documentation` | [ansys-ensight-adr](documentation/ansys-ensight-adr/SKILL.md)、[pdf-to-md](documentation/pdf-to-md/SKILL.md) |
 
 ## 全量技能清冊
 
 | 技能 | 模組 |
 |---|---|
-| [ansys-ensight-adr](documentation/ansys-ensight-adr/SKILL.md) | documentation |
-| [pdf-to-md](documentation/pdf-to-md/SKILL.md) | documentation |
 | [ansys-hfss](electromagnetics/ansys-hfss/SKILL.md) | electromagnetics |
 | [ansys-maxwell](electromagnetics/ansys-maxwell/SKILL.md) | electromagnetics |
 | [ansys-motorcad](electromagnetics/ansys-motorcad/SKILL.md) | electromagnetics |
@@ -41,6 +38,7 @@
 | [ansys-acp-granta](materials-reliability/ansys-acp-granta/SKILL.md) | materials-reliability |
 | [ansys-sherlock](materials-reliability/ansys-sherlock/SKILL.md) | materials-reliability |
 | [pcb-warpage-analysis](materials-reliability/pcb-warpage-analysis/SKILL.md) | materials-reliability |
+| [pcb-warpage-analysis / TRACK2_SKILL (子技能)](materials-reliability/pcb-warpage-analysis/references/odb_workflow/TRACK2_SKILL.md) | materials-reliability |
 | [act-extension-development](mcp-foundation/act-extension-development/SKILL.md) | mcp-foundation |
 | [ansys-error-catalog](mcp-foundation/ansys-error-catalog/SKILL.md) | mcp-foundation |
 | [ansys-mcp-foundation](mcp-foundation/ansys-mcp-foundation/SKILL.md) | mcp-foundation |

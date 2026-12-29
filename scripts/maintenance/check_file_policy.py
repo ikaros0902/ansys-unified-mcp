@@ -107,12 +107,180 @@ def check_skill_lines(path: Path, limit: int = SKILL_LINE_LIMIT) -> list[tuple[i
     return []
 
 
+# --- ste100-tools: STE-100 check for tool docstrings and schema descriptions ---
+# Hook point: `act-compiled-compat` is owned by Story 03 and is not implemented here.
+_STE_INSTRUCTION_MAX_WORDS = 20
+_STE_DESCRIPTION_MAX_WORDS = 25
+_STE_MARKETING_RE = re.compile(
+    r"\b(seamless(?:ly)?|robust|powerful|effortless(?:ly)?|cutting-edge|blazing-fast)\b",
+    re.IGNORECASE,
+)
+_STE_PHRASAL_RE = re.compile(
+    r"\b(spin(?:s|ning)?\s+up|set(?:s|ting)?\s+up|kick(?:s|ed|ing)?\s+off)\b",
+    re.IGNORECASE,
+)
+_STE_SECTION_RE = re.compile(
+    r"^\s*(Args|Arguments|Returns|Raises|Yields|Example|Examples|Note|Notes)\s*:\s*$"
+)
+_STE_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+")
+
+
+def _is_ste_tool_file(path: Path) -> bool:
+    return path.suffix == ".py" and (path.name == "tools.py" or path.name.endswith("_tools.py"))
+
+
+def _is_ste_schema_file(path: Path) -> bool:
+    return path.suffix == ".py" and (path.name == "schemas.py" or path.parent.name == "schemas")
+
+
+def _ste_check_text(text: str, line: int, max_words: int) -> list[tuple[int, str]]:
+    """Apply the STE-100 text rules to one block of text."""
+    out: list[tuple[int, str]] = []
+    if any(ord(c) > 127 for c in text):
+        out.append((line, "STE-100: non-ASCII character"))
+    if ";" in text:
+        out.append((line, "STE-100: semicolon is not allowed"))
+    for m in _STE_MARKETING_RE.finditer(text):
+        out.append((line, f"STE-100: marketing word '{m.group(0)}'"))
+    for m in _STE_PHRASAL_RE.finditer(text):
+        out.append((line, f"STE-100: phrasal verb '{m.group(0)}'"))
+    flat = " ".join(text.split())
+    for sentence in _STE_SENTENCE_SPLIT_RE.split(flat):
+        words = len(sentence.split())
+        if words > max_words:
+            out.append((line, f"STE-100: sentence has {words} words (limit {max_words})"))
+    return out
+
+
+def _ste_docstring_summary(doc: str) -> str:
+    """Keep the prose before the first Args/Returns style section header."""
+    kept: list[str] = []
+    for ln in doc.splitlines():
+        if _STE_SECTION_RE.match(ln):
+            break
+        kept.append(ln)
+    return "\n".join(kept)
+
+
+def check_ste100_tools(path: Path) -> list[tuple[int, str]]:
+    """STE-100 check for tool docstrings (tools files) and schema descriptions."""
+    import ast
+
+    is_tool = _is_ste_tool_file(path)
+    is_schema = _is_ste_schema_file(path)
+    if not (is_tool or is_schema):
+        return []
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (SyntaxError, UnicodeDecodeError) as exc:
+        return [(1, f"STE-100: cannot parse file: {exc}")]
+    out: list[tuple[int, str]] = []
+    for node in ast.walk(tree):
+        if is_tool and isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.decorator_list:
+            body0 = node.body[0] if node.body else None
+            if (
+                isinstance(body0, ast.Expr)
+                and isinstance(body0.value, ast.Constant)
+                and isinstance(body0.value.value, str)
+            ):
+                doc = body0.value.value
+                out.extend(
+                    _ste_check_text(
+                        _ste_docstring_summary(doc), body0.lineno, _STE_INSTRUCTION_MAX_WORDS
+                    )
+                )
+        if isinstance(node, ast.Dict):
+            for k, v in zip(node.keys, node.values):
+                if (
+                    isinstance(k, ast.Constant)
+                    and k.value == "description"
+                    and isinstance(v, ast.Constant)
+                    and isinstance(v.value, str)
+                ):
+                    out.extend(_ste_check_text(v.value, v.lineno, _STE_DESCRIPTION_MAX_WORDS))
+        if isinstance(node, ast.Call):
+            for kw in node.keywords:
+                if (
+                    kw.arg == "description"
+                    and isinstance(kw.value, ast.Constant)
+                    and isinstance(kw.value.value, str)
+                ):
+                    out.extend(
+                        _ste_check_text(kw.value.value, kw.value.lineno, _STE_DESCRIPTION_MAX_WORDS)
+                    )
+    return sorted(set(out))
+
+
+# --- act-compiled-compat: ACT XML compiled="true" and IronPython compat ---
+_ACT_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+_ACT_SCRIPT_TAG_RE = re.compile(r"<script\b([^>]*)>", re.IGNORECASE | re.DOTALL)
+_ACT_COMPILED_ATTR_RE = re.compile(r"""\bcompiled\s*=\s*(["'])(.*?)\1""", re.IGNORECASE)
+_ACT_FORBIDDEN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("execfile", re.compile(r"\bexecfile\b")),
+    ("__file__", re.compile(r"\b__file__\b")),
+    ("os.path.isfile", re.compile(r"\bos\.path\.isfile\b")),
+)
+
+
+def _strip_xml_comments_preserve_lines(text: str) -> str:
+    """Replace XML comment bodies with spaces while keeping newlines intact."""
+    return _ACT_COMMENT_RE.sub(
+        lambda m: re.sub(r"[^\n]", " ", m.group(0)),
+        text,
+    )
+
+
+def check_act_compiled_compat(path: Path) -> list[tuple[int, str]]:
+    """Check ACT XML `<script>` compiled="true" and Python/IronPython compat rules."""
+    suffix = path.suffix.lower()
+    violations: list[tuple[int, str]] = []
+
+    if suffix == ".xml":
+        raw = path.read_text(encoding="utf-8", errors="replace")
+        cleaned = _strip_xml_comments_preserve_lines(raw)
+        for match in _ACT_SCRIPT_TAG_RE.finditer(cleaned):
+            line_no = cleaned.count("\n", 0, match.start()) + 1
+            attrs = match.group(1)
+            attr_match = _ACT_COMPILED_ATTR_RE.search(attrs)
+            if attr_match is None:
+                violations.append(
+                    (line_no, 'ACT compiled compat: <script> missing compiled="true"')
+                )
+            elif attr_match.group(2).strip().lower() != "true":
+                violations.append(
+                    (
+                        line_no,
+                        f'ACT compiled compat: <script> has compiled="{attr_match.group(2)}" (expected "true")',
+                    )
+                )
+        return sorted(violations)
+
+    if suffix in {".py", ".ironpy"}:
+        raw_bytes = path.read_bytes()
+        for line_no, raw_line in enumerate(raw_bytes.split(b"\n"), start=1):
+            if any(b > 127 for b in raw_line):
+                violations.append(
+                    (line_no, "ACT compiled compat: non-ASCII byte detected")
+                )
+            text_line = raw_line.decode("utf-8", errors="replace")
+            for label, pattern in _ACT_FORBIDDEN_PATTERNS:
+                if pattern.search(text_line):
+                    violations.append(
+                        (line_no, f"ACT compiled compat: forbidden construct '{label}'")
+                    )
+        return sorted(violations)
+
+    return violations
+
+
 _CHECKS = {
     "ascii": check_ascii,
     "abs-path": check_abs_path,
     "unc-path": check_unc_path,
     "ip-leak": check_ip_leak,
     "skill-lines": check_skill_lines,
+    "ste100-tools": check_ste100_tools,
+    "act-compiled-compat": check_act_compiled_compat,
 }
 
 

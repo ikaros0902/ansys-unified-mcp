@@ -799,6 +799,16 @@ def validate_single_skill(
     return res
 
 
+def audit_skills_index_sync(skills_root: Path, readme_path: Path) -> list[SkillViolation]:
+    """Compare SKILL.md files on disk with the registry in the README (both ways)."""
+    script_dir = str(Path(__file__).resolve().parent)
+    if script_dir not in sys.path:
+        sys.path.insert(0, script_dir)
+    from skills_index_audit import audit_skills_index_sync_impl
+
+    return audit_skills_index_sync_impl(skills_root, readme_path, SkillViolation)
+
+
 def run_full_validation(
     repo_root: Path,
     tier1_dir: Path | None = None,
@@ -818,6 +828,9 @@ def run_full_validation(
     # 2. 執行 .gitignore 檢查（全域性門禁）
     git_violations = check_gitignore_rules(repo_root)
     report.global_violations.extend(git_violations)
+    report.global_violations.extend(
+        audit_skills_index_sync(skill_root, skill_root / "README.md")
+    )
 
     if check_skills:
         if not skill_root.exists():
