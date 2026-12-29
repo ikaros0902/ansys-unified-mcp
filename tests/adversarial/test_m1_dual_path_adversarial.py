@@ -357,14 +357,9 @@ def test_static_binding_lag_when_runtime_dir_created_after_import(tmp_path):
 
 
 def test_workbench_filequeue_default_home_fallback_observation():
-    """【對抗挑戰發現】DEFAULT_MCP_HOME 在缺少環境變數時指向 bridges 目錄。
-
-    情境：當環境變數 ANSYS_WORKBENCH_MCP_HOME 未設定時，workbench_filequeue.DEFAULT_MCP_HOME
-    使用 SERVER_ROOT (Path(__file__).resolve().parent，即 src/.../bridges)，
-    而非 REPO_ROOT (parents[3])。這意味著若未載入 .env，.runtime 目錄會建立於 bridges 目錄下。
-    """
+    """Verify DEFAULT_MCP_HOME falls back to ~/.ansys-workbench-mcp when env var is unset."""
+    from pathlib import Path
     from ansys_unified_mcp.bridges import workbench_filequeue as wq
 
-    # SERVER_ROOT 指向 bridges 目錄
     assert wq.SERVER_ROOT.name == "bridges"
-    assert wq.DEFAULT_MCP_HOME == wq.SERVER_ROOT
+    assert wq.DEFAULT_MCP_HOME == Path.home() / ".ansys-workbench-mcp"

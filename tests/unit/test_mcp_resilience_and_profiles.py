@@ -63,7 +63,7 @@ def test_given_workspace_visibility_middleware_when_building_map_then_no_product
     assert leaked == [], f"Product tools leaked as common: {leaked}"
 
 
-def test_given_meta_router_when_calling_mcp_tool_function_then_executes_without_blocking_event_loop():
+def test_given_meta_router_when_calling_mcp_tool_function_then_executes_without_blocking_event_loop(monkeypatch):
     """Given a tool registered via @mcp.tool, when called via ans_call_domain_tool, it succeeds off the main loop."""
     res_sound = asyncio.run(
         ans_call_domain_tool(
@@ -75,6 +75,14 @@ def test_given_meta_router_when_calling_mcp_tool_function_then_executes_without_
     assert res_sound["status"] == "success"
     assert res_sound["data"]["loudness_sone"] == pytest.approx(1.0, rel=1e-2)
 
+    from types import SimpleNamespace
+    from ansys_unified_mcp.products.fluent import call_dispatch as fluent_dispatch
+
+    async def _fake_fluent_call(name: str, args: dict):
+        assert name == "fluent_status"
+        return [SimpleNamespace(text='{"ok": true, "connected": false}')]
+
+    monkeypatch.setattr(fluent_dispatch, "call_tool", _fake_fluent_call)
     res_fluent = asyncio.run(
         ans_call_domain_tool(
             domain="fluids",
