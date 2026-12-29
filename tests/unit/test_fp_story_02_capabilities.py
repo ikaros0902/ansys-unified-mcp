@@ -159,6 +159,8 @@ def test_owned_source_files_are_pure_ascii():
     for rel_path in (
         "src/ansys_unified_mcp/core/capabilities.py",
         "src/ansys_unified_mcp/tools/meta_router_registry.py",
+        "src/ansys_unified_mcp/tools/meta_router_virtual_tools.py",
+        "src/ansys_unified_mcp/tools/meta_router_official_mcp.py",
     ):
         text = (repo_root / rel_path).read_text(encoding="utf-8")
         non_ascii = [
