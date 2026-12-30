@@ -33,7 +33,7 @@ flowchart TD
 ## 3. 介面建立策略與參考手冊 (Progressive Disclosure)
 
 - **自動運動副建立 (`create_joints_from_ns`)**：自動解析 _Mobile / _Reference 後綴，成對建立 BodyToBody 關節。
-- **綁定接觸批次配置 (`create_bonded_contacts`)**：針對 2-face 連接拓撲自動配置 Bonded Contact，設定 Pinball 半徑為 1.22 mm。
+- **綁定接觸批次配置 (`create_bonded_contacts`)**：針對 2-face 連接拓撲自動配置 Bonded Contact，設定 Pinball 半徑為 1.22 mm；Named Selection 前綴比對採**不分大小寫**且同時相容 **`connect_`** 與 **`connect `**（空白前綴，例如 `Connect_`、`Connect Topology`）。
 - **全域單表面接觸 (`*CONTACT_AUTOMATIC_SINGLE_SURFACE`)**：注入 SOFT=1、動靜摩擦係數 0.2 之整機自防穿透卡片。
 
 > 完整演算法程式碼與 LS-DYNA 卡片定義，詳見專門手冊：
@@ -143,7 +143,7 @@ def create_joints_from_ns(model, ExtAPI, prefix="RMP_", mobile_suffix="_Mobile",
 ```
 
 ### 2.2 綁定接觸對批次配置 (`Mech_bonded.py`)
-針對 SpaceClaim 匯出的 `Connect Topology` 2-face Named Selections，批次建立 Bonded Contact 並設定適當之 Pinball 搜尋半徑（防止數值公差導致漏綁）：
+針對 SpaceClaim 匯出的 2-face 接觸 Named Selections（**不分大小寫同時相容 `connect_` 與 `connect ` 空白前綴**，如 `Connect_`、`Connect Topology`），批次建立 Bonded Contact 並設定適當之 Pinball 搜尋半徑（防止數值公差導致漏綁）：
 ```python
 from Ansys.Mechanical.DataModel.Enums import ContactType, ContactPinballType
 
@@ -153,7 +153,8 @@ def create_bonded_contacts(model, ExtAPI, pinball_mm=1.22):
     bonded_grp.Name = "_Bonded_by_script"
     
     for ns in model.NamedSelections.Children:
-        if ns.Name.startswith("Connect Topology") and len(ns.Location.Ids) == 2:
+        ns_lower = ns.Name.lower()
+        if (ns_lower.startswith("connect_") or ns_lower.startswith("connect ")) and len(ns.Location.Ids) == 2:
             f1 = ExtAPI.SelectionManager.CreateSelectionInfo(Ansys.ACT.Interfaces.Common.SelectionTypeEnum.GeometryEntities)
             f1.Ids = [ns.Location.Ids[0]]
             f2 = ExtAPI.SelectionManager.CreateSelectionInfo(Ansys.ACT.Interfaces.Common.SelectionTypeEnum.GeometryEntities)

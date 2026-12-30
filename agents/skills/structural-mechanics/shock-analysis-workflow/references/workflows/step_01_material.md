@@ -38,7 +38,8 @@ flowchart TD
 - **孤兒物件管理 (`[Mat] Unassigned_Bodies`)**：未匹配物件自動群組建立 Named Selection，加速人工審查。
 - **LS-DYNA `*MAT_024` 關鍵字卡片**：注入應變率相依 Cowper-Symonds 參數（C=40.0, P=5.0）。
 
-> 完整演算法程式碼與 LS-DYNA 卡片定義，詳見專門手冊：
+> 完整演算法程式碼、無 BOM 幾何命名修正（v2 六大規則）與 LS-DYNA 卡片定義，詳見專門手冊：
+> - [`../../../ansys-mechanical/references/material_assignment_and_bolt_preload.md`](../../../ansys-mechanical/references/material_assignment_and_bolt_preload.md)（v2 無 BOM 幾何命名規則、扣件優先與密度異常門禁）
 > - [`../../../ansys-mechanical/references/material_assignment/overview.md`](../../../ansys-mechanical/references/material_assignment/overview.md)
 
 ---
@@ -72,6 +73,7 @@ python skills/shock-analysis-workflow/scripts/test_session_01.py
 
 | 手冊名稱 | 內容摘要 |
 | :--- | :--- |
+| [`../../../ansys-mechanical/references/material_assignment_and_bolt_preload.md`](../../../ansys-mechanical/references/material_assignment_and_bolt_preload.md) | 雙軌材料指派與無 BOM 幾何命名規則修正（v2）：`body_name` 優先、扣件優先、`fixture` 預設 `Wood, Oak`、`^J\d+` 連接器修正與密度異常門禁 |
 | [`../../../ansys-mechanical/references/material_assignment/overview.md`](../../../ansys-mechanical/references/material_assignment/overview.md) | 清理正規化、關鍵字比對表、孤兒 NS 建立與 *MAT_024 卡片 |
 
 
@@ -132,29 +134,29 @@ def match_keyword_rules(name_str):
     if 'ZA8' in s or 'ZINC' in s:
         return "Die Casting - ZA8, Zinc Alloy", "Direct Material: Zinc ZA8"
         
-    # Priority 3: 結構功能關鍵字 (Functional Structural Keywords)
-    if any(k in s for k in ['CHASSIS', 'BOTTOM', 'TOP-COVER', 'COVER', 'TRAY', 'CAGE', 'BRACKET', 'BKT', 'WALL', 'WINDOW', 'BAR', 'PANEL', 'BEZEL', 'PARTITION', 'BAREBONE', 'STAKE']):
-        return "SGCC", "Functional: Sheet Metal Chassis"
-    if any(k in s for k in ['PCB', 'PBA', 'PCBA', 'MB_', 'DIMM', 'RISER', 'EGS-', 'MID-PLANE', 'ODP', 'CPLD', 'WHITLEY', 'CARD', 'ITS_']):
-        return "PCB laminate, Epoxy/Glass fiber, FR-4", "Functional: PCB Assembly"
-    if any(k in s for k in ['FIN', 'CUBASE', 'HEATPIPE', 'VAPOR', 'BASE', 'HEATSINK', '1U_CU', 'HS']):
-        return "Aluminum alloy, wrought, 6061, T6" if "AL" in s else "Copper Alloy", "Functional: Thermal Heatsink"
-    if any(k in s for k in ['AIR-DUCT', 'AIR_DUCT', 'DUCT', 'SHROUD', 'HOLDER', 'CLIP', 'RAIL', 'LATCH', 'HOUSING', 'PLASTIC', 'JVPLS', 'EAR-L-LATCH', 'LEVER', 'CARRIER']):
-        return "SABIC Cycoloy C6200 PC+ABS", "Functional: Plastic / Shroud"
-    if any(k in s for k in ['CONN', 'MCIO', 'SLIMSAS', 'FH34', 'USB', 'MINIDP', 'HEADER', 'SLOT']):
-        return "SABIC Cycoloy C6200 PC+ABS", "Functional: Connector LCP"
-    if any(k in s for k in ['SCREW', 'STANDOFF', 'RIVET', 'NUT', 'HDW', 'JVHDW', 'ST-', 'SI-', 'TP-', '60H', 'SCR']):
+    # Priority 3: 結構功能關鍵字 (Functional Structural Keywords; 細則與扣件優先/無 BOM 修正詳見 material_assignment_and_bolt_preload.md v2)
+    if any(k in s for k in ['TPIN', 'T-PIN', 'SCREW', 'STANDOFF', 'RIVET', 'NUT', 'HDW', 'SCR']):
         return "SAE1215 - STF", "Functional: Hardware Fastener"
-    if any(k in s for k in ['FAN', 'DFPK']):
+    if any(k in s for k in ['CHASSIS', 'BOTTOM', 'TOP-COVER', 'COVER', 'TRAY', 'CAGE', 'BRACKET', 'BRKT', 'BRK', 'BKT', 'WALL', 'WINDOW', 'BAR', 'PANEL', 'BEZEL', 'PARTITION', 'BAREBONE', 'STAKE']):
+        return "SGCC", "Functional: Sheet Metal Chassis"
+    if any(k in s for k in ['PCB', 'PBA', 'PCBA', 'MB_', 'DIMM', 'RISER', 'MID-PLANE', 'CPLD', 'CARD']):
+        return "PCB laminate, Epoxy/Glass fiber, FR-4", "Functional: PCB Assembly"
+    if any(k in s for k in ['FIN', 'CUBASE', 'HEATPIPE', 'VAPOR', 'BASE', 'HEATSINK', 'HS']):
+        return "Aluminum alloy, wrought, 6061, T6" if "AL" in s else "Copper Alloy", "Functional: Thermal Heatsink"
+    if any(k in s for k in ['AIR-DUCT', 'AIR_DUCT', 'DUCT', 'SHROUD', 'HOLDER', 'CLIP', 'RAIL', 'LATCH', 'HOUSING', 'PLASTIC', 'LEVER', 'CARRIER']):
+        return "SABIC Cycoloy C6200 PC+ABS", "Functional: Plastic / Shroud"
+    if any(k in s for k in ['CONN', 'MCIO', 'SLIMSAS', 'USB', 'MINIDP', 'HEADER', 'SLOT', 'SOCKET']) or re.match(r'^J\d+', s):
+        return "SABIC Cycoloy C6200 PC+ABS", "Functional: Connector LCP"
+    if 'FAN' in s:
         return "Plastic, PA6", "Functional: Fan Module"
     if any(k in s for k in ['SPRING', 'SUS']):
         return "Stainless Steel - 301 1/2H", "Functional: Spring"
-    if any(k in s for k in ['DIE-CASTING', 'DIE_CASTING', 'CASTING']):
-        return "Aluminum alloy, wrought, 6061, T6", "Functional: Die Casting"
+    if any(k in s for k in ['DIECAST', 'DIE CAST', 'DIE-CASTING', 'DIE_CASTING', 'CASTING']):
+        return "Die Casting - ZA8, Zinc Alloy", "Functional: Die Casting"
         
-    # Priority 4: SMT 電路板細部零件正則表達式 (SMT Regex)
-    if re.match(r'^(D|J|R|C|U|L|Q|SW|LED)\d+', s):
-        return "PCB laminate, Epoxy/Glass fiber, FR-4", "SMT Component (D/J/R/C/U)"
+    # Priority 4: SMT 電路板細部零件正則表達式 (SMT Regex; ^J\d+ 已於上方歸類連接器)
+    if re.match(r'^(D|R|C|U|L|Q|SW|LED)\d+', s):
+        return "PCB laminate, Epoxy/Glass fiber, FR-4", "SMT Component (D/R/C/U)"
         
     return None, None
 ```

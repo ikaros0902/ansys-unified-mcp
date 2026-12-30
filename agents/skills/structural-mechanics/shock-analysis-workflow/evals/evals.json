@@ -1,0 +1,34 @@
+{
+  "skill": "shock-analysis-workflow",
+  "evals": [
+    {
+      "eval_id": 1,
+      "prompt": "準備做 LS-DYNA 方波衝擊前處理（G0–G3），目前模型裡有多體零件的外殼底下藏著螺絲，而且治具名稱是 Rear_Fixture_Wood，接觸 Named Selection 混用 Connect_ 與 Connect 空白前綴，該怎麼稽核並算淨重與防飛件？",
+      "assertions": [
+        "有指出 G0 必須鎖定 Mechanical StandardNMM 為 Metric (mm, kg, N, s)，不可誤用 mm-tonne-s，且解析質量字串須去除 [kg] 方括號",
+        "有指出 G1 多體零件須以 Body.Id（非 Part.Id）做 Multibody Sibling Recovery，避免父件外殼關鍵字遮蔽子件扣件，且必須先完成 G1 材料指派才算淨重",
+        "有指出 G2 淨重計算須排除 Suppressed 零件與所有符合 \"fixture\" in name.lower() 的治具（不可只用 startswith(\"fixture\")），且接觸比對不分大小寫同時相容 Connect_ 與 Connect 空白前綴",
+        "有指出 G3 須在 Contact 與 Connection 完成後執行防飛件（Floating-Body）檢查，確認每個非 fixture Active Body 至少受 Bonded Contact、Remote Point、Joint 或 Shared Topology 約束"
+      ]
+    },
+    {
+      "eval_id": 2,
+      "prompt": "進入衝擊模型的 G4 網格與 G5 截面指派階段（Mechanical 2025 R1），跑 GenerateMesh() 前有幾個 UnderDefined 的 AutomaticMethod，而且我想寫迴圈為每個零件建立再刪除 TimeStepCalc 檢查 CFL 與 OrthogonalQuality，六面體想用 scr_hex_ex10，這樣有什麼問題？",
+      "assertions": [
+        "有指出 GenerateMesh() 前必須先清除或修復 UnderDefined 的 AutomaticMethod，且顯式衝擊禁止二階元素（強制 Linear）",
+        "有指出 TimeStepCalc 建立後無法被 DataModel.Remove() 刪除，必須重用既有單例物件而非 create/delete 迴圈",
+        "有指出 Mechanical 2025 R1 暴露的是 OrthogonalAngle（非 OrthogonalQuality），且顯式 CFL 判讀必須用 CharacteristicLengthLSD 而非內建 CharacteristicLength",
+        "有指出 G5 六面體現行標準為 ELFORM=-2（scr_hex_ex-2，避免舊版 scr_hex_ex10），薄殼為 ELFORM=16（scr_shell_ex16），橡膠四面體為 ELFORM=13（scr_rubber_tetra_ex13），一般四面體為 ELFORM=10（scr_tetra_ex10）"
+      ]
+    },
+    {
+      "eval_id": 3,
+      "prompt": "G5 完成後要直接匯出 6 向方波衝擊 .k 檔，我需要切換 L10 與 L10.5 治具狀態，並檢查舊腳本 AddPtT0 造成的速度波形偏移，請問 G5 到 G7 的標準流程與檢查項目是什麼？",
+      "assertions": [
+        "有指出 G5 到 G6 為強制互動停頓門禁，必須先向使用者確認 Spec、Level（L10 保留對向治具 / L10.5 抑制全部治具）、6 向軸向對應、Endtime、輸出路徑與覆寫防護、Shell NIP、運算設定與求解器物理參數，並提供可複製回覆範本",
+        "有指出 G6 必須滿足 InitialConditions 與分析層 Velocity 刻意並存且 6 方向僅 1 個 Active，以及點出 AddPtT0 根因（append(T_end+dt) 搭 insert(0, V[0]) 使波形右移 +dt）與就地切片修復",
+        "有指出 G7 匯出後須執行 kfile_static_validator.py 靜態驗證必要關鍵字、無 NaN/inf，以及 *PART 引用的 SECID 與 MID 皆已定義"
+      ]
+    }
+  ]
+}

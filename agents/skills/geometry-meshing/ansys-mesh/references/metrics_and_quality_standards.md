@@ -67,6 +67,9 @@
 ---
 
 ### 3. 正交品質 (Orthogonal Quality)
+> [!NOTE]
+> **Mechanical 2025 R1 API 差異**：ANSYS Mechanical 2025 R1 的 `MeshMetricType` 枚舉暴露的是 **`OrthogonalAngle`**（角度越接近 $90^\circ$ 越佳），而非舊版 **`OrthogonalQuality`**。撰寫跨版本腳本時須先偵測枚舉成員是否存在再套用對應門檻。
+
 - **數學定義**：
   $$\text{Orthogonal Quality} = \min_{i} \left( \frac{\vec{A}_i \cdot \vec{f}_i}{|\vec{A}_i| |\vec{f}_i|},\ \frac{\vec{A}_i \cdot \vec{c}_i}{|\vec{A}_i| |\vec{c}_i|} \right)$$
   其中 $\vec{A}_i$ 為單元表面法向量，$\vec{f}_i$ 為單元形心指向面心之向量，$\vec{c}_i$ 為相鄰兩單元形心連線向量。

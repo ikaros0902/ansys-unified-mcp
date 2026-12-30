@@ -63,19 +63,29 @@ def suppress_others_except(keep_group, all_bodies):
 ---
 
 ### 3. 高性能 TimeStepCalc 物件重用 (`evaluate_cfl_fast`)
-傳統做法為每個 Body 建立一個 `TimeStepCalc` 物件，計算後刪除，反覆建立/銷毀 COM 物件耗費大量時間。
-`evaluate_cfl_fast` 改採**單一物件常駐重用**策略：
+> [!WARNING]
+> **`TimeStepCalc` 建立後不可刪除（必須重用單例）**：在 ANSYS Mechanical 中透過 `ExtAPI.DataModel.CreateObject("TimeStepCalc", "LSDYNA")` 建立的物件，**無法透過 `DataModel.Remove()` 移除**。嚴禁在迴圈中反覆建立／嘗試刪除 `TimeStepCalc`（會導致樹狀列堆積與狀態污染）；必須先搜尋並**重用既有單例物件**，僅在模型中尚未存在時建立一次。
+
+`evaluate_cfl_fast` 採**單一物件常駐重用**策略（先查找既有 `TimeStepCalc` 單例，不執行無效的 `DataModel.Remove` 迴圈）：
 
 ```python
-def evaluate_cfl_fast(group):
-    """
-    Reuse a single LSDYNA TimeStepCalc object across multiple bodies
-    to eliminate repeated object creation and deletion overhead.
-    """
-    cfl_values = []
+def get_or_create_timestep_calc(ExtAPI, analysis):
+    """Reuse an existing LSDYNA TimeStepCalc singleton; do not create/delete in loops."""
+    for child in analysis.Children:
+        if getattr(child, "ObjectType", None) == "TimeStepCalc" or "TimeStepCalc" in str(child.GetType()):
+            return child
     cfl_obj = ExtAPI.DataModel.CreateObject("TimeStepCalc", "LSDYNA")
     cfl_obj.Properties["Time Step Safety Factor"].Value = 0.90
     cfl_obj.Properties["Linear Viscosity Coefficient"].Value = 0.06
+    return cfl_obj
+
+def evaluate_cfl_fast(group, analysis):
+    """
+    Reuse a single LSDYNA TimeStepCalc singleton across multiple bodies
+    to eliminate repeated object creation overhead (TimeStepCalc cannot be removed via DataModel.Remove).
+    """
+    cfl_values = []
+    cfl_obj = get_or_create_timestep_calc(ExtAPI, analysis)
     
     sel = ExtAPI.SelectionManager.CreateSelectionInfo(SelectionTypeEnum.GeometryEntities)
     
@@ -94,11 +104,6 @@ def evaluate_cfl_fast(group):
         except:
             cfl_values.append(0.0)
             
-    with Transaction(True):
-        try:
-            DataModel.Remove(cfl_obj)
-        except:
-            pass
     return cfl_values
 ```
 

@@ -69,7 +69,7 @@ flowchart TD
 
 | 領域分類 | 專精手冊路徑 | 核心內容要點 |
 | :--- | :--- | :--- |
-| **整機定量決策與短邊熔斷** | [`references/chassis_mesh_decision_matrix.md`](references/chassis_mesh_decision_matrix.md) | 等效壁厚 $t_{\text{eq}}$ 計算、Method 與 Size 定量依據表、極短邊視覺隔離與 Named Selection 熔斷 SOP。 |
+| **整機定量決策與短邊熔斷** | [`references/chassis_mesh_decision_matrix.md`](references/chassis_mesh_decision_matrix.md) | 等效壁厚 $t_{\text{eq}}$、統一 Method/Size 決策矩陣、顯式護欄、$L_c$ 公式、`N_bad` 收斂 SOP 與短邊熔斷。 |
 | **品質指標標準** | [`references/metrics_and_quality_standards.md`](references/metrics_and_quality_standards.md) | Skewness、Orthogonal、Aspect Ratio、Jacobian、CFL 步長量化門檻與求解器速度關係。 |
 | **劃分方法與清理** | [`references/mesh_methods_and_geometry_healing.md`](references/mesh_methods_and_geometry_healing.md) | Sweep、MultiZone、Patch Conforming Tet、Pinch Control 與 Defeaturing 容差配置。 |
 | **局部控制與墊圈** | [`references/local_controls_and_washers.md`](references/local_controls_and_washers.md) | Sphere/Body of Influence、Edge Washer 演算法與薄壁厚度方向多層控制。 |
@@ -87,6 +87,7 @@ flowchart TD
 - [`scripts/cfl_mesh_tuner_fast.py`](scripts/cfl_mesh_tuner_fast.py)：極速 CFL 時間步長優化器（整合分群隔離與動態達標鎖定）。
 - [`scripts/mesh_tuner_batch.py`](scripts/mesh_tuner_batch.py)：批次網格調優輔助腳本。
 - [`scripts/check_mesh_quality.py`](scripts/check_mesh_quality.py)：網格品質全面診斷、分級統計與 CSV 報告輸出工具。
+- [`scripts/lsdyna_mesh_audit_and_cfl_report.py`](scripts/lsdyna_mesh_audit_and_cfl_report.py)：LS-DYNA 通用拓撲分類、$L_c$/CFL 計算、熱點排序與零樹污染稽核範例腳本（離線/Mechanical 雙用）。
 - [`scripts/goto_mesh_controls.py`](scripts/goto_mesh_controls.py)：快速導航至指定網格控制節點。
 - [`scripts/mesh_interference_check.py`](scripts/mesh_interference_check.py)：網格干涉與穿透檢查腳本。
 

@@ -11,7 +11,7 @@ import os
 
 # Include source path for MechanicalController
 from pathlib import Path
-_repo_src = str(Path(__file__).resolve().parents[3] / "src")
+_repo_src = str(Path(__file__).resolve().parents[5] / "src")
 if _repo_src not in sys.path:
     sys.path.insert(0, _repo_src)
 from ansys_unified_mcp.products.mechanical.facade import MechanicalController
@@ -63,17 +63,17 @@ def match_keyword_rules(name_str):
     # Priority 3: Functional Structural Keywords
     if any(k in s for k in ['CHASSIS', 'BOTTOM', 'TOP-COVER', 'COVER', 'TRAY', 'CAGE', 'BRACKET', 'BKT', 'WALL', 'WINDOW', 'BAR', 'PANEL', 'BEZEL', 'PARTITION', 'BAREBONE', 'STAKE']):
         return "SGCC", "Functional: Sheet Metal Chassis"
-    if any(k in s for k in ['PCB', 'PBA', 'PCBA', 'MB_', 'DIMM', 'RISER', 'EGS-', 'MID-PLANE', 'ODP', 'CPLD', 'WHITLEY', 'CARD', 'ITS_']):
+    if any(k in s for k in ['PCB', 'PBA', 'PCBA', 'MB_', 'DIMM', 'RISER', 'MID-PLANE', 'ODP', 'CPLD', 'CARD']):
         return "PCB laminate, Epoxy/Glass fiber, FR-4", "Functional: PCB Assembly"
     if any(k in s for k in ['FIN', 'CUBASE', 'HEATPIPE', 'VAPOR', 'BASE', 'HEATSINK', '1U_CU', 'HS']):
         return "Aluminum alloy, wrought, 6061, T6" if "AL" in s else "Copper Alloy", "Functional: Thermal Heatsink"
-    if any(k in s for k in ['AIR-DUCT', 'AIR_DUCT', 'DUCT', 'SHROUD', 'HOLDER', 'CLIP', 'RAIL', 'LATCH', 'HOUSING', 'PLASTIC', 'JVPLS', 'EAR-L-LATCH', 'LEVER', 'CARRIER']):
+    if any(k in s for k in ['AIR-DUCT', 'AIR_DUCT', 'DUCT', 'SHROUD', 'HOLDER', 'CLIP', 'RAIL', 'LATCH', 'HOUSING', 'PLASTIC', 'EAR-L-LATCH', 'LEVER', 'CARRIER']):
         return "SABIC Cycoloy C6200 PC+ABS", "Functional: Plastic / Shroud"
-    if any(k in s for k in ['CONN', 'MCIO', 'SLIMSAS', 'FH34', 'USB', 'MINIDP', 'HEADER', 'SLOT']):
+    if any(k in s for k in ['CONN', 'MCIO', 'SLIMSAS', 'USB', 'MINIDP', 'HEADER', 'SLOT']):
         return "SABIC Cycoloy C6200 PC+ABS", "Functional: Connector LCP"
-    if any(k in s for k in ['SCREW', 'STANDOFF', 'RIVET', 'NUT', 'HDW', 'JVHDW', 'ST-', 'SI-', 'TP-', '60H', 'SCR']):
+    if any(k in s for k in ['SCREW', 'STANDOFF', 'RIVET', 'NUT', 'HDW', 'SCR']):
         return "SAE1215 - STF", "Functional: Hardware Fastener"
-    if any(k in s for k in ['FAN', 'DFPK']):
+    if any(k in s for k in ['FAN']):
         return "Plastic, PA6", "Functional: Fan Module"
     if any(k in s for k in ['SPRING', 'SUS']):
         return "Stainless Steel - 301 1/2H", "Functional: Spring"

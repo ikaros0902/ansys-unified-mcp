@@ -18,6 +18,7 @@ from typing import Any, Iterable
 
 DEFAULT_PINBALL_MM = 1.22
 DEFAULT_NS_PREFIX = "Connect Topology"
+DEFAULT_NS_PREFIXES: tuple[str, ...] = ("connect_", "connect ")
 DEFAULT_GROUP_NAME = "_Bonded_by_script"
 
 
@@ -54,18 +55,19 @@ def create_bonded_contacts_from_ns(
     ext_api: Any,
     named_selections: Iterable[Any] | None = None,
     pinball_mm: float = DEFAULT_PINBALL_MM,
-    ns_prefix: str = DEFAULT_NS_PREFIX,
+    ns_prefix: str | tuple[str, ...] | None = None,
     group_name: str = DEFAULT_GROUP_NAME,
 ) -> BondedContactResult:
     """
-    Scan 2-face Named Selections with the given prefix and create Bonded Contacts.
+    Scan 2-face Named Selections with matching prefix(es) and create Bonded Contacts.
 
     Args:
         model: Mechanical Model object.
         ext_api: ACT ExtAPI object providing SelectionManager.
         named_selections: Optional iterable of Named Selections; defaults to model.NamedSelections.Children.
         pinball_mm: Pinball search radius in mm (default 1.22 mm).
-        ns_prefix: Named Selection prefix filter (default "Connect Topology").
+        ns_prefix: Named Selection prefix or tuple of prefixes matched case-insensitively
+            (default: ("connect_", "connect "), covering "Connect_*" and "Connect Topology*").
         group_name: Target ConnectionGroup name.
 
     Returns:
@@ -79,10 +81,18 @@ def create_bonded_contacts_from_ns(
     group = _get_or_create_connection_group(model, group_name)
     existing_names = {c.Name for c in group.Children}
 
+    if ns_prefix is None:
+        prefixes = DEFAULT_NS_PREFIXES
+    elif isinstance(ns_prefix, str):
+        prefixes = (ns_prefix.lower(),)
+    else:
+        prefixes = tuple(str(p).lower() for p in ns_prefix)
+
     ns_list = named_selections if named_selections is not None else model.NamedSelections.Children
 
     for ns in ns_list:
-        if not ns.Name.startswith(ns_prefix):
+        ns_name_lower = str(ns.Name).lower()
+        if not any(ns_name_lower.startswith(p) for p in prefixes):
             continue
 
         if ns.Entities.Count == 0:

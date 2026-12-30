@@ -1,6 +1,6 @@
 ---
 name: 05-section-assignment
-description: 中面薄板厚度指派、LS-DYNA 截面性質與單元公式 (ELFORM=16 Shells, ELFORM=10/1 Solids) 配置與小批次驗證會話。
+description: 中面薄板厚度指派、LS-DYNA 截面性質與單元公式 (ELFORM=16 Shells, ELFORM=10/13/-2 Solids) 配置與小批次驗證會話。
 ---
 
 # Session 05: 截面性質與單元公式指派 (Section & Shell Thickness Assignment)
@@ -8,8 +8,8 @@ description: 中面薄板厚度指派、LS-DYNA 截面性質與單元公式 (ELF
 ## 1. 目標 (Objective)
 在 LS-DYNA 衝擊分析中，為 2D 中面幾何（Mid-surface）與 3D 實體幾何指派物理厚度與正確的單元數學公式（Element Formulations），包括：
 1. **中面薄板厚度指定**：為所有 `GeoBodySheet` 物件指派準確的物理厚度（如 `0.8 mm` 或依 CAD 指定）。
-2. **殼單元公式 (`*SECTION_SHELL`)**：配置完全積分殼單元（`ELFORM=16`）或 Belytschko-Tsay 殼單元（`ELFORM=2`），並設定 5 個厚度積分點（`NIP=5`）以精確捕捉彈塑性彎曲。
-3. **實體單元公式 (`*SECTION_SOLID`)**：配置四面體（`ELFORM=10`）或六面體（`ELFORM=1` 搭配沙漏控制）。
+2. **殼單元公式 (`*SECTION_SHELL`)**：配置完全積分殼單元（`ELFORM=16`，對應 `scr_shell_ex16`），並設定 5 個厚度積分點（`NIP=5` 或 `Program Controlled`）以精確捕捉彈塑性彎曲。
+3. **實體單元公式 (`*SECTION_SOLID`)**：配置一般四面體（`ELFORM=10`，`scr_tetra_ex10`）、橡膠四面體（`ELFORM=13`，`scr_rubber_tetra_ex13`）與六面體（現行標準 **`ELFORM=-2`**，對應 **`scr_hex_ex-2`**，避免舊版 `scr_hex_ex10`）。
 
 ---
 
@@ -23,8 +23,8 @@ flowchart TD
     B -- GeoBodySheet (中面薄板) --> C[指派物理厚度 Thickness = 0.8 mm]
     C --> D[配置 *SECTION_SHELL ELFORM=16, NIP=5]
     B -- GeoBodySolid (實體零件) --> E{網格單元形態}
-    E -- 四面體 (Tet4) --> F[配置 *SECTION_SOLID ELFORM=10]
-    E -- 六面體 (Hex8) --> G[配置 *SECTION_SOLID ELFORM=1 + Hourglass]
+    E -- 四面體 (Tet4) --> F[配置 *SECTION_SOLID ELFORM=10 / 橡膠 ELFORM=13]
+    E -- 六面體 (Hex8) --> G[配置 *SECTION_SOLID ELFORM=-2 (scr_hex_ex-2)]
 ```
 
 ### 2.1 中面薄板厚度批次指派
@@ -56,8 +56,9 @@ $#      t1        t2        t3        t4      nloc     marea      idof    edgset
 ```
 
 #### B. 實體單元截面卡片 (`*SECTION_SOLID`)
-- **四面體 (Tet4)**: `ELFORM = 10` (1-point tetrahedron with stabilization) 或 `ELFORM = 13` (Nodal pressure tetrahedron 適用於不可壓縮或大塑性)。
-- **六面體 (Hex8)**: `ELFORM = 1` (Constant stress solid) 搭配 `*HOURGLASS` Type 5 (Flanagan-Belytschko stiffness form) 或 `ELFORM = 2` (Fully integrated S/R solid)。
+- **一般四面體 (Tet4)**: `ELFORM = 10`（`scr_tetra_ex10`，1-point tetrahedron with stabilization）。
+- **橡膠四面體 (Rubber Tet4)**: `ELFORM = 13`（`scr_rubber_tetra_ex13`，Nodal pressure tetrahedron，抗彈性體體積自鎖）。
+- **六面體 (Hex8)**: 現行標準 **`ELFORM = -2`**（`scr_hex_ex-2`，Fully integrated S/R solid for poor aspect ratio，抗剪切自鎖；避免使用舊版 `scr_hex_ex10`）。舊式 `ELFORM = 1` 僅於特定相容需求下搭配 `*HOURGLASS` 使用。
 ```
 *SECTION_SOLID
 $#   secid    elform       aet
@@ -149,16 +150,12 @@ $#      t1        t2        t3        t4      nloc     marea      idof    edgset
 ## 3. LS-DYNA 實體單元公式 (`*SECTION_SOLID`) 最佳實踐
 
 ### 3.1 四面體網格 (Tetrahedral Elements)
-- **ELFORM = 10 (1-Point Tetrahedron with Stabilization)**：
-  - 具備數值穩定機制的單點積分四面體單元，適用於複雜壓鑄件、連接器本體等非結構核心零件。
-- **ELFORM = 13 (Nodal Pressure Tetrahedron)**：
-  - 用於克服傳統 Tet4 單元的體積自鎖（Volumetric Locking），特別適合具有大塑性流動或橡膠襯墊材料的局部區域。
+- **ELFORM = 10（`scr_tetra_ex10`）**：具備數值穩定機制的單點積分四面體單元，適用於一般複雜實體零件。
+- **ELFORM = 13（`scr_rubber_tetra_ex13`）**：Nodal Pressure Tetrahedron，克服傳統 Tet4 單元的體積自鎖（Volumetric Locking），為橡膠／彈性體墊片之預設標準。
 
 ### 3.2 六面體網格 (Hexahedral Elements)
-- **ELFORM = 1 (Constant Stress Solid)**：
-  - 單點積分六面體，必須搭配沙漏控制：`*HOURGLASS` Type 4 / 5（Flanagan-Belytschko stiffness form，推薦係數 $QH = 0.05 \sim 0.1$）。
-- **ELFORM = 2 (Fully Integrated S/R Solid)**：
-  - 完全積分選擇性減縮積分六面體，無沙漏模式，適用於重要傳力銷軸或精密受剪區域。
+- **ELFORM = -2（`scr_hex_ex-2`，現行標準）**：改善大長寬比精度的完全積分選擇性減縮六面體單元，無沙漏模式，為現行衝擊六面體預設（避免使用舊版 `scr_hex_ex10`）。
+- **ELFORM = 1 / 2（相容備選）**：`ELFORM = 1` 單點積分須搭配 `*HOURGLASS` Type 4/5/6；`ELFORM = 2` 為傳統完全積分 S/R 實體。
 
 ---
 

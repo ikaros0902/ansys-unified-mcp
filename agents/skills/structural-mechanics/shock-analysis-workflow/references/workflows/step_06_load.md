@@ -1,6 +1,6 @@
 ---
 name: 06-constraint-load
-description: Shock dynamic boundary conditions and exact company standard LS-DYNA Analysis Settings.
+description: Shock dynamic boundary conditions (Square Wave 7-tier weight lookup and Half-Sine pulses) and standard LS-DYNA Analysis Settings.
 ---
 
 # Session 06: Constraint, Shock Load & Standard Analysis Settings
@@ -23,7 +23,7 @@ Configure dynamic drop/shock boundary conditions and apply the standard LS-DYNA 
 | **Solver Controls** | Solver Type | **Program Controlled** | - |
 | | Solver Precision | **double** (Double Precision) | `lsdyna_dp.exe` (消除累積數值截斷誤差) |
 | | Solver Units | **Manual** | - |
-| | Solver Unit System | **nmm** (mm, ton, s, N, MPa) | Standard CAE Unit System |
+| | Solver Unit System | **nmm** (`mm, tonne, s, N, MPa`) | LS-DYNA `.k` 卡片單位制（見下方與 Mechanical UI `StandardNMM` 區別） |
 | | Explicit Solution Only | **Yes** | Pure Explicit Dynamics |
 | **Hourglass Controls** | Hourglass Type | **Belytschko-Bindeman** | `*CONTROL_HOURGLASS` (IHQ = **6**) |
 | | LS-DYNA ID | **6** | Assumed strain co-rotational |
@@ -32,11 +32,19 @@ Configure dynamic drop/shock boundary conditions and apply the standard LS-DYNA 
 | **Output Controls** | Calculate Results At | **Equally Spaced Points** | `*DATABASE_BINARY_D3PLOT` |
 | | Number of Output Points | **1000 Points** | $\Delta t_{\text{plot}} = \text{End Time} / 1000$ |
 
-## 2. Dynamic Boundary Conditions (載荷與約束施加)
-- **Velocity / Impact**:
-  - Initial Velocity components: $\pm X$, $\pm Y$, $\pm Z$ (e.g. `Scr_Velocity_-Y_Bottom = 5420 mm/s` for 1.5m drop).
-  - Half-Sine Prescribed Motion: `*BOUNDARY_PRESCRIBED_MOTION_RIGID` with curve table `*DEFINE_CURVE`.
-- **Numerical Damping**:
+> [!IMPORTANT]
+> **Mechanical UI 與 LS-DYNA `.k` 單位制區別**：
+> - **Mechanical UI (`StandardNMM`)**：必須鎖定為 **`Metric (mm, kg, N, s, mV, mA)`**（質量單位 `kg`，供 G0–G2 淨重計算與 7 段查表使用）。
+> - **LS-DYNA `.k` 求解卡片 (`SolverUnitSystem = nmm`)**：匯出給求解器的相容一致單位制為 **`mm, tonne, s, N, MPa`**（Mechanical 匯出 `.k` 時自動將 `kg` 換算為 `tonne`）。兩者層級不同，切勿在 Mechanical UI 誤切 `tonne`。
+
+## 2. Dynamic Boundary Conditions (載荷與約束施加：Square Wave 與 Half-Sine)
+- **Square Wave（方波衝擊，7 段淨重查表）**：
+  - 依 G2 淨重（kg）查 7 段重量表取得 `(G, Vcips)`（詳見 [`lsdyna_pre_export_checklist_rules.md`](../lsdyna_pre_export_checklist_rules.md) 與 `model_pre_export_audit.py`），換算 $T_s = V_{\text{cips}} \cdot 2.54 / 100 / (G \cdot 9.80665)$ 與 $v(t) = -G \cdot 9806.65 \cdot (T_s - t)$（`+` 向先將 `G` 乘 `-1`）。
+  - `InitialConditions`（`Scr_Initial_vel_<face>`）與分析層 `Velocity`（`Scr_Velocity_<face>`）刻意並存，且 6 向僅 1 個 `Active`、其餘 5 個 `Suppressed`。
+- **Half-Sine（半正弦衝擊，如 35G / 11ms）**：
+  - 依下方公式積分得速度歷程，透過 `*BOUNDARY_PRESCRIBED_MOTION_RIGID` 與 `*DEFINE_CURVE` 施加。
+  - 自由落摔初速範例：`Scr_Velocity_-Y_Bottom = 5420 mm/s`（1.5 m drop）。
+- **Numerical Damping**：
   - Inject `*DAMPING_GLOBAL` (`VALDMP = 0.02 ~ 0.05`) to suppress high-frequency ringing without dampening primary impact impulse.
 
 ## 3. ExtAPI Automation Implementation

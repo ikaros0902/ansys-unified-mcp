@@ -12,7 +12,7 @@ import os
 
 # Include source path for MechanicalController
 from pathlib import Path
-_repo_src = str(Path(__file__).resolve().parents[3] / "src")
+_repo_src = str(Path(__file__).resolve().parents[5] / "src")
 if _repo_src not in sys.path:
     sys.path.insert(0, _repo_src)
 from ansys_unified_mcp.products.mechanical.facade import MechanicalController

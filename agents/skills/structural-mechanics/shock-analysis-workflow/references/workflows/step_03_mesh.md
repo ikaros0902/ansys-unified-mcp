@@ -47,11 +47,12 @@ flowchart TD
 
 ## 4. 顯式時間步長準則與參考手冊 (Progressive Disclosure)
 
-- **顯式時間步長控制準則 (CFL Condition)**：要求 $\Delta t = L/c \ge 2.0 \times 10^{-8}\text{ s}$（20 ns 門檻），其中聲速  = \sqrt{E/\rho}$。
+- **顯式時間步長控制準則 (CFL Condition)**：要求 $\Delta t = L/c \ge 2.0 \times 10^{-8}\text{ s}$（20 ns 門檻），其中聲速 $c = \sqrt{E/\rho}$。
 - **CAD 實體干涉檢查 (`check_cad_interference`)**：透過 Worksheet Diagnostics 偵測重疊體積。
 - **網格初始穿透檢查與防護**：設定 `*CONTROL_CONTACT IGNORE=1` 於 t=0 投射穿透節點。
 
-> 完整干涉診斷腳本、控制卡與各材料 CFL 臨界尺寸速查表，詳見專門手冊：
+> 完整整機幾何拓撲決策矩陣、干涉診斷腳本、控制卡與各材料 CFL 臨界尺寸速查表，詳見專門手冊：
+> - [`../../../../geometry-meshing/ansys-mesh/references/chassis_mesh_decision_matrix.md`](../../../../geometry-meshing/ansys-mesh/references/chassis_mesh_decision_matrix.md)
 > - [`../../../../geometry-meshing/ansys-mesh/references/metrics_and_quality_standards.md`](../../../../geometry-meshing/ansys-mesh/references/metrics_and_quality_standards.md)
 
 ---
@@ -87,6 +88,7 @@ python skills/shock-analysis-workflow/scripts/test_session_03.py
 
 | 手冊名稱 | 內容摘要 |
 | :--- | :--- |
+| [`../../../../geometry-meshing/ansys-mesh/references/chassis_mesh_decision_matrix.md`](../../../../geometry-meshing/ansys-mesh/references/chassis_mesh_decision_matrix.md) | 整機幾何拓撲決策矩陣、顯式護欄、$L_c$/CFL 公式、`N_bad` 收斂與極短邊熔斷 |
 | [`../../../../geometry-meshing/ansys-mesh/references/metrics_and_quality_standards.md`](../../../../geometry-meshing/ansys-mesh/references/metrics_and_quality_standards.md) | CAD 干涉診斷腳本、*CONTROL_CONTACT IGNORE 卡片與 CFL 聲速時間步長表 |
 
 
